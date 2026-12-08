@@ -35,28 +35,70 @@ impl DesktopApp {
         ui.add_space(4.0);
 
         let cols = snapshot.monitors.len().clamp(1, 3);
-        let monitors = snapshot.monitors.clone();
-        let players = snapshot.players.clone();
-        let wallpapers = snapshot.wallpapers.clone();
-
-        ui.columns(cols, |columns| {
-            for (idx, mon) in monitors.iter().take(cols).enumerate() {
-                let col_ui = &mut columns[idx];
-                let is_targeted = self.selected_monitor.as_deref() == Some(&mon.device_name);
-                let player = players.iter().find(|p| p.monitor == mon.device_name);
+        struct DisplayStripItem {
+            device_name: String,
+            width: u32,
+            height: u32,
+            title: String,
+            thumb_path: Option<std::path::PathBuf>,
+            player_suspended: Option<bool>,
+            renderer: String,
+            mem_mb: u64,
+        }
+        let strip_items: Vec<DisplayStripItem> = snapshot
+            .monitors
+            .iter()
+            .take(cols)
+            .map(|mon| {
+                let player = snapshot
+                    .players
+                    .iter()
+                    .find(|p| p.monitor == mon.device_name);
                 let playing_wp = player.and_then(|p| {
                     p.source.as_deref().and_then(|src| {
                         let target_path = std::path::Path::new(src);
-                        wallpapers.iter().find(|w| {
+                        snapshot.wallpapers.iter().find(|w| {
                             w.source().eq_ignore_ascii_case(src)
                                 || std::path::Path::new(w.source()) == target_path
                         })
                     })
                 });
-                let tex_id = playing_wp
-                    .and_then(|w| w.metadata.thumbnail_path.as_ref())
-                    .map(std::path::PathBuf::from)
-                    .and_then(|p| self.get_or_load_texture(&p));
+                let renderer = player
+                    .map(|p| {
+                        if !p.renderer.is_empty() {
+                            p.renderer.clone()
+                        } else if !p.active_decoder.is_empty() {
+                            p.active_decoder.clone()
+                        } else {
+                            "auto".to_string()
+                        }
+                    })
+                    .unwrap_or_default();
+                DisplayStripItem {
+                    device_name: mon.device_name.clone(),
+                    width: mon.width,
+                    height: mon.height,
+                    title: playing_wp
+                        .map(|w| w.title().to_string())
+                        .unwrap_or_else(|| "No wallpaper assigned".to_string()),
+                    thumb_path: playing_wp
+                        .and_then(|w| w.metadata.thumbnail_path.as_ref())
+                        .map(std::path::PathBuf::from),
+                    player_suspended: player.map(|p| p.suspended),
+                    renderer,
+                    mem_mb: player.map(|p| p.memory_bytes / (1024 * 1024)).unwrap_or(0),
+                }
+            })
+            .collect();
+
+        ui.columns(cols, |columns| {
+            for (idx, item) in strip_items.iter().enumerate() {
+                let col_ui = &mut columns[idx];
+                let is_targeted = self.selected_monitor.as_deref() == Some(&item.device_name);
+                let tex_id = item
+                    .thumb_path
+                    .as_deref()
+                    .and_then(|p| self.get_or_load_texture(p));
 
                 let mut pause_req: Option<(String, bool)> = None;
                 let mut mute_req: Option<(String, bool)> = None;
@@ -113,36 +155,40 @@ impl DesktopApp {
 
                             // Display info + playing title
                             ui.vertical(|ui| {
-                                let clean_name = mon.device_name.trim_start_matches(r"\\.\");
+                                let clean_name = item.device_name.trim_start_matches(r"\\.\");
+                                let meta_line = if item.player_suspended.is_some() {
+                                    format!(
+                                        "{clean_name} · {}x{} · {} · {} MB",
+                                        item.width, item.height, item.renderer, item.mem_mb
+                                    )
+                                } else {
+                                    format!("{clean_name} · {}x{}", item.width, item.height)
+                                };
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "{clean_name} · {}x{}",
-                                        mon.width, mon.height
-                                    ))
-                                    .size(11.0)
-                                    .color(egui::Color32::from_rgb(138, 147, 166)),
+                                    egui::RichText::new(meta_line)
+                                        .size(11.0)
+                                        .color(egui::Color32::from_rgb(138, 147, 166)),
                                 );
 
-                                let title = playing_wp
-                                    .map(|w| w.title().to_string())
-                                    .unwrap_or_else(|| "No wallpaper assigned".to_string());
-                                let (dot_col, state_label) = match player {
-                                    Some(p) if !p.suspended => {
+                                let (dot_col, state_label) = match item.player_suspended {
+                                    Some(false) => {
                                         (egui::Color32::from_rgb(34, 197, 94), "Playing")
                                     }
-                                    Some(_) => (egui::Color32::from_rgb(245, 158, 11), "Paused"),
+                                    Some(true) => {
+                                        (egui::Color32::from_rgb(245, 158, 11), "Paused")
+                                    }
                                     None => (egui::Color32::from_rgb(120, 128, 145), "Idle"),
                                 };
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            egui::RichText::new(title).size(13.0).strong(),
+                                            egui::RichText::new(&item.title).size(13.0).strong(),
                                         )
                                         .truncate(),
                                     );
                                     ui.colored_label(
                                         dot_col,
-                                        egui::RichText::new(format!("• {state_label}")).size(11.5),
+                                        egui::RichText::new(format!("· {state_label}")).size(11.5),
                                     );
                                 });
                             });
@@ -151,7 +197,7 @@ impl DesktopApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if let Some(p) = player {
+                                    if let Some(suspended) = item.player_suspended {
                                         let mute_lbl =
                                             if self.master_muted { "Unmute" } else { "Mute" };
                                         if ui
@@ -160,16 +206,16 @@ impl DesktopApp {
                                             .clicked()
                                         {
                                             mute_req =
-                                                Some((mon.device_name.clone(), !self.master_muted));
+                                                Some((item.device_name.clone(), !self.master_muted));
                                         }
-                                        let pause_lbl = if p.suspended { "Play" } else { "Pause" };
+                                        let pause_lbl = if suspended { "Play" } else { "Pause" };
                                         if ui
                                             .small_button(pause_lbl)
                                             .on_hover_text("Pause or resume playback")
                                             .clicked()
                                         {
                                             pause_req =
-                                                Some((mon.device_name.clone(), !p.suspended));
+                                                Some((item.device_name.clone(), !suspended));
                                         }
                                     }
                                 },
@@ -179,11 +225,11 @@ impl DesktopApp {
 
                 let body_resp = col_ui.interact(
                     frame_resp.response.rect,
-                    col_ui.id().with(("active_disp_card", &mon.device_name)),
+                    col_ui.id().with(("active_disp_card", &item.device_name)),
                     egui::Sense::click(),
                 );
                 if body_resp.clicked() && pause_req.is_none() && mute_req.is_none() {
-                    select_mon_req = Some(mon.device_name.clone());
+                    select_mon_req = Some(item.device_name.clone());
                 }
 
                 if let Some((m, should_pause)) = pause_req {
@@ -282,6 +328,34 @@ impl DesktopApp {
                 {
                     self.query.favorites_only = !self.query.favorites_only;
                 }
+                if ui
+                    .selectable_label(
+                        self.filter_orientation == FilterOrientation::Horizontal,
+                        "Landscape",
+                    )
+                    .clicked()
+                {
+                    self.filter_orientation =
+                        if self.filter_orientation == FilterOrientation::Horizontal {
+                            FilterOrientation::All
+                        } else {
+                            FilterOrientation::Horizontal
+                        };
+                }
+                if ui
+                    .selectable_label(
+                        self.filter_orientation == FilterOrientation::Vertical,
+                        "Portrait",
+                    )
+                    .clicked()
+                {
+                    self.filter_orientation =
+                        if self.filter_orientation == FilterOrientation::Vertical {
+                            FilterOrientation::All
+                        } else {
+                            FilterOrientation::Vertical
+                        };
+                }
 
                 ui.separator();
 
@@ -378,16 +452,11 @@ impl DesktopApp {
 
         ui.add_space(6.0);
 
-        // Filtered results
-        let filtered: Vec<&Wallpaper> = self
-            .query
-            .apply(&snapshot.wallpapers)
-            .into_iter()
-            .filter(|wp| match self.filter_orientation {
-                FilterOrientation::All => true,
-                FilterOrientation::Horizontal => wp.is_effective_horizontal(),
-                FilterOrientation::Vertical => wp.is_effective_vertical(),
-            })
+        // Cached filtered results
+        let filtered_indices = self.filtered_wallpaper_indices(snapshot).to_vec();
+        let filtered: Vec<&Wallpaper> = filtered_indices
+            .iter()
+            .filter_map(|&idx| snapshot.wallpapers.get(idx))
             .collect();
 
         // Multi-Selection and Bulk Actions Bar
@@ -559,6 +628,13 @@ impl DesktopApp {
         let mut fav_req: Option<(WallpaperId, bool)> = None;
         let mut toggle_select_req = None;
         let mut rotate_req = None;
+        let mut playback_req: Option<(
+            WallpaperId,
+            Option<u32>,
+            Option<wallpaper_core::WallpaperScaleMode>,
+            Option<u32>,
+            Option<bool>,
+        )> = None;
         let mut benchmark_req: Option<WallpaperId> = None;
 
         // Side Inspector Panel (opened on card click, collapsed by default for full-width 4-col gallery)
@@ -756,11 +832,67 @@ impl DesktopApp {
                             });
 
                             let orient_desc = if is_vert {
-                                "📱 Portrait (Vertical) active — fits vertical monitors & phone videos."
+                                "Portrait (Vertical) active — fits vertical monitors & phone videos."
                             } else {
-                                "🖥 Landscape (Horizontal) active — fits standard widescreen monitors."
+                                "Landscape (Horizontal) active — fits standard widescreen monitors."
                             };
                             ui.small(orient_desc);
+
+                            ui.add_space(8.0);
+                            ui.separator();
+
+                            // Per-Wallpaper Playback Speed, Fit Mode & Audio
+                            ui.strong("Playback & Fit");
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small("Fit:");
+                                for mode in wallpaper_core::WallpaperScaleMode::ALL {
+                                    if ui
+                                        .selectable_label(wp.config.scale_mode == mode, mode.label())
+                                        .clicked()
+                                    {
+                                        playback_req = Some((wp.id, None, Some(mode), None, None));
+                                    }
+                                }
+                            });
+                            if !wallpaper_core::is_static_image_path(std::path::Path::new(wp.source())) {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.small("Speed:");
+                                    for pct in [50_u32, 75, 100, 125, 150, 200] {
+                                        let lbl = format!("{:.2}x", pct as f32 / 100.0)
+                                            .replace(".00x", "x")
+                                            .replace("0x", "x");
+                                        if ui
+                                            .selectable_label(
+                                                wp.config.playback_speed_pct == pct,
+                                                lbl,
+                                            )
+                                            .clicked()
+                                        {
+                                            playback_req =
+                                                Some((wp.id, Some(pct), None, None, None));
+                                        }
+                                    }
+                                });
+                                let mut wp_vol = wp.config.volume;
+                                let mut wp_mute = wp.config.mute;
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut wp_mute, "Mute").changed() {
+                                        playback_req =
+                                            Some((wp.id, None, None, None, Some(wp_mute)));
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !wp_mute,
+                                            egui::Slider::new(&mut wp_vol, 0..=100).text("Vol"),
+                                        )
+                                        .changed()
+                                    {
+                                        playback_req =
+                                            Some((wp.id, None, None, Some(wp_vol), None));
+                                    }
+                                });
+                            }
 
                             ui.add_space(8.0);
                             ui.separator();
@@ -1361,6 +1493,19 @@ impl DesktopApp {
                     rotation: rot,
                 },
                 &format!("Rotation updated to {rot}°"),
+            );
+        }
+
+        if let Some((id, playback_speed_pct, scale_mode, volume, mute)) = playback_req {
+            self.send(
+                Command::SetWallpaperPlayback {
+                    wallpaper_id: id,
+                    playback_speed_pct,
+                    scale_mode,
+                    volume,
+                    mute,
+                },
+                "Updated wallpaper playback settings",
             );
         }
 

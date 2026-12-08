@@ -52,7 +52,7 @@ impl DesktopApp {
                             self.page = Page::Appearance;
                         }
                         if ui
-                            .add_enabled(snapshot.connected, egui::Button::new("⏭ Next Wallpaper"))
+                            .add_enabled(snapshot.connected, egui::Button::new("Next Wallpaper"))
                             .on_hover_text("Rotate desktop to another wallpaper from your library")
                             .clicked()
                         {
@@ -73,10 +73,15 @@ impl DesktopApp {
         });
 
         ui.add_space(4.0);
+        let total_mem_mb: u64 = snapshot
+            .players
+            .iter()
+            .map(|p| p.memory_bytes / (1024 * 1024))
+            .sum();
         let stat_items = [
             ("Displays", snapshot.monitors.len().to_string(), "connected"),
             ("Playing", playing.to_string(), "active players"),
-            ("Paused", paused.to_string(), "suspended"),
+            ("Engine RAM", format!("{total_mem_mb} MB"), "working set"),
             (
                 "Library",
                 snapshot.wallpapers.len().to_string(),
@@ -147,22 +152,25 @@ impl DesktopApp {
             if snapshot.players.is_empty() {
                 ui.small("No active players yet. Assign a video from the library to get started.");
             }
+            let _ = paused;
             for player in snapshot.players.iter().take(5) {
                 ui.horizontal(|ui| {
                     let dot = if player.suspended {
-                        egui::Color32::from_rgb(230, 175, 90)
+                        egui::Color32::from_rgb(245, 158, 11)
                     } else {
-                        egui::Color32::from_rgb(90, 200, 140)
+                        egui::Color32::from_rgb(34, 197, 94)
                     };
-                    ui.colored_label(dot, "●");
-                    ui.label(&player.monitor);
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 3.5, dot);
+                    ui.label(player.monitor.trim_start_matches(r"\\.\"));
                     let (status_text, status_color) = if player.suspended {
                         let reason = if player
                             .suspension_reasons
                             .iter()
                             .any(|r| r.contains("Fullscreen") || r.contains("Game"))
                         {
-                            "Paused (Full screen app open)"
+                            "Paused (Fullscreen app)"
                         } else if player
                             .suspension_reasons
                             .iter()
@@ -170,22 +178,24 @@ impl DesktopApp {
                         {
                             "Paused (Battery saver)"
                         } else if player.suspension_reasons.iter().any(|r| r.contains("Lock")) {
-                            "Paused (Windows locked)"
+                            "Paused (Locked)"
                         } else {
                             "Paused"
                         };
-                        (reason, egui::Color32::from_rgb(230, 175, 90))
+                        (reason, egui::Color32::from_rgb(245, 158, 11))
                     } else {
-                        ("Playing", egui::Color32::from_rgb(90, 200, 140))
+                        ("Playing", egui::Color32::from_rgb(34, 197, 94))
                     };
                     ui.colored_label(status_color, status_text);
                     let mem_mb = player.memory_bytes / (1024 * 1024);
-                    let decoder = if player.active_decoder.is_empty() {
-                        "auto"
-                    } else {
+                    let renderer = if !player.renderer.is_empty() {
+                        &player.renderer
+                    } else if !player.active_decoder.is_empty() {
                         &player.active_decoder
+                    } else {
+                        "auto"
                     };
-                    ui.small(format!("· {mem_mb} MB RAM · GPU {decoder}"));
+                    ui.small(format!("· {mem_mb} MB · {renderer}"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Manage").clicked() {
                             self.selected_monitor = Some(player.monitor.clone());
@@ -198,34 +208,41 @@ impl DesktopApp {
 
         ui.add_space(4.0);
         card_frame(&self.theme).show(ui, |ui| {
-            ui.strong("⚡ Engine & Power Diagnostics");
+            ui.horizontal(|ui| {
+                super::icons::draw_icon(ui, super::icons::Icon::Bolt, 14.0, accent);
+                ui.strong("Engine & Power Diagnostics");
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if let Some((on_battery, percent)) = wallpaper_windows::query_power_status() {
                     let (badge_color, badge_text) = if on_battery {
                         (
-                            egui::Color32::from_rgb(251, 191, 36),
-                            format!("🔋 On Battery ({percent}%) · Battery Saver Active"),
+                            egui::Color32::from_rgb(245, 158, 11),
+                            format!("On Battery ({percent}%) · Battery Saver Active"),
                         )
                     } else {
                         (
-                            egui::Color32::from_rgb(52, 211, 153),
-                            format!("⚡ AC Power ({percent}%) · Full GPU Acceleration"),
+                            egui::Color32::from_rgb(34, 197, 94),
+                            format!("AC Power ({percent}%) · Full GPU Acceleration"),
                         )
                     };
-                    ui.colored_label(badge_color, "●");
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.5, badge_color);
                     ui.small(badge_text);
                 } else {
-                    ui.colored_label(egui::Color32::from_rgb(52, 211, 153), "●");
-                    ui.small("⚡ Desktop AC Power · Unthrottled");
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot_rect.center(),
+                        3.5,
+                        egui::Color32::from_rgb(34, 197, 94),
+                    );
+                    ui.small("Desktop AC Power · Unthrottled");
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let total_mem_mb: u64 = snapshot
-                        .players
-                        .iter()
-                        .map(|p| p.memory_bytes / (1024 * 1024))
-                        .sum();
                     ui.small(format!("Total Working Set RAM: {total_mem_mb} MB"));
                 });
             });

@@ -93,6 +93,7 @@ pub struct WallpaperManager {
     host: DesktopHost,
     windows: HashMap<String, WallpaperWindow>,
     players: HashMap<String, MpvPlayer>,
+    static_players: HashMap<String, u64>,
     web_players: HashMap<String, crate::web_player::WebPlayer>,
     active_sources: HashMap<String, (PathBuf, PlaybackConfig)>,
     backoffs: HashMap<String, ProcessBackoff>,
@@ -113,6 +114,7 @@ impl WallpaperManager {
             host,
             windows: HashMap::new(),
             players: HashMap::new(),
+            static_players: HashMap::new(),
             web_players: HashMap::new(),
             active_sources: HashMap::new(),
             backoffs: HashMap::new(),
@@ -493,20 +495,75 @@ impl WallpaperManager {
             });
         }
 
-        let win = self
-            .windows
-            .get(device)
-            .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
-
-        if !win.is_valid() {
-            return Err(WallpaperManagerError::Window(WindowError::ApiError(
-                format!(
-                    "Wallpaper window for monitor '{device}' has become invalid or was destroyed"
-                ),
-            )));
+        {
+            let win = self
+                .windows
+                .get(device)
+                .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            if !win.is_valid() {
+                return Err(WallpaperManagerError::Window(WindowError::ApiError(
+                    format!(
+                        "Wallpaper window for monitor '{device}' has become invalid or was destroyed"
+                    ),
+                )));
+            }
         }
 
-        // 2. Stop any existing player on this monitor; report failure and preserve manager state
+        // 2. Native Win32/GDI fast-path for static raster images (PNG/JPG/WebP/BMP)
+        if wallpaper_core::is_static_image_path(&video_path) {
+            if let Some(existing_player) = self.players.get_mut(device) {
+                if let Err(source) = existing_player.stop() {
+                    return Err(WallpaperManagerError::PlayerShutdownFailed {
+                        device: device.to_string(),
+                        source,
+                    });
+                }
+            }
+            self.players.remove(device);
+            if let Some(mut existing_web) = self.web_players.remove(device) {
+                let _ = existing_web.stop();
+            }
+
+            let win = self
+                .windows
+                .get_mut(device)
+                .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            let mem_bytes = win.set_static_image(
+                &video_path,
+                config.scale_mode,
+                config.video_rotation.unwrap_or(0),
+            )?;
+            let _ = win.attach_to_host();
+            self.static_players.insert(device.to_string(), mem_bytes);
+            self.active_sources
+                .insert(device.to_string(), (video_path, config));
+            info!(device = %device, mem_kb = mem_bytes / 1024, "Static image rendered via native Win32 GDI");
+            return Ok(());
+        }
+
+        // 3. Hot-swap on existing compatible MPV instance via Named Pipe IPC (instant, zero flicker)
+        if self.static_players.remove(device).is_some() {
+            if let Some(win) = self.windows.get_mut(device) {
+                win.clear_static_image();
+            }
+        }
+        if let Some(existing_player) = self.players.get_mut(device) {
+            if existing_player.can_hot_swap(&config) {
+                match existing_player.load_file(&video_path, &config) {
+                    Ok(()) => {
+                        self.active_sources
+                            .insert(device.to_string(), (video_path, config));
+                        info!(device = %device, "Hot-swapped video wallpaper via MPV IPC");
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        warn!(device = %device, %err, "MPV IPC hot-swap failed; falling back to relaunch");
+                    }
+                }
+            }
+        }
+
+        // 4. Stop any existing player on this monitor; report failure and preserve manager state
         if let Some(existing_player) = self.players.get_mut(device) {
             if let Err(source) = existing_player.stop() {
                 return Err(WallpaperManagerError::PlayerShutdownFailed {
@@ -518,7 +575,12 @@ impl WallpaperManager {
         self.players.remove(device);
         self.active_sources.remove(device);
 
-        // 3. Temporarily detach window to top-level popup so MPV can embed without cross-process child restrictions
+        let win = self
+            .windows
+            .get(device)
+            .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+
+        // 5. Temporarily detach window to top-level popup so MPV can embed without cross-process child restrictions
         if let Err(detach_err) = win.detach_from_host() {
             if let Err(recov_err) = win.attach_to_host() {
                 return Err(WallpaperManagerError::AttachmentRecoveryFailed {
@@ -678,6 +740,11 @@ impl WallpaperManager {
         for (_, mut player) in self.players.drain() {
             let _ = player.stop();
         }
+        for (dev, _) in self.static_players.drain() {
+            if let Some(win) = self.windows.get_mut(&dev) {
+                win.clear_static_image();
+            }
+        }
         for (_, mut wp) in self.web_players.drain() {
             let _ = wp.stop();
         }
@@ -736,26 +803,37 @@ impl WallpaperManager {
         device: &str,
         source: &str,
     ) -> Result<(), WallpaperManagerError> {
-        let win = self
-            .windows
-            .get(device)
-            .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
-
-        if !win.is_valid() {
-            return Err(WallpaperManagerError::Window(WindowError::ApiError(
-                format!("Wallpaper window for monitor '{device}' has become invalid"),
-            )));
+        {
+            let win = self
+                .windows
+                .get(device)
+                .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            if !win.is_valid() {
+                return Err(WallpaperManagerError::Window(WindowError::ApiError(
+                    format!("Wallpaper window for monitor '{device}' has become invalid"),
+                )));
+            }
         }
 
         if let Some(mut existing_player) = self.players.remove(device) {
             let _ = existing_player.stop();
         }
+        if self.static_players.remove(device).is_some() {
+            if let Some(win) = self.windows.get_mut(device) {
+                win.clear_static_image();
+            }
+        }
         if let Some(mut existing_web) = self.web_players.remove(device) {
             let _ = existing_web.stop();
         }
 
-        let wid = win.hwnd.0 as isize;
-        let (w, h) = (win.width, win.height);
+        let (wid, w, h) = {
+            let win = self
+                .windows
+                .get(device)
+                .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            (win.hwnd.0 as isize, win.width, win.height)
+        };
         let player = crate::web_player::WebPlayer::launch(wid, source, w, h)
             .map_err(|e| WallpaperManagerError::Player(MpvError::Player(e.to_string())))?;
 
@@ -827,6 +905,12 @@ impl WallpaperManager {
     }
 
     pub fn set_volume_monitor(&mut self, device: &str, volume: u32) -> Result<(), String> {
+        if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
+            cfg.volume = volume.min(100);
+        }
+        if self.static_players.contains_key(device) {
+            return Ok(());
+        }
         self.players
             .get(device)
             .ok_or_else(|| format!("no active player on {device}"))?
@@ -835,6 +919,28 @@ impl WallpaperManager {
     }
 
     pub fn set_mute_monitor(&mut self, device: &str, muted: bool) -> Result<(), String> {
+        if self.static_players.contains_key(device) {
+            if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
+                cfg.mute = muted;
+            }
+            return Ok(());
+        }
+        let needs_relaunch = !muted
+            && self
+                .players
+                .get(device)
+                .is_some_and(|p| p.audio_disabled());
+        if needs_relaunch {
+            if let Some((path, mut cfg)) = self.active_sources.get(device).cloned() {
+                cfg.mute = false;
+                return self
+                    .play_video_on_monitor(device, path, cfg)
+                    .map_err(|e| e.to_string());
+            }
+        }
+        if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
+            cfg.mute = muted;
+        }
         self.players
             .get(device)
             .ok_or_else(|| format!("no active player on {device}"))?
@@ -908,6 +1014,16 @@ impl WallpaperManager {
                 player.get_memory_bytes(),
             ));
         }
+        for (dev, mem_bytes) in &self.static_players {
+            if !self.players.contains_key(dev) {
+                list.push((
+                    dev.clone(),
+                    "native-gdi".to_string(),
+                    PlaybackState::Playing,
+                    *mem_bytes,
+                ));
+            }
+        }
         for (dev, web) in &self.web_players {
             if !self.players.contains_key(dev) {
                 list.push((
@@ -954,6 +1070,59 @@ impl WallpaperManager {
         }
         if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
             cfg.video_rotation = Some(rotation);
+            if self.static_players.contains_key(device) {
+                let (path, scale_mode) = (cfg.scale_mode, cfg.clone());
+                let _ = path;
+                if let Some((src_path, _)) = self.active_sources.get(device).cloned() {
+                    if let Some(win) = self.windows.get_mut(device) {
+                        if let Ok(mem) = win.set_static_image(&src_path, scale_mode.scale_mode, rotation) {
+                            self.static_players.insert(device.to_string(), mem);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Dynamically changes the playback speed (`25..=200`%) on a running player.
+    pub fn set_player_speed(
+        &mut self,
+        device: &str,
+        speed_pct: u32,
+    ) -> Result<(), WallpaperManagerError> {
+        if let Some(player) = self.players.get(device) {
+            player
+                .set_speed(speed_pct)
+                .map_err(WallpaperManagerError::Player)?;
+        }
+        if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
+            cfg.playback_speed_pct = speed_pct.clamp(25, 200);
+        }
+        Ok(())
+    }
+
+    /// Dynamically changes the scale/fit mode on a running video or static image player.
+    pub fn set_player_scale_mode(
+        &mut self,
+        device: &str,
+        mode: wallpaper_core::WallpaperScaleMode,
+    ) -> Result<(), WallpaperManagerError> {
+        if let Some(player) = self.players.get(device) {
+            player
+                .set_scale_mode(mode)
+                .map_err(WallpaperManagerError::Player)?;
+        }
+        if let Some((src_path, ref mut cfg)) = self.active_sources.get_mut(device) {
+            cfg.scale_mode = mode;
+            if self.static_players.contains_key(device) {
+                let src = src_path.clone();
+                let rot = cfg.video_rotation.unwrap_or(0);
+                if let Some(win) = self.windows.get_mut(device) {
+                    let mem = win.set_static_image(&src, mode, rot)?;
+                    self.static_players.insert(device.to_string(), mem);
+                }
+            }
         }
         Ok(())
     }
@@ -969,7 +1138,7 @@ impl WallpaperManager {
             }
 
             // Only check/recover if there is an active configured source for this device
-            if !self.active_sources.contains_key(&dev) {
+            if !self.active_sources.contains_key(&dev) || self.static_players.contains_key(&dev) {
                 continue;
             }
 
@@ -1280,6 +1449,11 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                 return Err(error.to_string());
             }
         }
+        if self.static_players.remove(device).is_some() {
+            if let Some(win) = self.windows.get_mut(device) {
+                win.clear_static_image();
+            }
+        }
         self.active_sources.remove(device);
         self.backoffs.remove(device);
         self.disconnected_failed_players.remove(device);
@@ -1289,7 +1463,17 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
     fn player_reports(&mut self) -> Vec<wallpaper_core::health::PlayerReport> {
         use wallpaper_core::health::{PlayerReport, RecoveryState, Signal};
 
-        let mut reports = Vec::with_capacity(self.players.len());
+        let mut reports = Vec::with_capacity(self.players.len() + self.static_players.len());
+        for (device, mem_bytes) in &self.static_players {
+            reports.push(PlayerReport {
+                device: device.clone(),
+                state: PlaybackState::Playing,
+                uptime: None,
+                memory_bytes: *mem_bytes,
+                process_alive: Signal::from_bool(true),
+                recovery: None,
+            });
+        }
         for (device, player) in &mut self.players {
             let recovery = self.backoffs.get(device).and_then(|backoff| {
                 if backoff.consecutive_failures == 0 {

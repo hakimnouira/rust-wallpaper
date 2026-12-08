@@ -196,6 +196,7 @@ pub fn card_frame(theme: &UiTheme) -> egui::Frame {
 }
 
 /// Quieter surface for secondary content such as filters or helper text.
+#[allow(dead_code)]
 pub fn subtle_frame(theme: &UiTheme) -> egui::Frame {
     let (_, _background, dark) = theme.colors();
     egui::Frame::none()

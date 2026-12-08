@@ -2,7 +2,7 @@
 
 use crate::{
     HardwareAcceleration, PlaybackConfig, ProcessingStatus, ScheduleTimeSlot, Wallpaper,
-    WallpaperId, WallpaperKind, WallpaperMetadata, WallpaperPlaylist,
+    WallpaperId, WallpaperKind, WallpaperMetadata, WallpaperPlaylist, WallpaperScaleMode,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -82,6 +82,8 @@ impl WallpaperLibrary {
                 peak_cpu_percent REAL,
                 video_rotation INTEGER DEFAULT 0,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
+                playback_speed_pct INTEGER NOT NULL DEFAULT 100,
+                scale_mode TEXT NOT NULL DEFAULT 'fill',
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
@@ -146,6 +148,8 @@ impl WallpaperLibrary {
             ("peak_cpu_percent", "ALTER TABLE wallpapers ADD COLUMN peak_cpu_percent REAL;"),
             ("video_rotation", "ALTER TABLE wallpapers ADD COLUMN video_rotation INTEGER DEFAULT 0;"),
             ("is_favorite", "ALTER TABLE wallpapers ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;"),
+            ("playback_speed_pct", "ALTER TABLE wallpapers ADD COLUMN playback_speed_pct INTEGER NOT NULL DEFAULT 100;"),
+            ("scale_mode", "ALTER TABLE wallpapers ADD COLUMN scale_mode TEXT NOT NULL DEFAULT 'fill';"),
         ];
 
         for (col_name, sql) in migrations {
@@ -249,8 +253,8 @@ impl WallpaperLibrary {
             INSERT INTO wallpapers (
                 id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                 file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+                source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 source = excluded.source,
@@ -274,7 +278,9 @@ impl WallpaperLibrary {
                 peak_ram_mb = COALESCE(excluded.peak_ram_mb, wallpapers.peak_ram_mb),
                 peak_cpu_percent = COALESCE(excluded.peak_cpu_percent, wallpapers.peak_cpu_percent),
                 video_rotation = COALESCE(excluded.video_rotation, wallpapers.video_rotation),
-                is_favorite = excluded.is_favorite;
+                is_favorite = excluded.is_favorite,
+                playback_speed_pct = excluded.playback_speed_pct,
+                scale_mode = excluded.scale_mode;
             "#,
             params![
                 wp.id.to_string(),
@@ -305,6 +311,8 @@ impl WallpaperLibrary {
                 wp.metadata.peak_cpu_percent,
                 wp.config.video_rotation,
                 if wp.metadata.is_favorite { 1 } else { 0 },
+                wp.config.playback_speed_pct.clamp(25, 200),
+                wp.config.scale_mode.as_str(),
             ],
         )?;
         Ok(())
@@ -317,7 +325,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
             FROM wallpapers WHERE id = ?1;
             "#,
         )?;
@@ -336,7 +344,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
             FROM wallpapers ORDER BY created_at DESC;
             "#,
         )?;
@@ -356,7 +364,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
             FROM wallpapers
             WHERE processing_state IN ('pending', 'processing')
             ORDER BY created_at ASC;
@@ -549,6 +557,12 @@ impl WallpaperLibrary {
         let peak_cpu_percent: Option<f64> = row.get(21).ok();
         let video_rotation: Option<u32> = row.get(22).ok();
         let is_favorite: bool = row.get::<_, i32>(23).unwrap_or(0) != 0;
+        let playback_speed_pct: u32 = row.get::<_, u32>(24).unwrap_or(100).clamp(25, 200);
+        let scale_mode = row
+            .get::<_, String>(25)
+            .ok()
+            .and_then(|s| WallpaperScaleMode::parse(&s))
+            .unwrap_or_default();
 
         let id = id_str.parse::<WallpaperId>().map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -606,6 +620,8 @@ impl WallpaperLibrary {
                 volume,
                 hardware_acceleration: hwdec,
                 video_rotation,
+                playback_speed_pct,
+                scale_mode,
                 ..Default::default()
             },
         })
@@ -644,6 +660,49 @@ impl WallpaperLibrary {
             params![id.to_string(), if favorite { 1 } else { 0 }],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Updates per-wallpaper playback settings (speed, fit mode, volume, mute).
+    pub fn update_playback_config(
+        &self,
+        id: WallpaperId,
+        speed_pct: Option<u32>,
+        scale_mode: Option<WallpaperScaleMode>,
+        volume: Option<u32>,
+        mute: Option<bool>,
+    ) -> Result<bool, LibraryError> {
+        let conn = self.conn.lock().unwrap();
+        let id_str = id.to_string();
+        let mut updated = false;
+        if let Some(speed) = speed_pct {
+            let affected = conn.execute(
+                "UPDATE wallpapers SET playback_speed_pct = ?2 WHERE id = ?1;",
+                params![id_str, speed.clamp(25, 200)],
+            )?;
+            updated |= affected > 0;
+        }
+        if let Some(mode) = scale_mode {
+            let affected = conn.execute(
+                "UPDATE wallpapers SET scale_mode = ?2 WHERE id = ?1;",
+                params![id_str, mode.as_str()],
+            )?;
+            updated |= affected > 0;
+        }
+        if let Some(vol) = volume {
+            let affected = conn.execute(
+                "UPDATE wallpapers SET volume = ?2 WHERE id = ?1;",
+                params![id_str, vol.min(100)],
+            )?;
+            updated |= affected > 0;
+        }
+        if let Some(m) = mute {
+            let affected = conn.execute(
+                "UPDATE wallpapers SET mute = ?2 WHERE id = ?1;",
+                params![id_str, if m { 1 } else { 0 }],
+            )?;
+            updated |= affected > 0;
+        }
+        Ok(updated)
     }
 
     /// Creates or updates a saved wallpaper playlist.

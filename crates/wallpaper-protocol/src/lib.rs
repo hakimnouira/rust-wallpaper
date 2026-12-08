@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use uuid::Uuid;
 use wallpaper_core::{
     PerformanceProfile, PlaybackSettings, PlaybackState, VideoQuality, Wallpaper, WallpaperId,
+    WallpaperScaleMode,
 };
 
 /// Increment when an incompatible wire-contract change is made.
@@ -105,6 +106,14 @@ pub enum Command {
         wallpaper_id: WallpaperId,
         rotation: u32,
     },
+    /// Update per-wallpaper playback speed, fit/fill scale mode, volume, or mute.
+    SetWallpaperPlayback {
+        wallpaper_id: WallpaperId,
+        playback_speed_pct: Option<u32>,
+        scale_mode: Option<WallpaperScaleMode>,
+        volume: Option<u32>,
+        mute: Option<bool>,
+    },
     BenchmarkWallpaper {
         wallpaper_id: WallpaperId,
         monitor: Option<String>,
@@ -164,6 +173,8 @@ pub struct PlayerStatusInfo {
     pub suspension_reasons: Vec<String>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub renderer: String,
 }
 
 /// Complete batched snapshot returned by `Command::GetDashboardSnapshot`.
@@ -491,6 +502,7 @@ mod tests {
                 suspended: false,
                 suspension_reasons: Vec::new(),
                 source: Some("video.mp4".into()),
+                renderer: "d3d11va".into(),
             }],
             profile: PerformanceProfile::Balanced,
             playback_settings: PlaybackSettings::default(),

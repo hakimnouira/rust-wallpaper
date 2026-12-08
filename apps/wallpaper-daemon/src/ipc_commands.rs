@@ -94,6 +94,8 @@ pub struct ActiveBenchmark {
 pub(super) struct DaemonCache {
     pub monitors: Vec<wallpaper_protocol::MonitorInfo>,
     pub extension_status: Option<(Instant, wallpaper_windows::ExtensionStatus)>,
+    pub cached_wallpapers: Option<(Instant, Vec<wallpaper_core::Wallpaper>)>,
+    pub cached_playlists: Option<(Instant, Vec<wallpaper_core::WallpaperPlaylist>)>,
     pub active_playlist_id: Option<String>,
     pub active_playlist_index: usize,
     pub active_playlist_last_time: Instant,
@@ -126,6 +128,8 @@ impl DaemonCache {
         Self {
             monitors: Vec::new(),
             extension_status: None,
+            cached_wallpapers: None,
+            cached_playlists: None,
             active_playlist_id,
             active_playlist_index: 0,
             active_playlist_last_time: now,
@@ -180,6 +184,43 @@ impl DaemonCache {
         }
         &self.extension_status.as_ref().unwrap().1
     }
+
+    pub(super) fn invalidate_library(&mut self) {
+        self.cached_wallpapers = None;
+        self.cached_playlists = None;
+    }
+
+    fn wallpapers_or_refresh(
+        &mut self,
+        library: &WallpaperLibrary,
+    ) -> Result<Vec<wallpaper_core::Wallpaper>, wallpaper_core::LibraryError> {
+        const LIB_TTL: Duration = Duration::from_secs(5);
+        let expired = self
+            .cached_wallpapers
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= LIB_TTL);
+        if expired {
+            let items = library.list()?;
+            self.cached_wallpapers = Some((Instant::now(), items));
+        }
+        Ok(self.cached_wallpapers.as_ref().unwrap().1.clone())
+    }
+
+    fn playlists_or_refresh(
+        &mut self,
+        library: &WallpaperLibrary,
+    ) -> Result<Vec<wallpaper_core::WallpaperPlaylist>, wallpaper_core::LibraryError> {
+        const PL_TTL: Duration = Duration::from_secs(5);
+        let expired = self
+            .cached_playlists
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= PL_TTL);
+        if expired {
+            let items = library.list_playlists()?;
+            self.cached_playlists = Some((Instant::now(), items));
+        }
+        Ok(self.cached_playlists.as_ref().unwrap().1.clone())
+    }
 }
 
 fn build_player_status_items(
@@ -196,6 +237,11 @@ fn build_player_status_items(
             continue;
         }
         let status = states.iter().find(|status| status.device == device);
+        let renderer = if decoder.is_empty() {
+            "auto".to_string()
+        } else {
+            decoder.clone()
+        };
         items.push(wallpaper_protocol::PlayerStatusInfo {
             monitor: device.clone(),
             state,
@@ -211,6 +257,7 @@ fn build_player_status_items(
                 })
                 .unwrap_or_default(),
             source: manager.active_source_string(&device),
+            renderer,
         });
     }
     items
@@ -475,7 +522,7 @@ pub(super) fn dispatch_ipc(
             crate::request_shutdown();
             Response::Accepted
         }
-        Command::ListWallpapers => match library.list() {
+        Command::ListWallpapers => match cache.wallpapers_or_refresh(library) {
             Ok(items) => Response::WallpaperList(items),
             Err(error) => return failure(ErrorCode::Internal, error.to_string()),
         },
@@ -484,6 +531,7 @@ pub(super) fn dispatch_ipc(
             Err(error) => return failure(ErrorCode::RuntimeFailure, error),
         },
         Command::ImportWallpaper { path, title } => {
+            cache.invalidate_library();
             match library.import_video(&path, title.as_deref(), None) {
                 Ok(wallpaper) => {
                     info!(wallpaper_id = %wallpaper.id, source = %path, "Wallpaper imported through IPC");
@@ -501,38 +549,42 @@ pub(super) fn dispatch_ipc(
                 Err(error) => return failure(ErrorCode::InvalidRequest, error.to_string()),
             }
         }
-        Command::RetryProcessing { wallpaper_id } => match library.get(wallpaper_id) {
-            Ok(Some(wallpaper)) => {
-                let source = PathBuf::from(&wallpaper.metadata.source);
-                if let Err(error) = library.set_processing_state(
-                    wallpaper_id,
-                    wallpaper_core::ProcessingStatus::Pending,
-                    None,
-                ) {
-                    return failure(ErrorCode::Internal, error.to_string());
-                }
-                match pipeline.submit(wallpaper_id, source) {
-                    Ok(()) => Response::Accepted,
-                    Err(error) => {
-                        let message = error.to_string();
-                        let _ = library.set_processing_state(
-                            wallpaper_id,
-                            wallpaper_core::ProcessingStatus::Failed,
-                            Some(&message),
-                        );
-                        return failure(ErrorCode::RuntimeFailure, message);
+        Command::RetryProcessing { wallpaper_id } => {
+            cache.invalidate_library();
+            match library.get(wallpaper_id) {
+                Ok(Some(wallpaper)) => {
+                    let source = PathBuf::from(&wallpaper.metadata.source);
+                    if let Err(error) = library.set_processing_state(
+                        wallpaper_id,
+                        wallpaper_core::ProcessingStatus::Pending,
+                        None,
+                    ) {
+                        return failure(ErrorCode::Internal, error.to_string());
+                    }
+                    match pipeline.submit(wallpaper_id, source) {
+                        Ok(()) => Response::Accepted,
+                        Err(error) => {
+                            let message = error.to_string();
+                            let _ = library.set_processing_state(
+                                wallpaper_id,
+                                wallpaper_core::ProcessingStatus::Failed,
+                                Some(&message),
+                            );
+                            return failure(ErrorCode::RuntimeFailure, message);
+                        }
                     }
                 }
+                Ok(None) => {
+                    return failure(
+                        ErrorCode::NotFound,
+                        format!("wallpaper {wallpaper_id} was not found"),
+                    )
+                }
+                Err(error) => return failure(ErrorCode::Internal, error.to_string()),
             }
-            Ok(None) => {
-                return failure(
-                    ErrorCode::NotFound,
-                    format!("wallpaper {wallpaper_id} was not found"),
-                )
-            }
-            Err(error) => return failure(ErrorCode::Internal, error.to_string()),
-        },
+        }
         Command::RemoveWallpaper { wallpaper_id } => {
+            cache.invalidate_library();
             let wallpaper = match library.get(wallpaper_id) {
                 Ok(Some(wallpaper)) => wallpaper,
                 Ok(None) => {
@@ -753,6 +805,7 @@ pub(super) fn dispatch_ipc(
             wallpaper_id,
             rotation,
         } => {
+            cache.invalidate_library();
             let _ = library.update_rotation(wallpaper_id, rotation);
             if let Ok(Some(wp)) = library.get(wallpaper_id) {
                 let wp_path = PathBuf::from(&wp.metadata.source);
@@ -763,6 +816,46 @@ pub(super) fn dispatch_ipc(
                         .unwrap_or(false);
                     if matches {
                         let _ = manager.set_player_rotation(device, rotation);
+                    }
+                }
+            }
+            Response::Accepted
+        }
+        Command::SetWallpaperPlayback {
+            wallpaper_id,
+            playback_speed_pct,
+            scale_mode,
+            volume,
+            mute,
+        } => {
+            cache.invalidate_library();
+            let _ = library.update_playback_config(
+                wallpaper_id,
+                playback_speed_pct,
+                scale_mode,
+                volume,
+                mute,
+            );
+            if let Ok(Some(wp)) = library.get(wallpaper_id) {
+                let wp_path = PathBuf::from(&wp.metadata.source);
+                for device in known {
+                    let matches = manager
+                        .active_source_path(device)
+                        .map(|p| p == wp_path.as_path())
+                        .unwrap_or(false);
+                    if matches {
+                        if let Some(speed) = playback_speed_pct {
+                            let _ = manager.set_player_speed(device, speed);
+                        }
+                        if let Some(mode) = scale_mode {
+                            let _ = manager.set_player_scale_mode(device, mode);
+                        }
+                        if let Some(vol) = volume {
+                            let _ = manager.set_volume_monitor(device, vol);
+                        }
+                        if let Some(m) = mute {
+                            let _ = manager.set_mute_monitor(device, m);
+                        }
                     }
                 }
             }
@@ -789,18 +882,24 @@ pub(super) fn dispatch_ipc(
             }
             Response::Accepted
         }
-        Command::SavePlaylist { playlist } => match library.save_playlist(&playlist) {
-            Ok(()) => Response::Accepted,
-            Err(e) => return failure(ErrorCode::Internal, e.to_string()),
-        },
-        Command::ListPlaylists => match library.list_playlists() {
+        Command::SavePlaylist { playlist } => {
+            cache.invalidate_library();
+            match library.save_playlist(&playlist) {
+                Ok(()) => Response::Accepted,
+                Err(e) => return failure(ErrorCode::Internal, e.to_string()),
+            }
+        }
+        Command::ListPlaylists => match cache.playlists_or_refresh(library) {
             Ok(playlists) => Response::PlaylistList(playlists),
             Err(e) => return failure(ErrorCode::Internal, e.to_string()),
         },
-        Command::DeletePlaylist { playlist_id } => match library.delete_playlist(&playlist_id) {
-            Ok(_) => Response::Accepted,
-            Err(e) => return failure(ErrorCode::Internal, e.to_string()),
-        },
+        Command::DeletePlaylist { playlist_id } => {
+            cache.invalidate_library();
+            match library.delete_playlist(&playlist_id) {
+                Ok(_) => Response::Accepted,
+                Err(e) => return failure(ErrorCode::Internal, e.to_string()),
+            }
+        }
         Command::GetExtensionStatus => {
             let status = cache.extension_status_cached();
             Response::ExtensionStatus {
@@ -846,11 +945,11 @@ pub(super) fn dispatch_ipc(
                 Ok(items) => items,
                 Err(error) => return failure(ErrorCode::RuntimeFailure, error),
             };
-            let wallpapers = match library.list() {
+            let wallpapers = match cache.wallpapers_or_refresh(library) {
                 Ok(items) => items,
                 Err(error) => return failure(ErrorCode::Internal, error.to_string()),
             };
-            let playlists = match library.list_playlists() {
+            let playlists = match cache.playlists_or_refresh(library) {
                 Ok(items) => items,
                 Err(error) => return failure(ErrorCode::Internal, error.to_string()),
             };
@@ -898,16 +997,19 @@ pub(super) fn dispatch_ipc(
         Command::SetFavorite {
             wallpaper_id,
             favorite,
-        } => match library.set_favorite(wallpaper_id, favorite) {
-            Ok(true) => Response::Accepted,
-            Ok(false) => {
-                return failure(
-                    ErrorCode::NotFound,
-                    format!("wallpaper {wallpaper_id} was not found"),
-                )
+        } => {
+            cache.invalidate_library();
+            match library.set_favorite(wallpaper_id, favorite) {
+                Ok(true) => Response::Accepted,
+                Ok(false) => {
+                    return failure(
+                        ErrorCode::NotFound,
+                        format!("wallpaper {wallpaper_id} was not found"),
+                    )
+                }
+                Err(error) => return failure(ErrorCode::Internal, error.to_string()),
             }
-            Err(error) => return failure(ErrorCode::Internal, error.to_string()),
-        },
+        }
         Command::SetActivePlaylist { playlist_id } => {
             cache.active_playlist_id = playlist_id.clone();
             cache.active_playlist_index = 0;

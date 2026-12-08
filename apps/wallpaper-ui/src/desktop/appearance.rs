@@ -11,20 +11,54 @@ impl DesktopApp {
         let (accent, background, dark) = self.theme.colors();
 
         card_frame(&self.theme).show(ui, |ui| {
-            ui.strong("Theme preset");
-            ui.add_space(4.0);
-            egui::ComboBox::from_id_salt("ui_theme_preset")
-                .selected_text(self.theme.preset.label())
-                .show_ui(ui, |ui| {
-                    for preset in ThemePreset::ALL {
-                        if ui
-                            .selectable_label(self.theme.preset == preset, preset.label())
-                            .clicked()
-                        {
-                            self.theme.preset = preset;
-                        }
+            ui.strong("Theme presets");
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for preset in ThemePreset::ALL {
+                    let preview_theme = UiTheme {
+                        preset,
+                        ..self.theme.clone()
+                    };
+                    let (p_acc, p_bg, _) = preview_theme.colors();
+                    let active = self.theme.preset == preset;
+                    let card_resp = egui::Frame::none()
+                        .fill(p_bg)
+                        .stroke(egui::Stroke::new(
+                            if active { 2.0_f32 } else { 1.0_f32 },
+                            if active {
+                                p_acc
+                            } else {
+                                egui::Color32::from_rgb(45, 50, 66)
+                            },
+                        ))
+                        .rounding(egui::Rounding::same(8.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (swatch_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(12.0, 12.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(swatch_rect.center(), 5.5, p_acc);
+                                ui.label(
+                                    egui::RichText::new(preset.label())
+                                        .size(12.0)
+                                        .color(if preview_theme.colors().2 {
+                                            egui::Color32::from_rgb(236, 239, 245)
+                                        } else {
+                                            egui::Color32::from_rgb(20, 24, 34)
+                                        }),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if card_resp.clicked() {
+                        self.theme.preset = preset;
                     }
-                });
+                }
+            });
+            ui.add_space(6.0);
             if ui.button("Reset to default").clicked() {
                 self.theme = UiTheme::default();
             }

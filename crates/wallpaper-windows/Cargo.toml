@@ -10,6 +10,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+image.workspace = true
 wallpaper-core = { path = "../wallpaper-core" }
 
 [target.'cfg(windows)'.dependencies]

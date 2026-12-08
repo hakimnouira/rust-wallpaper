@@ -143,8 +143,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.0' }}
-          name: RustWallpaper v0.1.0
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.2.0' }}
+          name: RustWallpaper ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.2.0' }}
           make_latest: true
           files: |
             RustWallpaper-*-Setup.exe

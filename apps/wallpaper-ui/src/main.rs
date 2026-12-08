@@ -13,6 +13,7 @@ mod desktop {
     mod appearance;
     mod browse;
     mod extension;
+    mod icons;
     mod library;
     mod monitors;
     mod overview;
@@ -165,16 +166,6 @@ mod desktop {
         Large,
     }
 
-    impl ThumbnailScale {
-        fn dimensions(self) -> egui::Vec2 {
-            match self {
-                Self::Small => egui::vec2(140.0, 79.0),
-                Self::Medium => egui::vec2(200.0, 112.0),
-                Self::Large => egui::vec2(280.0, 158.0),
-            }
-        }
-    }
-
     fn format_duration(secs: f64) -> String {
         let total = secs.round() as u64;
         let m = total / 60;
@@ -297,9 +288,9 @@ mod desktop {
         selected_wallpaper: Option<WallpaperId>,
         selected_wallpapers: HashSet<WallpaperId>,
         volumes: HashMap<String, u32>,
-        import_path: String,
-        import_title: String,
         query: LibraryQuery,
+        cached_filter_key: Option<(Option<Instant>, LibraryQuery, FilterOrientation)>,
+        cached_filtered_indices: Vec<usize>,
         view_mode: ViewMode,
         thumb_scale: ThumbnailScale,
         notice: String,
@@ -612,9 +603,9 @@ mod desktop {
                 selected_wallpaper: None,
                 selected_wallpapers: HashSet::new(),
                 volumes: HashMap::new(),
-                import_path: String::new(),
-                import_title: String::new(),
                 query: LibraryQuery::default(),
+                cached_filter_key: None,
+                cached_filtered_indices: Vec::new(),
                 view_mode: if prefs.view_mode_list {
                     ViewMode::List
                 } else {
@@ -708,6 +699,36 @@ mod desktop {
                 steam_search_rx,
                 steam_search_cache: HashMap::new(),
             }
+        }
+
+        pub(crate) fn filtered_wallpaper_indices(&mut self, snapshot: &Snapshot) -> &[usize] {
+            let needs_rebuild = match &self.cached_filter_key {
+                Some((ts, q, orient)) => {
+                    *ts != snapshot.last_updated || *q != self.query || *orient != self.filter_orientation
+                }
+                None => true,
+            };
+            if needs_rebuild {
+                let mut matched = self.query.apply(&snapshot.wallpapers);
+                matched.retain(|wp| match self.filter_orientation {
+                    FilterOrientation::All => true,
+                    FilterOrientation::Horizontal => wp.is_effective_horizontal(),
+                    FilterOrientation::Vertical => wp.is_effective_vertical(),
+                });
+                let mut indices = Vec::with_capacity(matched.len());
+                for wp in matched {
+                    if let Some(pos) = snapshot.wallpapers.iter().position(|w| w.id == wp.id) {
+                        indices.push(pos);
+                    }
+                }
+                self.cached_filtered_indices = indices;
+                self.cached_filter_key = Some((
+                    snapshot.last_updated,
+                    self.query.clone(),
+                    self.filter_orientation,
+                ));
+            }
+            &self.cached_filtered_indices
         }
 
         pub(crate) fn save_prefs(&self) {
@@ -1574,11 +1595,29 @@ mod desktop {
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        let total_ram_mb: u64 = snapshot
+                            .players
+                            .iter()
+                            .map(|p| p.memory_bytes / (1024 * 1024))
+                            .sum();
+                        let active_renderer = snapshot
+                            .players
+                            .first()
+                            .map(|p| {
+                                if !p.renderer.is_empty() {
+                                    p.renderer.as_str()
+                                } else if !p.active_decoder.is_empty() {
+                                    p.active_decoder.as_str()
+                                } else {
+                                    "auto"
+                                }
+                            })
+                            .unwrap_or("idle");
                         let left_msg = if !self.notice.is_empty() {
                             self.notice.clone()
                         } else if snapshot.connected {
                             format!(
-                                "{playing_count} active · {} displays · {} wallpapers",
+                                "{playing_count} active · {} displays · {} wallpapers · {total_ram_mb} MB RAM · {active_renderer}",
                                 snapshot.monitors.len(),
                                 snapshot.wallpapers.len()
                             )
@@ -1997,7 +2036,10 @@ fn main() -> eframe::Result<()> {
 
     // A normal UI launch starts the daemon and the tray icon together.
     if args.iter().any(|a| a == "--version" || a == "-v") {
-        println!("Rust Wallpaper v0.1.0 (production release)");
+        println!(
+            "Rust Wallpaper v{} (production release)",
+            env!("CARGO_PKG_VERSION")
+        );
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {

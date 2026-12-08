@@ -556,9 +556,9 @@ pub fn run_daemon_with_options(
 #[cfg(windows)]
 const LISTENER_RETRY: Duration = Duration::from_secs(2);
 #[cfg(windows)]
-const TOPOLOGY_POLL: Duration = Duration::from_secs(5);
+const TOPOLOGY_POLL: Duration = Duration::from_secs(10);
 #[cfg(windows)]
-const HEALTH_TICK: Duration = Duration::from_millis(250);
+const HEALTH_TICK: Duration = Duration::from_millis(500);
 #[cfg(windows)]
 const RECONCILE_HEARTBEAT: Duration = Duration::from_millis(250);
 

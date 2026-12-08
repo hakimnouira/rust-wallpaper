@@ -126,6 +126,62 @@ impl VideoQuality {
     }
 }
 
+/// How a wallpaper is scaled to fit the target display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperScaleMode {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+}
+
+impl WallpaperScaleMode {
+    pub const ALL: [Self; 3] = [Self::Fill, Self::Fit, Self::Stretch];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Fit => "fit",
+            Self::Stretch => "stretch",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fill => "Fill",
+            Self::Fit => "Fit",
+            Self::Stretch => "Stretch",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fill" | "cover" | "crop" => Some(Self::Fill),
+            "fit" | "contain" => Some(Self::Fit),
+            "stretch" => Some(Self::Stretch),
+            _ => None,
+        }
+    }
+}
+
+/// Returns `true` when `path` points to a static raster image that can be
+/// rendered directly by the native Win32/GDI host without spawning MPV.
+pub fn is_static_image_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp"
+            )
+        })
+}
+
+fn default_playback_speed_pct() -> u32 {
+    100
+}
+
 /// Playback configuration settings for a wallpaper instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackConfig {
@@ -141,6 +197,10 @@ pub struct PlaybackConfig {
     pub quality: VideoQuality,
     #[serde(default)]
     pub video_rotation: Option<u32>,
+    #[serde(default = "default_playback_speed_pct")]
+    pub playback_speed_pct: u32,
+    #[serde(default)]
+    pub scale_mode: WallpaperScaleMode,
 }
 
 impl Default for PlaybackConfig {
@@ -154,6 +214,8 @@ impl Default for PlaybackConfig {
             ram_budget_mb: None,
             quality: VideoQuality::Fast,
             video_rotation: None,
+            playback_speed_pct: 100,
+            scale_mode: WallpaperScaleMode::Fill,
         }
     }
 }
@@ -1009,6 +1071,25 @@ mod tests {
                 SuspensionReason::RuntimeError
             ]
         );
+    }
+
+    #[test]
+    fn playback_config_serde_defaults_and_static_image_detection() {
+        let legacy_json = r#"{
+            "loop_playback": true,
+            "mute": true,
+            "volume": 80,
+            "hardware_acceleration": "auto"
+        }"#;
+        let parsed: PlaybackConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.playback_speed_pct, 100);
+        assert_eq!(parsed.scale_mode, WallpaperScaleMode::Fill);
+
+        assert!(is_static_image_path(std::path::Path::new("wall.PNG")));
+        assert!(is_static_image_path(std::path::Path::new("wall.jpg")));
+        assert!(is_static_image_path(std::path::Path::new("wall.webp")));
+        assert!(!is_static_image_path(std::path::Path::new("loop.mp4")));
+        assert!(!is_static_image_path(std::path::Path::new("anim.gif")));
     }
 
     fn serde_json_name(state: PlaybackState) -> String {

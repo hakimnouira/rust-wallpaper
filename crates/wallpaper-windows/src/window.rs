@@ -27,9 +27,11 @@ mod platform {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-        SetBkMode, SetTextColor, DT_CENTER, DT_NOPREFIX, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC,
-        PAINTSTRUCT, TRANSPARENT,
+        BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
+        DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect, ReleaseDC, SelectObject,
+        SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER,
+        DT_NOPREFIX, DT_VCENTER, DT_WORDBREAK, HBITMAP, HBRUSH, HDC, PAINTSTRUCT, SRCCOPY,
+        TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -50,6 +52,7 @@ mod platform {
         height: u32,
         is_primary: bool,
         brush: HBRUSH,
+        static_bitmap: Option<(HBITMAP, i32, i32)>,
     }
 
     unsafe extern "system" fn wallpaper_wndproc(
@@ -81,29 +84,39 @@ mod platform {
                     let mut client_rect = RECT::default();
                     let _ = GetClientRect(hwnd, &mut client_rect);
 
-                    // Fill background
-                    FillRect(hdc, &client_rect, data.brush);
+                    if let Some((hbmp, bw, bh)) = data.static_bitmap {
+                        let mem_dc = CreateCompatibleDC(hdc);
+                        if !mem_dc.0.is_null() {
+                            let old = SelectObject(mem_dc, hbmp);
+                            let _ = BitBlt(hdc, 0, 0, bw, bh, mem_dc, 0, 0, SRCCOPY);
+                            SelectObject(mem_dc, old);
+                            let _ = DeleteDC(mem_dc);
+                        }
+                    } else {
+                        // Fill background
+                        FillRect(hdc, &client_rect, data.brush);
 
-                    // Render monitor identification overlay
-                    SetBkMode(hdc, TRANSPARENT);
-                    SetTextColor(hdc, COLORREF(0x00E2E8F0)); // Light slate
+                        // Render monitor identification overlay
+                        SetBkMode(hdc, TRANSPARENT);
+                        SetTextColor(hdc, COLORREF(0x00E2E8F0)); // Light slate
 
-                    let primary_tag = if data.is_primary { " (Primary)" } else { "" };
-                    let banner = format!(
-                        "Rust Wallpaper Engine\nMonitor: {}{}\nResolution: {} x {}\nAttached behind desktop icons",
-                        data.device_name, primary_tag, data.width, data.height
-                    );
+                        let primary_tag = if data.is_primary { " (Primary)" } else { "" };
+                        let banner = format!(
+                            "Rust Wallpaper Engine\nMonitor: {}{}\nResolution: {} x {}\nAttached behind desktop icons",
+                            data.device_name, primary_tag, data.width, data.height
+                        );
 
-                    let mut wide_text: Vec<u16> =
-                        banner.encode_utf16().chain(std::iter::once(0)).collect();
-                    let text_len = wide_text.len().saturating_sub(1);
-                    let mut text_rect = client_rect;
-                    DrawTextW(
-                        hdc,
-                        &mut wide_text[..text_len],
-                        &mut text_rect,
-                        DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX,
-                    );
+                        let mut wide_text: Vec<u16> =
+                            banner.encode_utf16().chain(std::iter::once(0)).collect();
+                        let text_len = wide_text.len().saturating_sub(1);
+                        let mut text_rect = client_rect;
+                        DrawTextW(
+                            hdc,
+                            &mut wide_text[..text_len],
+                            &mut text_rect,
+                            DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX,
+                        );
+                    }
                 }
 
                 let _ = EndPaint(hwnd, &ps);
@@ -112,7 +125,10 @@ mod platform {
             WM_DESTROY => {
                 let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut WindowCustomData;
                 if !ptr.is_null() {
-                    let _ = Box::from_raw(ptr);
+                    let mut boxed = Box::from_raw(ptr);
+                    if let Some((hbmp, _, _)) = boxed.static_bitmap.take() {
+                        let _ = DeleteObject(hbmp);
+                    }
                 }
                 LRESULT(0)
             }
@@ -195,6 +211,7 @@ mod platform {
                 height,
                 is_primary,
                 brush,
+                static_bitmap: None,
             });
 
             let hinstance = unsafe {
@@ -484,6 +501,124 @@ mod platform {
         pub fn show(&self) {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOW);
+            }
+        }
+
+        /// Renders a static raster image directly onto the Win32 window via a pre-scaled DIB,
+        /// avoiding the memory and GPU overhead of spawning an MPV process.
+        pub fn set_static_image(
+            &mut self,
+            path: &std::path::Path,
+            scale_mode: wallpaper_core::WallpaperScaleMode,
+            rotation: u32,
+        ) -> Result<u64, WindowError> {
+            let target_w = self.width.max(1);
+            let target_h = self.height.max(1);
+
+            let mut img = image::open(path).map_err(|e| {
+                WindowError::ApiError(format!("failed to decode image '{}': {e}", path.display()))
+            })?;
+            img = match rotation % 360 {
+                90 => img.rotate90(),
+                180 => img.rotate180(),
+                270 => img.rotate270(),
+                _ => img,
+            };
+
+            let rgba = match scale_mode {
+                wallpaper_core::WallpaperScaleMode::Fill => img
+                    .resize_to_fill(
+                        target_w,
+                        target_h,
+                        image::imageops::FilterType::Triangle,
+                    )
+                    .to_rgba8(),
+                wallpaper_core::WallpaperScaleMode::Fit => {
+                    let fitted = img
+                        .resize(target_w, target_h, image::imageops::FilterType::Triangle)
+                        .to_rgba8();
+                    let mut canvas = image::RgbaImage::from_pixel(
+                        target_w,
+                        target_h,
+                        image::Rgba([10, 11, 14, 255]),
+                    );
+                    let x = (target_w.saturating_sub(fitted.width())) / 2;
+                    let y = (target_h.saturating_sub(fitted.height())) / 2;
+                    image::imageops::overlay(&mut canvas, &fitted, x as i64, y as i64);
+                    canvas
+                }
+                wallpaper_core::WallpaperScaleMode::Stretch => img
+                    .resize_exact(target_w, target_h, image::imageops::FilterType::Triangle)
+                    .to_rgba8(),
+            };
+
+            let mut bgra = rgba.into_raw();
+            for px in bgra.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+
+            let mem_bytes = bgra.len() as u64;
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: target_w as i32,
+                    biHeight: -(target_h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            unsafe {
+                let screen_dc = GetDC(HWND::default());
+                let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+                let dib_res = CreateDIBSection(
+                    screen_dc,
+                    &bmi,
+                    DIB_RGB_COLORS,
+                    &mut bits_ptr,
+                    None,
+                    0,
+                );
+                let _ = ReleaseDC(HWND::default(), screen_dc);
+                let hbitmap = dib_res
+                    .map_err(|e| WindowError::ApiError(format!("CreateDIBSection failed: {e}")))?;
+                if hbitmap.0.is_null() || bits_ptr.is_null() {
+                    return Err(WindowError::ApiError(
+                        "CreateDIBSection returned null bitmap".into(),
+                    ));
+                }
+                std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits_ptr as *mut u8, bgra.len());
+
+                let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowCustomData;
+                if !ptr.is_null() {
+                    let data = &mut *ptr;
+                    if let Some((old_bmp, _, _)) = data.static_bitmap.take() {
+                        let _ = DeleteObject(old_bmp);
+                    }
+                    data.static_bitmap = Some((hbitmap, target_w as i32, target_h as i32));
+                } else {
+                    let _ = DeleteObject(hbitmap);
+                }
+                let _ = InvalidateRect(self.hwnd, None, false);
+            }
+
+            Ok(mem_bytes)
+        }
+
+        /// Clears any static image DIB and restores the default background paint.
+        pub fn clear_static_image(&mut self) {
+            unsafe {
+                let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut WindowCustomData;
+                if !ptr.is_null() {
+                    let data = &mut *ptr;
+                    if let Some((old_bmp, _, _)) = data.static_bitmap.take() {
+                        let _ = DeleteObject(old_bmp);
+                    }
+                }
+                let _ = InvalidateRect(self.hwnd, None, false);
             }
         }
     }

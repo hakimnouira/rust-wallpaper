@@ -443,6 +443,8 @@ pub struct MpvPlayer {
     state_command_in_flight: Arc<AtomicBool>,
     volume: u32,
     muted: bool,
+    audio_disabled: bool,
+    launch_config: PlaybackConfig,
     started_at: Instant,
     #[cfg(windows)]
     last_cpu_time: Arc<AtomicU64>,
@@ -497,20 +499,36 @@ impl MpvPlayer {
 
         crate::desktop_host::ensure_interactive_desktop();
 
-        let log_path = std::env::temp_dir().join(format!("mpv-{}.log", pipe_id));
         let trace_mpv = std::env::var("RUST_WALLPAPER_MPV_TRACE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let log_path = if trace_mpv {
+            Some(std::env::temp_dir().join(format!("mpv-{}.log", pipe_id)))
+        } else {
+            None
+        };
         let msg_level_arg = if trace_mpv {
             "--msg-level=all=trace".to_string()
         } else {
             "--msg-level=all=warn".to_string()
         };
 
+        let speed = (launch_cfg.config.playback_speed_pct.clamp(25, 200) as f64) / 100.0;
+        let (panscan_arg, keepaspect_arg) = match launch_cfg.config.scale_mode {
+            wallpaper_core::WallpaperScaleMode::Fill => ("--panscan=1.0", "--keepaspect=yes"),
+            wallpaper_core::WallpaperScaleMode::Fit => ("--panscan=0.0", "--keepaspect=yes"),
+            wallpaper_core::WallpaperScaleMode::Stretch => ("--panscan=0.0", "--keepaspect=no"),
+        };
+
         let mut cmd_args = vec![
             format!("\"{}\"", mpv_bin.display()),
             format!("--wid={}", launch_cfg.wid as usize),
             format!("--input-ipc-server={}", pipe_path),
-            format!("--log-file={}", log_path.display()),
+            "--no-config".to_string(),
+            "--no-sub".to_string(),
+            "--no-ytdl".to_string(),
+            "--load-scripts=no".to_string(),
+            "--load-auto-profiles=no".to_string(),
+            "--demuxer-donate-buffer=no".to_string(),
             msg_level_arg,
             format!("--hwdec={}", hwdec_arg),
             "--hwdec-codecs=all".to_string(),
@@ -519,6 +537,9 @@ impl MpvPlayer {
             format!("--loop-file={}", loop_arg),
             "--image-display-duration=inf".to_string(),
             format!("--volume={}", launch_cfg.config.volume),
+            format!("--speed={speed:.2}"),
+            panscan_arg.to_string(),
+            keepaspect_arg.to_string(),
             "--idle=yes".to_string(),
             "--force-window=yes".to_string(),
             "--vo=gpu".to_string(),
@@ -531,7 +552,13 @@ impl MpvPlayer {
             "--cursor-autohide=no".to_string(),
         ];
 
-        if launch_cfg.config.mute {
+        if let Some(ref lp) = log_path {
+            cmd_args.push(format!("--log-file={}", lp.display()));
+        }
+
+        let audio_disabled = launch_cfg.config.mute;
+        if audio_disabled {
+            cmd_args.push("--audio=no".to_string());
             cmd_args.push("--mute=yes".to_string());
         }
 
@@ -810,12 +837,14 @@ impl MpvPlayer {
             state_command_in_flight,
             volume: launch_cfg.config.volume,
             muted: launch_cfg.config.mute,
+            audio_disabled,
+            launch_config: launch_cfg.config.clone(),
             started_at: Instant::now(),
             #[cfg(windows)]
             last_cpu_time: Arc::new(AtomicU64::new(0)),
             #[cfg(windows)]
             last_cpu_sample_instant: Arc::new(Mutex::new(Instant::now())),
-            log_path: if trace_mpv { None } else { Some(log_path) },
+            log_path,
             mock_stop_failure: false,
         };
 
@@ -1219,7 +1248,62 @@ impl MpvPlayer {
             serde_json::json!("video-rotate"),
             serde_json::json!(rotation),
         ])?;
+        self.launch_config.video_rotation = Some(rotation);
         Ok(())
+    }
+
+    /// Returns `true` if this player was launched with `--audio=no`.
+    pub fn audio_disabled(&self) -> bool {
+        self.audio_disabled
+    }
+
+    /// Returns `true` when `new_cfg` is compatible with hot-swapping via IPC `loadfile`
+    /// without respawning `mpv.exe`.
+    pub fn can_hot_swap(&mut self, new_cfg: &PlaybackConfig) -> bool {
+        self.is_alive()
+            && self.audio_disabled == new_cfg.mute
+            && self.launch_config.hardware_acceleration == new_cfg.hardware_acceleration
+            && self.launch_config.target_fps == new_cfg.target_fps
+            && self.launch_config.ram_budget_mb == new_cfg.ram_budget_mb
+            && self.launch_config.quality == new_cfg.quality
+    }
+
+    /// Hot-swaps the active media file on a running MPV instance via Named Pipe IPC `loadfile`.
+    pub fn load_file(
+        &mut self,
+        path: &std::path::Path,
+        cfg: &PlaybackConfig,
+    ) -> Result<(), MpvError> {
+        let path_str = path.to_string_lossy().to_string();
+        self.send_command(&[json!("loadfile"), json!(path_str), json!("replace")])?;
+        let loop_val = if cfg.loop_playback { "inf" } else { "no" };
+        let _ = self.queue_property_command("loop-file", json!(loop_val));
+        let _ = self.queue_property_command("volume", json!(cfg.volume.min(100)));
+        let _ = self.queue_property_command("mute", json!(cfg.mute));
+        let _ = self.set_speed(cfg.playback_speed_pct);
+        let _ = self.set_scale_mode(cfg.scale_mode);
+        let _ = self.queue_property_command("video-rotate", json!(cfg.video_rotation.unwrap_or(0)));
+        self.volume = cfg.volume;
+        self.muted = cfg.mute;
+        self.launch_config = cfg.clone();
+        Ok(())
+    }
+
+    /// Dynamically updates playback speed (`25..=200` percent) on the running MPV player.
+    pub fn set_speed(&self, speed_pct: u32) -> Result<(), MpvError> {
+        let speed = (speed_pct.clamp(25, 200) as f64) / 100.0;
+        self.queue_property_command("speed", json!(speed))
+    }
+
+    /// Dynamically updates Fill / Fit / Stretch scaling on the running MPV player.
+    pub fn set_scale_mode(&self, mode: wallpaper_core::WallpaperScaleMode) -> Result<(), MpvError> {
+        let (panscan, keepaspect) = match mode {
+            wallpaper_core::WallpaperScaleMode::Fill => (1.0, true),
+            wallpaper_core::WallpaperScaleMode::Fit => (0.0, true),
+            wallpaper_core::WallpaperScaleMode::Stretch => (0.0, false),
+        };
+        self.queue_property_command("panscan", json!(panscan))?;
+        self.queue_property_command("keepaspect", json!(keepaspect))
     }
 
     /// Samples current CPU utilization percentage of the MPV child process.

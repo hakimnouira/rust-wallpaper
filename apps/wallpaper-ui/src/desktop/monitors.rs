@@ -63,10 +63,16 @@ impl DesktopApp {
                 } else {
                     egui::Color32::from_gray(24)
                 };
+                let label_text = format!(
+                    "{}\n{}x{}",
+                    monitor.device_name.trim_start_matches(r"\\.\"),
+                    monitor.width,
+                    monitor.height
+                );
                 painter.text(
                     monitor_rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    &monitor.device_name,
+                    label_text,
                     egui::FontId::proportional(12.0),
                     text_color,
                 );
@@ -89,14 +95,28 @@ impl DesktopApp {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.strong(&monitor.device_name);
+                            super::icons::draw_icon(
+                                ui,
+                                super::icons::Icon::Monitor,
+                                15.0,
+                                accent_color(&self.theme),
+                            );
+                            ui.strong(monitor.device_name.trim_start_matches(r"\\.\"));
                             if monitor.is_primary {
-                                ui.colored_label(egui::Color32::from_rgb(100, 180, 255), "Primary");
+                                ui.colored_label(accent_color(&self.theme), "Primary");
                             }
                         });
-                        ui.label(format!("{} × {}", monitor.width, monitor.height));
+                        ui.small(format!("{} × {}", monitor.width, monitor.height));
 
                         if let Some(player) = status {
+                            let mem_mb = player.memory_bytes / (1024 * 1024);
+                            let renderer = if !player.renderer.is_empty() {
+                                player.renderer.as_str()
+                            } else if !player.active_decoder.is_empty() {
+                                player.active_decoder.as_str()
+                            } else {
+                                "auto"
+                            };
                             ui.horizontal(|ui| {
                                 if player.suspended {
                                     let reason = if player
@@ -104,7 +124,7 @@ impl DesktopApp {
                                         .iter()
                                         .any(|r| r.contains("Fullscreen") || r.contains("Game"))
                                     {
-                                        "Paused (Full screen app open)"
+                                        "Paused (Fullscreen app)"
                                     } else if player
                                         .suspension_reasons
                                         .iter()
@@ -115,31 +135,20 @@ impl DesktopApp {
                                         "Paused"
                                     };
                                     ui.colored_label(
-                                        egui::Color32::from_rgb(255, 190, 80),
-                                        format!("⏸ {reason}"),
+                                        egui::Color32::from_rgb(245, 158, 11),
+                                        format!("{reason} · {renderer} · {mem_mb} MB"),
                                     );
                                 } else {
-                                    let hw_text = if player.active_decoder.contains("d3d")
-                                        || player.active_decoder.contains("dxva")
-                                        || player.active_decoder.contains("gpu")
-                                        || player.active_decoder.contains("auto")
-                                        || player.active_decoder.contains("vaapi")
-                                        || player.active_decoder.contains("nvdec")
-                                    {
-                                        "GPU Accelerated"
-                                    } else {
-                                        "Active"
-                                    };
                                     ui.colored_label(
-                                        egui::Color32::from_rgb(80, 210, 120),
-                                        format!("▶ Playing • {hw_text}"),
+                                        egui::Color32::from_rgb(34, 197, 94),
+                                        format!("Playing · {renderer} · {mem_mb} MB"),
                                     );
                                 }
                             });
                         } else {
                             ui.colored_label(
-                                egui::Color32::from_rgb(160, 160, 160),
-                                "○ Idle (No wallpaper playing)",
+                                egui::Color32::from_rgb(138, 147, 166),
+                                "Idle (No wallpaper playing)",
                             );
                         }
                         ui.horizontal(|ui| {
@@ -239,7 +248,7 @@ impl DesktopApp {
             if snapshot.monitors.len() > 1 {
                 let is_span = self.selected_monitor.as_deref() == Some(r"\\.\SPAN");
                 if ui
-                    .selectable_label(is_span, "🔲 Target Panoramic Span (All Displays)")
+                    .selectable_label(is_span, "Target Panoramic Span (All Displays)")
                     .clicked()
                 {
                     self.selected_monitor = Some(r"\\.\SPAN".to_string());
