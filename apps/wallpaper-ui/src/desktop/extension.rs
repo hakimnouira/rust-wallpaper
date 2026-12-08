@@ -41,48 +41,49 @@ impl DesktopApp {
                 };
                 let (dot_rect, _) =
                     ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot_rect.center(), 4.0, dot_color);
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 4.0, dot_color);
                 ui.label(egui::RichText::new(status_text).strong());
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(toggle_label).color(egui::Color32::WHITE),
-                                )
-                                .fill(toggle_color),
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(toggle_label).color(egui::Color32::WHITE),
                             )
-                            .clicked()
-                        {
-                            if enabled {
-                                // Disable via IPC
-                                self.send(
-                                    Command::SetExtensionEnabled { enabled: false },
-                                    "Disabling browser extension...",
-                                );
-                            } else {
-                                self.send(
-                                    Command::SetExtensionEnabled { enabled: true },
-                                    "Enabling browser extension...",
-                                );
-                            }
+                            .fill(toggle_color),
+                        )
+                        .clicked()
+                    {
+                        if enabled {
+                            // Disable via IPC
+                            self.send(
+                                Command::SetExtensionEnabled { enabled: false },
+                                "Disabling browser extension...",
+                            );
+                        } else {
+                            self.send(
+                                Command::SetExtensionEnabled { enabled: true },
+                                "Enabling browser extension...",
+                            );
                         }
-                    });
+                    }
                 });
-
-                ui.add_space(4.0);
-                if enabled {
-                    ui.small(
-                        "The extension is registered. When you launch your browser, accept the \
-                         Chromium prompt to enable it.",
-                    );
-                } else {
-                    ui.small(
-                        "The extension is not registered. Enable it to add wallpaper buttons to \
-                         supported websites.",
-                    );
-                }
             });
+
+            ui.add_space(4.0);
+            if enabled {
+                ui.small(
+                    "The extension is registered. When you launch your browser, accept the \
+                         Chromium prompt to enable it.",
+                );
+            } else {
+                ui.small(
+                    "The extension is not registered. Enable it to add wallpaper buttons to \
+                         supported websites.",
+                );
+            }
+        });
 
         ui.add_space(10.0);
         ui.separator();
@@ -114,10 +115,7 @@ impl DesktopApp {
                         // Registration status
                         ui.separator();
                         if browser.registered {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(34, 197, 94),
-                                "Registered",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "Registered");
                         } else {
                             ui.colored_label(
                                 egui::Color32::from_rgb(245, 158, 11),
@@ -250,10 +248,10 @@ impl DesktopApp {
                 }
             });
 
-        ui.horizontal(|ui| {
-            ui.label("Extension ID:");
-            ui.small(&ext.extension_id);
-        });
+            ui.horizontal(|ui| {
+                ui.label("Extension ID:");
+                ui.small(&ext.extension_id);
+            });
 
             ui.horizontal(|ui| {
                 ui.label("Version:");

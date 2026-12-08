@@ -28,10 +28,10 @@ mod platform {
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
-        DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect, ReleaseDC, SelectObject,
-        SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER,
-        DT_NOPREFIX, DT_VCENTER, DT_WORDBREAK, HBITMAP, HBRUSH, HDC, PAINTSTRUCT, SRCCOPY,
-        TRANSPARENT,
+        DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect, ReleaseDC,
+        SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_VCENTER, DT_WORDBREAK, HBITMAP, HBRUSH, HDC,
+        PAINTSTRUCT, SRCCOPY, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -527,11 +527,7 @@ mod platform {
 
             let rgba = match scale_mode {
                 wallpaper_core::WallpaperScaleMode::Fill => img
-                    .resize_to_fill(
-                        target_w,
-                        target_h,
-                        image::imageops::FilterType::Triangle,
-                    )
+                    .resize_to_fill(target_w, target_h, image::imageops::FilterType::Triangle)
                     .to_rgba8(),
                 wallpaper_core::WallpaperScaleMode::Fit => {
                     let fitted = img
@@ -574,14 +570,8 @@ mod platform {
             unsafe {
                 let screen_dc = GetDC(HWND::default());
                 let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-                let dib_res = CreateDIBSection(
-                    screen_dc,
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    &mut bits_ptr,
-                    None,
-                    0,
-                );
+                let dib_res =
+                    CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0);
                 let _ = ReleaseDC(HWND::default(), screen_dc);
                 let hbitmap = dib_res
                     .map_err(|e| WindowError::ApiError(format!("CreateDIBSection failed: {e}")))?;

@@ -704,7 +704,9 @@ mod desktop {
         pub(crate) fn filtered_wallpaper_indices(&mut self, snapshot: &Snapshot) -> &[usize] {
             let needs_rebuild = match &self.cached_filter_key {
                 Some((ts, q, orient)) => {
-                    *ts != snapshot.last_updated || *q != self.query || *orient != self.filter_orientation
+                    *ts != snapshot.last_updated
+                        || *q != self.query
+                        || *orient != self.filter_orientation
                 }
                 None => true,
             };
@@ -1497,9 +1499,8 @@ mod desktop {
                                             self.notice =
                                                 "Importing and applying wallpaper…".into();
                                         } else {
-                                            self.notice = format!(
-                                                "Queued {count} wallpapers for import…"
-                                            );
+                                            self.notice =
+                                                format!("Queued {count} wallpapers for import…");
                                         }
                                         self.page = Page::Library;
                                     }

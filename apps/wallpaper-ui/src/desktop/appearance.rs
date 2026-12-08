@@ -40,15 +40,13 @@ impl DesktopApp {
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().circle_filled(swatch_rect.center(), 5.5, p_acc);
-                                ui.label(
-                                    egui::RichText::new(preset.label())
-                                        .size(12.0)
-                                        .color(if preview_theme.colors().2 {
-                                            egui::Color32::from_rgb(236, 239, 245)
-                                        } else {
-                                            egui::Color32::from_rgb(20, 24, 34)
-                                        }),
-                                );
+                                ui.label(egui::RichText::new(preset.label()).size(12.0).color(
+                                    if preview_theme.colors().2 {
+                                        egui::Color32::from_rgb(236, 239, 245)
+                                    } else {
+                                        egui::Color32::from_rgb(20, 24, 34)
+                                    },
+                                ));
                             });
                         })
                         .response

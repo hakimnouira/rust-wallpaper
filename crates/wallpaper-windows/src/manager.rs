@@ -925,11 +925,7 @@ impl WallpaperManager {
             }
             return Ok(());
         }
-        let needs_relaunch = !muted
-            && self
-                .players
-                .get(device)
-                .is_some_and(|p| p.audio_disabled());
+        let needs_relaunch = !muted && self.players.get(device).is_some_and(|p| p.audio_disabled());
         if needs_relaunch {
             if let Some((path, mut cfg)) = self.active_sources.get(device).cloned() {
                 cfg.mute = false;
@@ -1075,7 +1071,9 @@ impl WallpaperManager {
                 let _ = path;
                 if let Some((src_path, _)) = self.active_sources.get(device).cloned() {
                     if let Some(win) = self.windows.get_mut(device) {
-                        if let Ok(mem) = win.set_static_image(&src_path, scale_mode.scale_mode, rotation) {
+                        if let Ok(mem) =
+                            win.set_static_image(&src_path, scale_mode.scale_mode, rotation)
+                        {
                             self.static_players.insert(device.to_string(), mem);
                         }
                     }

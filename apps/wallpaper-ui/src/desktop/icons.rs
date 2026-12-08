@@ -168,11 +168,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
         }
         Icon::Plus => {
             painter.line_segment(
-                [egui::pos2(c.x - r * 0.75, c.y), egui::pos2(c.x + r * 0.75, c.y)],
+                [
+                    egui::pos2(c.x - r * 0.75, c.y),
+                    egui::pos2(c.x + r * 0.75, c.y),
+                ],
                 stroke,
             );
             painter.line_segment(
-                [egui::pos2(c.x, c.y - r * 0.75), egui::pos2(c.x, c.y + r * 0.75)],
+                [
+                    egui::pos2(c.x, c.y - r * 0.75),
+                    egui::pos2(c.x, c.y + r * 0.75),
+                ],
                 stroke,
             );
         }
@@ -223,10 +229,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
         }
         Icon::Speed => {
             painter.circle_stroke(c, r * 0.78, stroke);
-            painter.line_segment(
-                [c, egui::pos2(c.x + r * 0.45, c.y - r * 0.45)],
-                stroke,
-            );
+            painter.line_segment([c, egui::pos2(c.x + r * 0.45, c.y - r * 0.45)], stroke);
         }
         Icon::AspectFill => {
             let box_rect = egui::Rect::from_center_size(c, egui::vec2(r * 1.65, r * 1.25));

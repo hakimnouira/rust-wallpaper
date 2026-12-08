@@ -174,9 +174,7 @@ impl DesktopApp {
                                     Some(false) => {
                                         (egui::Color32::from_rgb(34, 197, 94), "Playing")
                                     }
-                                    Some(true) => {
-                                        (egui::Color32::from_rgb(245, 158, 11), "Paused")
-                                    }
+                                    Some(true) => (egui::Color32::from_rgb(245, 158, 11), "Paused"),
                                     None => (egui::Color32::from_rgb(120, 128, 145), "Idle"),
                                 };
                                 ui.horizontal(|ui| {
@@ -205,8 +203,10 @@ impl DesktopApp {
                                             .on_hover_text("Toggle audio for this display")
                                             .clicked()
                                         {
-                                            mute_req =
-                                                Some((item.device_name.clone(), !self.master_muted));
+                                            mute_req = Some((
+                                                item.device_name.clone(),
+                                                !self.master_muted,
+                                            ));
                                         }
                                         let pause_lbl = if suspended { "Play" } else { "Pause" };
                                         if ui
