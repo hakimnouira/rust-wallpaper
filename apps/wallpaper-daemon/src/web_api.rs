@@ -113,7 +113,7 @@ async fn handle_connection(
 
         if buffer.len() > 16 * 1024 {
             // 16KB request header limit
-            send_response(&mut stream, 413, "Payload Too Large", "Request too large").await?;
+            send_response(&mut stream, 413, "Payload Too Large", "Request too large", None).await?;
             return Ok(());
         }
 
@@ -130,7 +130,7 @@ async fn handle_connection(
     let req_line = lines.next().unwrap_or("");
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 2 {
-        send_response(&mut stream, 400, "Bad Request", "Malformed request line").await?;
+        send_response(&mut stream, 400, "Bad Request", "Malformed request line", None).await?;
         return Ok(());
     }
 
@@ -146,7 +146,7 @@ async fn handle_connection(
         value == format!("127.0.0.1:{expected_port}")
             || value == format!("localhost:{expected_port}")
     }) {
-        send_response(&mut stream, 403, "Forbidden", "Host is not allowed").await?;
+        send_response(&mut stream, 403, "Forbidden", "Host is not allowed", None).await?;
         return Ok(());
     }
     let origin = lines.clone().find_map(|line| {
@@ -159,13 +159,15 @@ async fn handle_connection(
         .as_deref()
         .is_some_and(|value| !is_allowed_origin(value))
     {
-        send_response(&mut stream, 403, "Forbidden", "Origin is not allowed").await?;
+        send_response(&mut stream, 403, "Forbidden", "Origin is not allowed", None).await?;
         return Ok(());
     }
 
+    let allowed_origin = origin.as_deref();
+
     // Handle CORS preflight
     if method == "OPTIONS" {
-        send_cors_preflight(&mut stream).await?;
+        send_cors_preflight(&mut stream, allowed_origin).await?;
         return Ok(());
     }
 
@@ -185,6 +187,7 @@ async fn handle_connection(
             413,
             "Payload Too Large",
             "Request body too large",
+            allowed_origin,
         )
         .await?;
         return Ok(());
@@ -201,7 +204,14 @@ async fn handle_connection(
         body_bytes.extend_from_slice(&temp[..n]);
         if body_bytes.len() > 5 * 1024 * 1024 {
             // 5MB body limit
-            send_response(&mut stream, 413, "Payload Too Large", "Body too large").await?;
+            send_response(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                "Body too large",
+                allowed_origin,
+            )
+            .await?;
             return Ok(());
         }
     }
@@ -210,7 +220,7 @@ async fn handle_connection(
         ("GET", "/api/auth/token") => {
             let token = get_or_create_api_token();
             let json = serde_json::json!({ "token": token });
-            send_json_response(&mut stream, 200, "OK", &json).await?;
+            send_json_response(&mut stream, 200, "OK", &json, allowed_origin).await?;
             return Ok(());
         }
         _ => {}
@@ -247,7 +257,7 @@ async fn handle_connection(
                 "error": "Unauthorized",
                 "message": "Missing or invalid Bearer authorization token"
             });
-            send_json_response(&mut stream, 401, "Unauthorized", &json).await?;
+            send_json_response(&mut stream, 401, "Unauthorized", &json, allowed_origin).await?;
             return Ok(());
         }
     }
@@ -255,24 +265,36 @@ async fn handle_connection(
     let route_path = path.split('?').next().unwrap_or(path);
     match (method, route_path) {
         ("GET", "/api/status") | ("GET", "/api/status/") => {
-            handle_status(&mut stream, &tx).await?;
+            handle_status(&mut stream, &tx, allowed_origin).await?;
         }
         ("GET", "/api/system-stats") | ("GET", "/api/system-stats/") => {
-            handle_system_stats(&mut stream, &stats).await?;
+            handle_system_stats(&mut stream, &stats, allowed_origin).await?;
         }
         ("GET", p) if p.starts_with("/web/streams/") => {
-            handle_local_web_asset(&mut stream, "streams", &p["/web/streams/".len()..]).await?;
+            handle_local_web_asset(
+                &mut stream,
+                "streams",
+                &p["/web/streams/".len()..],
+                allowed_origin,
+            )
+            .await?;
         }
         ("GET", p) if p.starts_with("/web/widgets/") => {
-            handle_local_web_asset(&mut stream, "widgets", &p["/web/widgets/".len()..]).await?;
+            handle_local_web_asset(
+                &mut stream,
+                "widgets",
+                &p["/web/widgets/".len()..],
+                allowed_origin,
+            )
+            .await?;
         }
         ("POST", "/api/wallpaper") | ("POST", "/api/wallpaper/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
-            handle_wallpaper(&mut stream, &tx, &body_str).await?;
+            handle_wallpaper(&mut stream, &tx, &body_str, allowed_origin).await?;
         }
         ("POST", "/api/action") | ("POST", "/api/action/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
-            handle_action(&mut stream, &tx, &body_str).await?;
+            handle_action(&mut stream, &tx, &body_str, allowed_origin).await?;
         }
         ("GET", "/extension/update.xml") => {
             handle_extension_update_manifest(&mut stream).await?;
@@ -280,10 +302,10 @@ async fn handle_connection(
         ("GET", "/extension/rust-wallpaper.crx")
         | ("GET", "/extension/chrome.crx")
         | ("GET", "/extension/extension.crx") => {
-            handle_extension_crx_download(&mut stream).await?;
+            handle_extension_crx_download(&mut stream, allowed_origin).await?;
         }
         ("POST", "/extension/register") | ("POST", "/extension/register/") => {
-            handle_extension_register(&mut stream).await?;
+            handle_extension_register(&mut stream, allowed_origin).await?;
         }
         ("GET", "/extension/install") | ("GET", "/extension/install/") => {
             handle_extension_install_page(&mut stream).await?;
@@ -293,7 +315,7 @@ async fn handle_connection(
                 "error": "Not Found",
                 "message": format!("Route '{method} {path}' not found on Rust Wallpaper API")
             });
-            send_json_response(&mut stream, 404, "Not Found", &json).await?;
+            send_json_response(&mut stream, 404, "Not Found", &json, allowed_origin).await?;
         }
     }
 
@@ -303,6 +325,7 @@ async fn handle_connection(
 async fn handle_status(
     stream: &mut TcpStream,
     tx: &SyncSender<PendingRequest>,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let monitors_res = dispatch_command(tx, Command::ListMonitors).await;
     let players_res = dispatch_command(tx, Command::GetStatus { monitor: None }).await;
@@ -319,22 +342,23 @@ async fn handle_status(
 
     let payload = serde_json::json!({
         "status": "online",
-        "version": "0.1.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "app": "Rust Wallpaper",
         "monitors": monitors_val,
         "active_players": players_val,
     });
 
-    send_json_response(stream, 200, "OK", &payload).await
+    send_json_response(stream, 200, "OK", &payload, allowed_origin).await
 }
 
 async fn handle_system_stats(
     stream: &mut TcpStream,
     stats: &std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let snapshot = stats.read().map(|s| s.clone()).unwrap_or_default();
     let payload = serde_json::to_value(&snapshot).unwrap_or_default();
-    send_json_response(stream, 200, "OK", &payload).await
+    send_json_response(stream, 200, "OK", &payload, allowed_origin).await
 }
 
 fn sanitize_web_asset_filename(raw: &str) -> Option<&str> {
@@ -365,13 +389,14 @@ async fn handle_local_web_asset(
     stream: &mut TcpStream,
     subdir: &str,
     raw_filename: &str,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(filename) = sanitize_web_asset_filename(raw_filename) else {
         let json = serde_json::json!({
             "error": "Bad Request",
             "message": "Invalid web asset filename"
         });
-        send_json_response(stream, 400, "Bad Request", &json).await?;
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
         return Ok(());
     };
 
@@ -390,7 +415,7 @@ async fn handle_local_web_asset(
                 "error": "Not Found",
                 "message": format!("Web asset '{filename}' not found")
             });
-            send_json_response(stream, 404, "Not Found", &json).await?;
+            send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
             return Ok(());
         }
     };
@@ -421,6 +446,7 @@ async fn handle_wallpaper(
     stream: &mut TcpStream,
     tx: &SyncSender<PendingRequest>,
     body: &str,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let req: WallpaperRequest = match serde_json::from_str(body) {
         Ok(r) => r,
@@ -429,7 +455,7 @@ async fn handle_wallpaper(
                 "error": "Bad Request",
                 "message": format!("Invalid JSON body: {e}")
             });
-            send_json_response(stream, 400, "Bad Request", &json).await?;
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
             return Ok(());
         }
     };
@@ -440,7 +466,7 @@ async fn handle_wallpaper(
             "error": "Bad Request",
             "message": "URL must begin with http:// or https://"
         });
-        send_json_response(stream, 400, "Bad Request", &json).await?;
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
         return Ok(());
     }
 
@@ -484,7 +510,7 @@ async fn handle_wallpaper(
                     "error": "Media Resolution Failed",
                     "message": error.to_string()
                 });
-                send_json_response(stream, 422, "Unprocessable Entity", &json).await?;
+                send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
                 return Ok(());
             }
             Err(error) => {
@@ -492,7 +518,7 @@ async fn handle_wallpaper(
                     "error": "Media Resolution Failed",
                     "message": format!("Media resolver failed: {error}")
                 });
-                send_json_response(stream, 502, "Bad Gateway", &json).await?;
+                send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
                 return Ok(());
             }
         };
@@ -574,7 +600,7 @@ async fn handle_wallpaper(
                 "error": "Download Failed",
                 "message": format!("Failed to download video file: {e}")
             });
-            send_json_response(stream, 502, "Bad Gateway", &json).await?;
+            send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
             return Ok(());
         }
 
@@ -598,7 +624,7 @@ async fn handle_wallpaper(
                 "error": "Invalid Media Format",
                 "message": "Downloaded content is a web page HTML document, not a playable video or wallpaper file."
             });
-            send_json_response(stream, 422, "Unprocessable Entity", &json).await?;
+            send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
             return Ok(());
         }
 
@@ -628,7 +654,7 @@ async fn handle_wallpaper(
                 "error": "Import Failed",
                 "message": message
             });
-            send_json_response(stream, 500, "Internal Server Error", &json).await?;
+            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
             return Ok(());
         }
         Err(e) => {
@@ -636,7 +662,7 @@ async fn handle_wallpaper(
                 "error": "IPC Communication Error",
                 "message": e
             });
-            send_json_response(stream, 500, "Internal Server Error", &json).await?;
+            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
             return Ok(());
         }
         _ => {}
@@ -722,7 +748,7 @@ async fn handle_wallpaper(
                         "width": width,
                         "height": height
                     });
-                    send_json_response(stream, 422, "Unprocessable Entity", &json).await?;
+                    send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
                     return Ok(());
                 }
                 Err(error) => {
@@ -735,7 +761,7 @@ async fn handle_wallpaper(
                         "width": width,
                         "height": height
                     });
-                    send_json_response(stream, 502, "Bad Gateway", &json).await?;
+                    send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
                     return Ok(());
                 }
                 _ => {}
@@ -760,20 +786,22 @@ async fn handle_wallpaper(
         "monitor": req.monitor.unwrap_or_else(|| "all".into())
     });
 
-    send_json_response(stream, 200, "OK", &payload).await
+    send_json_response(stream, 200, "OK", &payload, allowed_origin).await
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, serde::Deserialize)]
 struct ActionRequest {
     action: String,
     monitor: Option<String>,
     profile: Option<String>,
+    volume: Option<u32>,
 }
 
 async fn handle_action(
     stream: &mut TcpStream,
     tx: &SyncSender<PendingRequest>,
     body: &str,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let req: ActionRequest = match serde_json::from_str(body) {
         Ok(r) => r,
@@ -782,7 +810,7 @@ async fn handle_action(
                 "error": "Bad Request",
                 "message": format!("Invalid JSON body: {e}")
             });
-            send_json_response(stream, 400, "Bad Request", &json).await?;
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
             return Ok(());
         }
     };
@@ -794,6 +822,75 @@ async fn handle_action(
         "resume" => Command::Resume {
             monitor: req.monitor,
         },
+        "mute" => Command::SetMute {
+            monitor: req.monitor,
+            muted: true,
+        },
+        "unmute" => Command::SetMute {
+            monitor: req.monitor,
+            muted: false,
+        },
+        "volume" => Command::SetVolume {
+            monitor: req.monitor,
+            volume: req.volume.unwrap_or(50).min(100),
+        },
+        "next" => {
+            let list = match dispatch_command(tx, Command::ListWallpapers).await {
+                Ok(Response::WallpaperList(list)) if !list.is_empty() => list,
+                Ok(Response::WallpaperList(_)) => {
+                    let json = serde_json::json!({
+                        "error": "No Wallpapers",
+                        "message": "No wallpapers in library to cycle"
+                    });
+                    send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
+                    return Ok(());
+                }
+                Ok(Response::Error { message, .. }) => {
+                    let json = serde_json::json!({ "error": message });
+                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
+                    return Ok(());
+                }
+                Err(e) => {
+                    let json = serde_json::json!({ "error": e });
+                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
+                    return Ok(());
+                }
+                _ => {
+                    let json = serde_json::json!({
+                        "error": "No Wallpapers",
+                        "message": "Unexpected response listing wallpapers"
+                    });
+                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
+                    return Ok(());
+                }
+            };
+
+            let active_source = match dispatch_command(
+                tx,
+                Command::GetStatus {
+                    monitor: req.monitor.clone(),
+                },
+            )
+            .await
+            {
+                Ok(Response::PlayerStatus(players)) => players
+                    .into_iter()
+                    .find(|p| p.source.is_some())
+                    .and_then(|p| p.source),
+                _ => None,
+            };
+
+            let next_idx = active_source
+                .as_deref()
+                .and_then(|src| list.iter().position(|wp| wp.source() == src))
+                .map(|idx| (idx + 1) % list.len())
+                .unwrap_or(0);
+
+            Command::ApplyWallpaper {
+                wallpaper_id: list[next_idx].id,
+                monitor: req.monitor,
+            }
+        }
         "profile" => {
             if let Some(p) = req
                 .profile
@@ -805,7 +902,7 @@ async fn handle_action(
                     "error": "Bad Request",
                     "message": "Expected profile: eco, balanced, or performance"
                 });
-                send_json_response(stream, 400, "Bad Request", &json).await?;
+                send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
                 return Ok(());
             }
         }
@@ -814,7 +911,7 @@ async fn handle_action(
                 "error": "Unknown Action",
                 "message": format!("Action '{act}' is not supported")
             });
-            send_json_response(stream, 400, "Bad Request", &json).await?;
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
             return Ok(());
         }
     };
@@ -824,19 +921,19 @@ async fn handle_action(
         | Ok(Response::PlaybackChanged { .. })
         | Ok(Response::Profile(..)) => {
             let json = serde_json::json!({ "success": true });
-            send_json_response(stream, 200, "OK", &json).await
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await
         }
         Ok(Response::Error { message, .. }) => {
             let json = serde_json::json!({ "error": message });
-            send_json_response(stream, 500, "Internal Server Error", &json).await
+            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await
         }
         Err(e) => {
             let json = serde_json::json!({ "error": e });
-            send_json_response(stream, 500, "Internal Server Error", &json).await
+            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await
         }
         _ => {
             let json = serde_json::json!({ "success": true });
-            send_json_response(stream, 200, "OK", &json).await
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await
         }
     }
 }
@@ -871,6 +968,7 @@ Connection: close\r\n\r\n\
 
 async fn handle_extension_crx_download(
     stream: &mut TcpStream,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let crx_path = match wallpaper_windows::find_crx_candidate() {
         Some(p) => p,
@@ -879,7 +977,7 @@ async fn handle_extension_crx_download(
                 "error": "Not Found",
                 "message": "Packaged chrome.crx file not found on disk"
             });
-            send_json_response(stream, 404, "Not Found", &json).await?;
+            send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
             return Ok(());
         }
     };
@@ -891,7 +989,7 @@ async fn handle_extension_crx_download(
                 "error": "Read Error",
                 "message": format!("Failed to read CRX file: {e}")
             });
-            send_json_response(stream, 500, "Internal Server Error", &json).await?;
+            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
             return Ok(());
         }
     };
@@ -912,6 +1010,7 @@ Connection: close\r\n\r\n",
 
 async fn handle_extension_register(
     stream: &mut TcpStream,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match wallpaper_windows::register_browser_extension(None) {
         Ok(()) => {
@@ -921,14 +1020,14 @@ async fn handle_extension_register(
                 "extension_id": wallpaper_windows::EXTENSION_ID,
                 "message": "Browser extension registered in Windows Registry"
             });
-            send_json_response(stream, 200, "OK", &json).await?;
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
         }
         Err(e) => {
             let json = serde_json::json!({
                 "success": false,
                 "error": e
             });
-            send_json_response(stream, 500, "Internal Server Error", &json).await?;
+            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
         }
     }
     Ok(())
@@ -939,97 +1038,203 @@ async fn handle_extension_install_page(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let is_reg = wallpaper_windows::is_browser_extension_registered();
     let status_html = if is_reg {
-        r#"<span style="color:#10b981;font-weight:600;">Active & Registered</span>"#
+        r#"<span class="pill pill-ok">Active &amp; Registered</span>"#
     } else {
-        r#"<span style="color:#f59e0b;font-weight:600;">Not Registered</span>"#
+        r#"<span class="pill pill-warn">Not Registered</span>"#
     };
+    let unpacked_path = wallpaper_windows::copy_extension_path_hint();
+    let unpacked_display = unpacked_path
+        .to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
 
     let html = format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>RustWallpaper Companion Integration</title>
+  <title>RustWallpaper Companion — Setup &amp; Test</title>
   <style>
+    :root {{
+      --bg: #0A0B0E;
+      --surface: #12141C;
+      --border: #1D212D;
+      --accent: #7C7CFF;
+      --accent-hover: #6A6AE6;
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --ok: #22C55E;
+      --warn: #F59E0B;
+      --err: #EF4444;
+    }}
+    * {{ box-sizing: border-box; }}
     body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0f172a;
-      color: #f8fafc;
+      background: var(--bg);
+      color: var(--text);
       display: flex;
       align-items: center;
       justify-content: center;
       min-height: 100vh;
       margin: 0;
-      padding: 20px;
+      padding: 24px;
     }}
     .card {{
-      background: #1e293b;
-      border: 1px solid rgba(255,255,255,0.1);
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 32px;
-      max-width: 520px;
+      padding: 28px;
+      max-width: 600px;
       width: 100%;
-      box-shadow: 0 8px 30px rgba(0,0,0,0.5);
     }}
-    h1 {{ font-size: 20px; margin-top: 0; display: flex; align-items: center; gap: 10px; }}
-    p {{ font-size: 14px; line-height: 1.6; color: #94a3b8; }}
-    .badge {{
-      background: #0f172a;
-      border: 1px solid rgba(255,255,255,0.1);
-      border-radius: 6px;
-      padding: 12px 16px;
-      margin: 16px 0;
+    .header {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }}
+    h1 {{ font-size: 18px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }}
+    p {{ font-size: 13px; line-height: 1.55; color: var(--muted); margin: 0 0 14px; }}
+    .pill {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border);
+    }}
+    .pill-ok {{ color: var(--ok); border-color: rgba(34,197,94,0.3); }}
+    .pill-warn {{ color: var(--warn); border-color: rgba(245,158,11,0.3); }}
+    .pill-err {{ color: var(--err); border-color: rgba(239,68,68,0.3); }}
+    .section {{
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
       font-size: 13px;
     }}
+    .section h2 {{
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 0 0 8px;
+    }}
+    .kv {{ display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; font-size: 12px; }}
+    .kv span:first-child {{ color: var(--muted); }}
+    code {{
+      background: rgba(124,124,255,0.1);
+      color: #C7C7FF;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      word-break: break-all;
+    }}
+    ol {{ margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; line-height: 1.65; }}
+    ol strong {{ color: var(--text); }}
+    .actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }}
     .btn {{
-      display: inline-block;
-      padding: 10px 18px;
-      background: #4f46e5;
+      display: inline-flex;
+      align-items: center;
+      padding: 8px 14px;
+      background: var(--accent);
       color: #fff;
       text-decoration: none;
       border-radius: 6px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
-      border: none;
-      margin-right: 8px;
+      border: 1px solid transparent;
     }}
-    .btn:hover {{ background: #4338ca; }}
-    .btn-secondary {{ background: #334155; }}
-    .btn-secondary:hover {{ background: #475569; }}
-    code {{ background: #0f172a; padding: 2px 6px; border-radius: 4px; font-size: 12px; }}
+    .btn:hover {{ background: var(--accent-hover); }}
+    .btn-ghost {{
+      background: transparent;
+      border-color: var(--border);
+      color: var(--text);
+    }}
+    .btn-ghost:hover {{ background: rgba(255,255,255,0.04); }}
+    .links {{ display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; }}
+    .links a {{ color: var(--accent); text-decoration: none; }}
+    .links a:hover {{ text-decoration: underline; }}
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>🖼 RustWallpaper Companion</h1>
-    <p>The companion extension allows sending live videos, GIFs, and wallpapers directly from Chrome, Edge, and Brave to your desktop wallpaper engine.</p>
-    <div class="badge">
-      <strong>Registry Status:</strong> {}<br>
-      <strong>Extension ID:</strong> <code>{}</code>
+    <div class="header">
+      <h1>RustWallpaper Companion</h1>
+      <span id="daemon-badge" class="pill pill-warn">Checking daemon...</span>
     </div>
-    <p>When you launch your browser, Chromium will automatically detect the extension and prompt you to enable it.</p>
-    <div style="margin-top: 24px;">
-      <a href="/extension/rust-wallpaper.crx" class="btn">Download .CRX Package</a>
-      <button onclick="register()" class="btn btn-secondary">Re-register in Registry</button>
+    <p>Send live videos, GIFs, and wallpapers from Chrome, Edge, or Brave directly to your desktop wallpaper engine.</p>
+
+    <div class="section">
+      <h2>Status</h2>
+      <div class="kv"><span>Registry</span><span>{}</span></div>
+      <div class="kv"><span>Local Extension ID</span><code>{}</code></div>
+      <div class="kv"><span>Version</span><code>v{}</code></div>
+      <div class="kv"><span>Unpacked Path</span><code>{}</code></div>
+    </div>
+
+    <div class="section">
+      <h2>2-Step Load Unpacked (Local / Dev)</h2>
+      <ol>
+        <li>Open <code>chrome://extensions</code> (or <code>brave://extensions</code> / <code>edge://extensions</code>) and enable <strong>Developer mode</strong>.</li>
+        <li>Click <strong>Load unpacked</strong> and select the unpacked path above (or paste it with <code>Ctrl+V</code> &amp; <code>Enter</code>).</li>
+      </ol>
+    </div>
+
+    <div class="section">
+      <h2>Chrome Web Store &amp; Quick Tests</h2>
+      <p style="margin-bottom:6px;">Both local unpacked builds and Chrome Web Store installs connect automatically to <code>127.0.0.1:24242</code> via Bearer token auth.</p>
+      <div class="links">
+        <a href="/api/status" target="_blank">Test /api/status</a>
+        <a href="/api/system-stats" target="_blank">Test /api/system-stats</a>
+        <a href="https://chrome.google.com/webstore/devconsole" target="_blank">Chrome Developer Console</a>
+      </div>
+    </div>
+
+    <div class="actions">
+      <a href="/extension/rust-wallpaper.crx" class="btn">Download .CRX</a>
+      <button onclick="register()" class="btn btn-ghost">Re-register Registry</button>
     </div>
   </div>
   <script>
+    async function checkDaemon() {{
+      const badge = document.getElementById('daemon-badge');
+      try {{
+        const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const count = Array.isArray(data.monitors) ? data.monitors.length : 0;
+        badge.className = 'pill pill-ok';
+        badge.textContent = 'Daemon Online · v' + (data.version || '?') + ' · ' + count + ' monitor(s)';
+      }} catch (e) {{
+        badge.className = 'pill pill-err';
+        badge.textContent = 'Daemon Offline';
+      }}
+    }}
     async function register() {{
       const res = await fetch('/extension/register', {{ method: 'POST' }});
       const data = await res.json();
       if (data.success) {{
-        alert('Successfully registered extension in Chrome, Edge, and Brave registry!');
         location.reload();
       }} else {{
         alert('Registration failed: ' + (data.error || 'Unknown error'));
       }}
     }}
+    checkDaemon();
   </script>
 </body>
 </html>"#,
         status_html,
-        wallpaper_windows::EXTENSION_ID
+        wallpaper_windows::EXTENSION_ID,
+        env!("CARGO_PKG_VERSION"),
+        unpacked_display,
     );
 
     let response = format!(
@@ -1076,19 +1281,27 @@ fn is_allowed_origin(origin: &str) -> bool {
         || origin == format!("http://localhost:{DEFAULT_PORT}")
 }
 
+fn resolve_cors_origin(allowed_origin: Option<&str>) -> String {
+    match allowed_origin {
+        Some(origin) if is_allowed_origin(origin) => origin.to_string(),
+        _ => format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID),
+    }
+}
+
 async fn send_cors_preflight(
     stream: &mut TcpStream,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let cors_origin = resolve_cors_origin(allowed_origin);
     let response = format!(
         "HTTP/1.1 204 No Content\r\n\
-Access-Control-Allow-Origin: chrome-extension://{}\r\n\
+Access-Control-Allow-Origin: {cors_origin}\r\n\
 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
 Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token\r\n\
 Access-Control-Max-Age: 86400\r\n\
 Vary: Origin\r\n\
 Content-Length: 0\r\n\
-Connection: close\r\n\r\n",
-        wallpaper_windows::EXTENSION_ID
+Connection: close\r\n\r\n"
     );
     stream.write_all(response.as_bytes()).await?;
     stream.flush().await?;
@@ -1100,19 +1313,20 @@ async fn send_json_response(
     status_code: u16,
     status_text: &str,
     payload: &serde_json::Value,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let body = serde_json::to_string_pretty(payload)?;
+    let cors_origin = resolve_cors_origin(allowed_origin);
     let response = format!(
         "HTTP/1.1 {status_code} {status_text}\r\n\
 Content-Type: application/json; charset=utf-8\r\n\
-Access-Control-Allow-Origin: chrome-extension://{}\r\n\
+Access-Control-Allow-Origin: {cors_origin}\r\n\
 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
 Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token\r\n\
 Vary: Origin\r\n\
 Content-Length: {}\r\n\
 Connection: close\r\n\r\n\
 {}",
-        wallpaper_windows::EXTENSION_ID,
         body.len(),
         body
     );
@@ -1126,12 +1340,13 @@ async fn send_response(
     status_code: u16,
     status_text: &str,
     message: &str,
+    allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let json = serde_json::json!({
         "status": status_code,
         "message": message
     });
-    send_json_response(stream, status_code, status_text, &json).await
+    send_json_response(stream, status_code, status_text, &json, allowed_origin).await
 }
 
 #[cfg(test)]
@@ -1182,5 +1397,41 @@ mod security_tests {
         ] {
             assert_eq!(sanitize_web_asset_filename(bad), None, "accepted {bad}");
         }
+    }
+
+    #[test]
+    fn resolve_cors_origin_echoes_allowed_and_falls_back() {
+        let local = format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID);
+        assert_eq!(resolve_cors_origin(Some(&local)), local);
+
+        let cws = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert_eq!(resolve_cors_origin(Some(cws)), cws);
+
+        let loopback = "http://127.0.0.1:24242";
+        assert_eq!(resolve_cors_origin(Some(loopback)), loopback);
+
+        assert_eq!(resolve_cors_origin(Some("https://evil.example")), local);
+        assert_eq!(resolve_cors_origin(None), local);
+    }
+
+    #[test]
+    fn action_request_deserializes_media_and_navigation_actions() {
+        let mute: ActionRequest = serde_json::from_str(r#"{"action":"mute"}"#).unwrap();
+        assert_eq!(mute.action, "mute");
+        assert_eq!(mute.monitor, None);
+        assert_eq!(mute.volume, None);
+
+        let unmute: ActionRequest =
+            serde_json::from_str(r#"{"action":"unmute","monitor":"DISPLAY1"}"#).unwrap();
+        assert_eq!(unmute.action, "unmute");
+        assert_eq!(unmute.monitor.as_deref(), Some("DISPLAY1"));
+
+        let vol: ActionRequest =
+            serde_json::from_str(r#"{"action":"volume","volume":75}"#).unwrap();
+        assert_eq!(vol.action, "volume");
+        assert_eq!(vol.volume, Some(75));
+
+        let next: ActionRequest = serde_json::from_str(r#"{"action":"next"}"#).unwrap();
+        assert_eq!(next.action, "next");
     }
 }

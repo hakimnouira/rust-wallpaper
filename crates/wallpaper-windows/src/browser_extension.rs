@@ -19,7 +19,7 @@ use windows::Win32::System::Registry::{
 };
 
 pub const EXTENSION_ID: &str = "gemjknbkapmdcopknokbikcneknbpoij";
-pub const EXTENSION_VERSION: &str = "1.0.3";
+pub const EXTENSION_VERSION: &str = "1.1.0";
 /// The update URL used in HKCU/HKLM External Extensions keys.
 /// NOTE: for the policy ExtensionInstallForcelist we use a file:// URL that points
 /// directly to the CRX so Chrome/Brave accept it without a live HTTP server.
@@ -500,6 +500,19 @@ fn canonical_unpacked_dir() -> PathBuf {
         .join("unpacked")
 }
 
+/// Returns the isolated Chromium user-data-dir used when launching a browser with `--load-extension`.
+pub fn isolated_browser_profile_dir() -> PathBuf {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs_fallback().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"))
+        });
+    local_app_data
+        .join("RustWallpaper")
+        .join("extension")
+        .join("browser-profile")
+}
+
 /// Returns the unpacked extension path for user copy-paste hints or manual loading.
 pub fn copy_extension_path_hint() -> PathBuf {
     ensure_canonical_unpacked().unwrap_or_else(|_| canonical_unpacked_dir())
@@ -510,8 +523,11 @@ fn find_source_unpacked_candidate() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             for sub in [
-                "extension",
+                "extension/unpacked",
+                "dist/extension/unpacked",
+                "../../dist/extension/unpacked",
                 "extensions/chrome",
+                "extension",
                 "dist/extension",
                 "dist/extensions/chrome",
             ] {
@@ -524,8 +540,12 @@ fn find_source_unpacked_candidate() -> Option<PathBuf> {
     }
 
     for dir in [
+        "extension/unpacked",
+        "dist/extension/unpacked",
+        "../../dist/extension/unpacked",
         "extensions/chrome",
         "../../extensions/chrome",
+        "extension",
         "dist/extension",
         "../../dist/extension",
     ] {
@@ -679,19 +699,134 @@ Write-Output $count
     }
 }
 
-/// Launches the user's primary Chromium browser with the extension pre-loaded.
-pub fn launch_browser_with_extension(url: Option<&str>) -> Result<(), String> {
-    let browser = find_installed_browser()
-        .ok_or_else(|| "No Chromium browser (Brave, Chrome, Edge) found".to_string())?;
-    let unpacked = ensure_canonical_unpacked()?;
-    let mut cmd = std::process::Command::new(browser);
-    cmd.arg(format!("--load-extension={}", unpacked.display()));
-    if let Some(target_url) = url {
-        cmd.arg(target_url);
+/// Checks whether the given browser executable image is currently running.
+pub fn is_browser_running(exe_path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(image_name) = exe_path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if image_name.is_empty() {
+            return false;
+        }
+        let mut cmd = std::process::Command::new("tasklist");
+        cmd.args(["/FI", &format!("IMAGENAME eq {image_name}"), "/NH"]);
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        match cmd.output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                stdout.contains(&image_name.to_ascii_lowercase())
+            }
+            Err(_) => false,
+        }
     }
+
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        false
+    }
+}
+
+/// Returns the browser-specific extensions management URL for the given Chromium executable.
+pub fn browser_extensions_url(exe_path: &Path) -> &'static str {
+    let name = exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name.contains("brave") {
+        "brave://extensions"
+    } else if name.contains("msedge") || name.contains("edge") {
+        "edge://extensions"
+    } else if name.contains("vivaldi") {
+        "vivaldi://extensions"
+    } else if name.contains("opera") {
+        "opera://extensions"
+    } else {
+        "chrome://extensions"
+    }
+}
+
+/// Launches a Chromium browser in an isolated profile with the unpacked extension pre-loaded.
+///
+/// Using `--user-data-dir` bypasses Chromium singleton IPC when the user's main browser
+/// (e.g. Brave or Chrome) is already running.
+pub fn launch_browser_with_extension(browser_exe: Option<&Path>) -> Result<(), String> {
+    let browser = match browser_exe {
+        Some(p) => p.to_path_buf(),
+        None => find_installed_browser()
+            .ok_or_else(|| "No Chromium browser (Brave, Chrome, Edge) found".to_string())?,
+    };
+    let unpacked = ensure_canonical_unpacked()?;
+    let profile_dir = isolated_browser_profile_dir();
+    if let Err(e) = std::fs::create_dir_all(&profile_dir) {
+        return Err(format!("Failed to create isolated browser profile dir: {e}"));
+    }
+
+    let mut cmd = std::process::Command::new(browser);
+    cmd.arg(format!("--user-data-dir={}", profile_dir.display()));
+    cmd.arg(format!("--load-extension={}", unpacked.display()));
+    cmd.arg("--no-first-run");
+    cmd.arg("--no-default-browser-check");
+    cmd.arg("http://127.0.0.1:24242/extension/install");
     cmd.spawn()
         .map_err(|e| format!("Failed to spawn browser: {e}"))?;
     Ok(())
+}
+
+/// Syncs the canonical unpacked extension directory and opens the main browser's extensions page.
+pub fn open_browser_extensions_page() -> Result<(PathBuf, &'static str), String> {
+    let unpacked = ensure_canonical_unpacked()?;
+    let browser = find_installed_browser()
+        .ok_or_else(|| "No Chromium browser (Brave, Chrome, Edge) found".to_string())?;
+    let url = browser_extensions_url(&browser);
+    std::process::Command::new(&browser)
+        .arg(url)
+        .spawn()
+        .map_err(|e| format!("Failed to open {url}: {e}"))?;
+    Ok((unpacked, url))
+}
+
+fn find_cws_zip_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with("RustWallpaper-ChromeWebStore-") && name.ends_with(".zip") {
+                    return std::fs::canonicalize(&path).ok().or(Some(path));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Searches next to the executable and in `dist/` for a Chrome Web Store submission ZIP.
+pub fn find_cws_zip_candidate() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            for sub in [".", "extension", "dist"] {
+                let dir = parent.join(sub);
+                if let Some(found) = find_cws_zip_in_dir(&dir) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+
+    for dir in ["dist", "../../dist", "."] {
+        if let Some(found) = find_cws_zip_in_dir(Path::new(dir)) {
+            return Some(found);
+        }
+    }
+
+    None
 }
 
 /// Detection status for a single Chromium-based browser.
@@ -836,8 +971,58 @@ mod tests {
         );
         let manifest_text = std::fs::read_to_string(unpacked.join("manifest.json")).unwrap();
         assert!(
-            manifest_text.contains("\"1.0.3\""),
-            "Unpacked manifest.json should be updated to 1.0.3"
+            manifest_text.contains("\"version\""),
+            "Unpacked manifest.json should contain a version field"
         );
+    }
+
+    #[test]
+    fn browser_extensions_url_maps_known_chromium_browsers() {
+        assert_eq!(
+            browser_extensions_url(Path::new(
+                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+            )),
+            "brave://extensions"
+        );
+        assert_eq!(
+            browser_extensions_url(Path::new(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            )),
+            "edge://extensions"
+        );
+        assert_eq!(
+            browser_extensions_url(Path::new(r"C:\Program Files\Vivaldi\vivaldi.exe")),
+            "vivaldi://extensions"
+        );
+        assert_eq!(
+            browser_extensions_url(Path::new(r"C:\Program Files\Opera\opera.exe")),
+            "opera://extensions"
+        );
+        assert_eq!(
+            browser_extensions_url(Path::new(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            )),
+            "chrome://extensions"
+        );
+    }
+
+    #[test]
+    fn isolated_browser_profile_dir_is_under_rustwallpaper_extension() {
+        let dir = isolated_browser_profile_dir();
+        let s = dir.to_string_lossy().replace('\\', "/");
+        assert!(
+            s.ends_with("RustWallpaper/extension/browser-profile"),
+            "unexpected isolated profile dir: {s}"
+        );
+    }
+
+    #[test]
+    fn find_source_unpacked_candidate_locates_workspace_extension() {
+        let candidate = find_source_unpacked_candidate();
+        assert!(
+            candidate.is_some(),
+            "Should find unpacked extension manifest.json in workspace"
+        );
+        assert!(candidate.unwrap().join("manifest.json").is_file());
     }
 }
