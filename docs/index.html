@@ -35,8 +35,9 @@
           <h1>Live Desktop Wallpapers Without the Overhead</h1>
           <p class="lead">
             <strong>RustWallpaper</strong> embeds hardware-accelerated MPV video streams directly behind
-            your Windows desktop icons via native Win32 <code>WorkerW</code> hooks—delivering 60+ FPS playback,
-            per-monitor control, Steam Workshop sync, and one-click browser capture.
+            your Windows desktop icons via native Win32 <code>WorkerW</code> / <code>Progman</code> hooks—with full
+            <strong>Windows 11 24H2/25H2 Raised Desktop</strong> support, a lean <strong>7-tab</strong> control panel,
+            <strong>default Clock + PC Performance</strong> floating desktop widgets, and one-click browser capture.
           </p>
           <div class="cta-row">
             <a class="btn btn-primary" href="install.html">Install RustWallpaper</a>
@@ -76,8 +77,9 @@
           <div class="tour-tabs" role="tablist" aria-label="Application screens">
             <button class="tour-tab" type="button" role="tab" aria-selected="true" data-screen="overview">Overview</button>
             <button class="tour-tab" type="button" role="tab" aria-selected="false" data-screen="library">Library</button>
-            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-screen="browse">Browse &amp; Workshop</button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-screen="widgets">Widgets</button>
             <button class="tour-tab" type="button" role="tab" aria-selected="false" data-screen="monitors">Monitors</button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-screen="extension">Extension</button>
             <button class="tour-tab" type="button" role="tab" aria-selected="false" data-screen="appearance">Appearance</button>
             <button class="tour-tab" type="button" role="tab" aria-selected="false" data-screen="settings">Settings</button>
           </div>
@@ -141,19 +143,19 @@
 
           <article class="spotlight reverse">
             <div class="spotlight-text">
-              <span class="card-tag">Online &amp; Steam Workshop</span>
-              <h3>Download from Web URLs or Sync Workshop Items</h3>
-              <p>Discover free video loops, paste any direct video or social media link, or sync compatible Steam Wallpaper Engine items right inside the app.</p>
+              <span class="card-tag">Widgets &amp; Browser Extension</span>
+              <h3>Floating Desktop Widgets &amp; 1-Click Web Capture</h3>
+              <p>Launch with native transparent <strong>Clock</strong> and <strong>PC Performance</strong> floating desktop widgets enabled out of the box, and capture web videos directly from your browser.</p>
               <ul class="feature-bullets">
-                <li>Built-in free video catalog with 1-click Import or Apply</li>
-                <li>Direct Web URL resolver &amp; downloader for MP4/WebM streams</li>
-                <li>Companion Chrome/Edge/Brave extension sends videos straight from Pinterest, TikTok, Reddit, Instagram, YouTube, and Wallhaven</li>
+                <li>Default Clock &amp; System Monitor glassmorphic overlays (plus optional Weather &amp; Uptime/Battery in the <strong>Widgets</strong> tab)</li>
+                <li>Click-through lock mode, drag-to-position, and <code>HWND_BOTTOM</code> layering compatible with Windows 11 24H2/25H2 Raised Desktop</li>
+                <li>Companion Chrome/Edge/Brave extension in the <strong>Extension</strong> tab sends videos straight from Pinterest, TikTok, Reddit, Instagram, YouTube, and Wallhaven</li>
               </ul>
             </div>
             <div class="spotlight-media">
               <div class="app-frame">
-                <button class="shot-trigger" type="button" data-zoom-src="screenshots/03_browse.png?v=4" data-zoom-title="Browse &amp; Workshop">
-                  <img src="screenshots/03_browse.png?v=4" alt="RustWallpaper Browse &amp; Workshop view with URL downloader and video catalog" loading="lazy">
+                <button class="shot-trigger" type="button" data-zoom-src="screenshots/05_appearance.png?v=4" data-zoom-title="Widgets &amp; Appearance">
+                  <img src="screenshots/05_appearance.png?v=4" alt="RustWallpaper Appearance and desktop customization view" loading="lazy">
                 </button>
               </div>
             </div>
@@ -191,8 +193,8 @@
         <div class="cards-wrap">
           <div class="cards-grid">
             <article class="card">
-              <h3>Native Win32 WorkerW</h3>
-              <p>Re-parents video windows behind desktop icons while preserving selection rectangles, context menus, and automatic recovery if Explorer restarts.</p>
+              <h3>Win32 WorkerW &amp; 24H2/25H2 Raised Desktop</h3>
+              <p>Re-parents video windows behind desktop icons on Windows 10 and Windows 11 24H2/25H2 Raised Desktop while preserving selection rectangles, context menus, and Explorer restart recovery.</p>
             </article>
             <article class="card">
               <h3>Named Pipe IPC</h3>
@@ -268,16 +270,16 @@
           "Double-click any wallpaper to apply immediately"
         ]
       },
-      browse: {
-        src: "screenshots/03_browse.png?v=4",
+      widgets: {
+        src: "screenshots/01_overview.png?v=4",
         eyebrow: "Workspace",
-        barTitle: "Browse & Workshop",
-        title: "Online Catalog, Direct URLs & Steam Workshop",
-        desc: "Browse curated free video loops, paste any direct media URL to download and apply, or sync local Steam Wallpaper Engine folders.",
+        barTitle: "Desktop Widgets",
+        title: "Default Clock & PC Performance Overlays",
+        desc: "Native transparent floating widgets sit cleanly on your desktop—Clock and PC Performance (System Monitor) are enabled by default, with Weather and Uptime & Battery ready to toggle.",
         bullets: [
-          "Curated video loop catalog with 1-click Import or Apply",
-          "Web URL downloader with automatic format verification",
-          "Local & Steam Workshop folder integration"
+          "Clock & Date and PC Performance (CPU/RAM/GPU/Net) enabled by default",
+          "Drag-to-position when unlocked or lock for click-through transparency",
+          "Scale, opacity, accent color, and 12h/24h or analog clock options"
         ]
       },
       monitors: {
@@ -290,6 +292,18 @@
           "Interactive display layout map (e.g. 2560×1440 + 1920×1080)",
           "Live hardware decoder readout (D3D11VA) and memory usage",
           "Independent Pause, Resume, Volume, and Mute per display"
+        ]
+      },
+      extension: {
+        src: "screenshots/06_settings.png?v=4",
+        eyebrow: "Integration",
+        barTitle: "Browser Extension",
+        title: "1-Click Chrome, Edge & Brave Capture",
+        desc: "Configure the companion browser extension to sniff and send web videos directly to your desktop over the local 127.0.0.1:24242 loopback bridge.",
+        bullets: [
+          "1-click shortcut auto-configuration or direct browser launch",
+          "Supports Pinterest, TikTok, Reddit, Instagram, YouTube, and Wallhaven",
+          "Live extension connection status and diagnostics"
         ]
       },
       appearance: {

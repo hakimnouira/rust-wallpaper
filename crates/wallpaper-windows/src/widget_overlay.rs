@@ -792,6 +792,15 @@ mod platform {
                     present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
                     unsafe {
                         let _ = ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
+                        let _ = SetWindowPos(
+                            win.hwnd,
+                            HWND_BOTTOM,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                        );
                     }
                 }
             }
@@ -842,6 +851,16 @@ mod platform {
                     let _ = DestroyWindow(win.hwnd);
                 }
             }
+        }
+
+        #[cfg(test)]
+        pub(super) fn window_count(&self) -> usize {
+            self.windows.len()
+        }
+
+        #[cfg(test)]
+        pub(super) fn window_hwnd(&self, kind: DesktopWidgetKind) -> Option<HWND> {
+            self.windows.get(&kind).map(|w| w.hwnd)
         }
     }
 
@@ -1142,5 +1161,48 @@ mod tests {
         let buf = render_widget_buffer(&cfg, &SystemStats::default(), &fonts);
         assert!(buf.width > 250);
         assert!(buf.height > 250);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlay_windows_have_expected_styles_and_visibility() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, IsWindowVisible, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        };
+
+        let mut mgr = WidgetOverlayManager::new();
+        let mut settings = WidgetOverlaySettings::default();
+        mgr.sync(&settings, &SystemStats::default());
+
+        assert_eq!(mgr.window_count(), 2);
+        for kind in [DesktopWidgetKind::Clock, DesktopWidgetKind::SystemMonitor] {
+            let hwnd = mgr.window_hwnd(kind).expect("overlay window created");
+            unsafe {
+                assert!(
+                    IsWindowVisible(hwnd).as_bool(),
+                    "expected {:?} overlay window to be visible",
+                    kind
+                );
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                let required = (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0;
+                assert_eq!(ex & required, required);
+                assert_eq!(ex & WS_EX_TRANSPARENT.0, 0);
+            }
+        }
+
+        if let Some(clock) = settings.get_mut(DesktopWidgetKind::Clock) {
+            clock.locked = true;
+        }
+        mgr.sync(&settings, &SystemStats::default());
+        let clock_hwnd = mgr
+            .window_hwnd(DesktopWidgetKind::Clock)
+            .expect("clock window");
+        unsafe {
+            let ex = GetWindowLongPtrW(clock_hwnd, GWL_EXSTYLE) as u32;
+            assert_ne!(ex & WS_EX_TRANSPARENT.0, 0);
+        }
+
+        mgr.destroy_all();
     }
 }

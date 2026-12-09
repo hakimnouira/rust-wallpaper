@@ -46,8 +46,8 @@ impl DesktopWidgetKind {
 
     pub fn default_position(self) -> (i32, i32) {
         match self {
-            Self::Clock => (48, 48),
-            Self::SystemMonitor => (48, 224),
+            Self::Clock => (40, 40),
+            Self::SystemMonitor => (40, 210),
             Self::Weather => (48, 464),
             Self::UptimeBattery => (48, 624),
         }
@@ -84,7 +84,7 @@ impl DesktopWidgetConfig {
         Self {
             id: kind.id().to_string(),
             kind,
-            enabled: false,
+            enabled: matches!(kind, DesktopWidgetKind::Clock | DesktopWidgetKind::SystemMonitor),
             x,
             y,
             scale: 1.0,
@@ -893,10 +893,24 @@ mod tests {
         settings.widgets.clear();
         settings.reset_defaults();
         assert_eq!(settings.widgets.len(), 4);
-        assert!(settings.get(DesktopWidgetKind::Clock).is_some());
-        assert!(settings.get(DesktopWidgetKind::SystemMonitor).is_some());
-        assert!(settings.get(DesktopWidgetKind::Weather).is_some());
-        assert!(settings.get(DesktopWidgetKind::UptimeBattery).is_some());
+
+        let clock = settings.get(DesktopWidgetKind::Clock).expect("clock");
+        assert!(clock.enabled);
+        assert_eq!((clock.x, clock.y), (40, 40));
+
+        let sys_mon = settings
+            .get(DesktopWidgetKind::SystemMonitor)
+            .expect("system_monitor");
+        assert!(sys_mon.enabled);
+        assert_eq!((sys_mon.x, sys_mon.y), (40, 210));
+
+        let weather = settings.get(DesktopWidgetKind::Weather).expect("weather");
+        assert!(!weather.enabled);
+
+        let uptime = settings
+            .get(DesktopWidgetKind::UptimeBattery)
+            .expect("uptime_battery");
+        assert!(!uptime.enabled);
     }
 
     #[test]

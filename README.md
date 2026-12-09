@@ -13,7 +13,7 @@
 
 <br/>
 
-**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` hooks. It delivers butter-smooth 60+ FPS video playback with near-zero CPU usage, comprehensive multi-monitor topology management, Wallpaper Engine-style performance tuning, and an IDM-style browser companion extension to capture and set wallpapers straight from the web.
+**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` / `Progman` hooks—including full **Windows 11 24H2/25H2 Raised Desktop** support. It delivers butter-smooth 60+ FPS video playback with near-zero CPU usage, a lean **7-tab control panel** (`Overview`, `Library`, `Widgets`, `Monitors`, `Extension`, `Appearance`, `Settings`), **default Clock + PC Performance floating desktop widgets**, multi-monitor topology management, and an IDM-style browser companion extension.
 
 [Home Page](https://hakimnouira.github.io/rust-wallpaper/) • [Installation Guide](INSTALLATION.md) • [Web Install Page](https://hakimnouira.github.io/rust-wallpaper/install.html) • [Latest Release](https://github.com/hakimnouira/rust-wallpaper/releases/latest) • [Features](#-key-features) • [Screenshots](#-screenshots) • [Architecture](#-architecture) • [Quick Start](#-quick-start) • [Browser Extension](#-browser-companion-extension) • [Building](#-building-from-source)
 
@@ -32,9 +32,9 @@
 
 <br/>
 
-| ◈ Engine Overview & Diagnostics | 🌐 Discover & Curated Catalog |
+| ◈ Engine Overview & Diagnostics | 🎨 Live UI Theming & Appearance |
 |:---:|:---:|
-| ![Overview](docs/screenshots/01_overview.png) | ![Browse](docs/screenshots/03_browse.png) |
+| ![Overview](docs/screenshots/01_overview.png) | ![Appearance](docs/screenshots/05_appearance.png) |
 
 | ▣ Display Topology & Assignment | ⚙️ Performance & Engine Tuning |
 |:---:|:---:|
@@ -44,10 +44,15 @@
 
 ## ✨ Key Features
 
-### 🖥️ Native Win32 Desktop Re-Parenting
-- Hooks seamlessly behind Windows desktop icons via `WorkerW` / `Progman` message pump injection.
+### 🖥️ Native Win32 Desktop Re-Parenting (Windows 10 & 11 24H2/25H2)
+- Hooks seamlessly behind Windows desktop icons via `WorkerW` / `Progman` message pump injection, including **Windows 11 24H2/25H2 Raised Desktop** (`SHELLDLL_DefView` under `Progman`) support.
 - Preserves full icon interactivity, desktop selection rectangles, context menus, and multi-monitor coordinates.
 - Automatic recovery when Windows Explorer restarts or monitor resolutions change.
+
+### 🕒 Floating Desktop Widgets & Lean 7-Tab UI
+- **Lean 7-Tab Control Panel:** Cleanly organized into `Overview`, `Library`, `Widgets`, `Monitors`, `Extension`, `Appearance`, and `Settings`.
+- **Default Desktop Widgets:** Launches with **Clock & Date** and **PC Performance (System Monitor)** floating glassmorphic widgets enabled by default right on your desktop (with optional **Weather** and **Uptime & Battery** overlays in the `Widgets` tab).
+- **Click-Through & Drag-to-Position:** Drag unlocked widgets anywhere on screen or lock them for click-through transparency, rendered via `UpdateLayeredWindow` at `HWND_BOTTOM`.
 
 ### ⚡ Blazing Fast & Ultra-Low Resource Usage
 - **Pure Rust backend:** Zero garbage collection pauses, instant startup (~40ms), and lean memory footprint.
@@ -138,7 +143,7 @@ The companion extension enables one-click wallpaper setting from sites like Pint
 
 ### 1-Click Setup in Brave, Chrome, or Edge:
 
-1. Open the RustWallpaper control panel and navigate to **⚙️ Settings**.
+1. Open the RustWallpaper control panel and navigate to **🧩 Extension** (or **⚙️ Settings**).
 2. Under **Browser Companion Integration**, click:
    - **`⚡ Auto-Configure Shortcuts`** — Automatically configures your browser shortcuts (Desktop & Taskbar) to auto-load the extension on launch.
    - Or click **`🚀 Launch Browser with Extension`** — Immediately launches your browser with the companion extension active.
