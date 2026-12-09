@@ -113,7 +113,14 @@ async fn handle_connection(
 
         if buffer.len() > 16 * 1024 {
             // 16KB request header limit
-            send_response(&mut stream, 413, "Payload Too Large", "Request too large", None).await?;
+            send_response(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                "Request too large",
+                None,
+            )
+            .await?;
             return Ok(());
         }
 
@@ -130,7 +137,14 @@ async fn handle_connection(
     let req_line = lines.next().unwrap_or("");
     let parts: Vec<&str> = req_line.split_whitespace().collect();
     if parts.len() < 2 {
-        send_response(&mut stream, 400, "Bad Request", "Malformed request line", None).await?;
+        send_response(
+            &mut stream,
+            400,
+            "Bad Request",
+            "Malformed request line",
+            None,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -510,7 +524,8 @@ async fn handle_wallpaper(
                     "error": "Media Resolution Failed",
                     "message": error.to_string()
                 });
-                send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+                send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin)
+                    .await?;
                 return Ok(());
             }
             Err(error) => {
@@ -748,7 +763,8 @@ async fn handle_wallpaper(
                         "width": width,
                         "height": height
                     });
-                    send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+                    send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin)
+                        .await?;
                     return Ok(());
                 }
                 Err(error) => {
@@ -847,12 +863,14 @@ async fn handle_action(
                 }
                 Ok(Response::Error { message, .. }) => {
                     let json = serde_json::json!({ "error": message });
-                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
+                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin)
+                        .await?;
                     return Ok(());
                 }
                 Err(e) => {
                     let json = serde_json::json!({ "error": e });
-                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
+                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin)
+                        .await?;
                     return Ok(());
                 }
                 _ => {
@@ -860,7 +878,8 @@ async fn handle_action(
                         "error": "No Wallpapers",
                         "message": "Unexpected response listing wallpapers"
                     });
-                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
+                    send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin)
+                        .await?;
                     return Ok(());
                 }
             };

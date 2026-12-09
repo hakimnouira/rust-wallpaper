@@ -765,7 +765,9 @@ pub fn launch_browser_with_extension(browser_exe: Option<&Path>) -> Result<(), S
     let unpacked = ensure_canonical_unpacked()?;
     let profile_dir = isolated_browser_profile_dir();
     if let Err(e) = std::fs::create_dir_all(&profile_dir) {
-        return Err(format!("Failed to create isolated browser profile dir: {e}"));
+        return Err(format!(
+            "Failed to create isolated browser profile dir: {e}"
+        ));
     }
 
     let mut cmd = std::process::Command::new(browser);

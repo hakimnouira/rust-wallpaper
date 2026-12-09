@@ -127,10 +127,7 @@ impl DesktopApp {
                         } else {
                             "Enabling browser extension..."
                         };
-                        self.send(
-                            Command::SetExtensionEnabled { enabled: !enabled },
-                            msg,
-                        );
+                        self.send(Command::SetExtensionEnabled { enabled: !enabled }, msg);
                     }
                 });
             });
@@ -139,44 +136,37 @@ impl DesktopApp {
             ui.separator();
             ui.add_space(4.0);
 
-            ui.label(egui::RichText::new("Detected Browsers").small().strong().color(muted));
+            ui.label(
+                egui::RichText::new("Detected Browsers")
+                    .small()
+                    .strong()
+                    .color(muted),
+            );
             ui.add_space(4.0);
             if ext.browsers.is_empty() {
                 ui.small("No supported Chromium browsers detected.");
             } else {
                 for browser in &ext.browsers {
-                    let is_running = browser.installed
-                        && cached_browser_running(ui.ctx(), &browser.name);
+                    let is_running =
+                        browser.installed && cached_browser_running(ui.ctx(), &browser.name);
                     ui.horizontal(|ui| {
                         super::icons::draw_icon(ui, super::icons::Icon::Puzzle, 14.0, accent);
                         ui.label(&browser.name);
 
                         if browser.installed {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(34, 197, 94),
-                                "Installed",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "Installed");
                         } else {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(156, 163, 175),
-                                "Not found",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(156, 163, 175), "Not found");
                         }
 
                         if is_running {
                             ui.separator();
-                            ui.colored_label(
-                                egui::Color32::from_rgb(56, 189, 248),
-                                "● Running",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(56, 189, 248), "● Running");
                         }
 
                         ui.separator();
                         if browser.registered {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(34, 197, 94),
-                                "Registered",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "Registered");
                         } else {
                             ui.colored_label(
                                 egui::Color32::from_rgb(245, 158, 11),
@@ -192,7 +182,9 @@ impl DesktopApp {
 
         // --- 2. Install & Launch Card ---
         let guide_id = egui::Id::new("ext_show_install_guide");
-        let show_guide = ui.ctx().data(|d| d.get_temp::<bool>(guide_id).unwrap_or(false));
+        let show_guide = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(guide_id).unwrap_or(false));
 
         card_frame(&self.theme).show(ui, |ui| {
             ui.label(egui::RichText::new("Install & Launch").strong());
@@ -325,10 +317,7 @@ impl DesktopApp {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or("Package Ready");
-                        ui.colored_label(
-                            egui::Color32::from_rgb(34, 197, 94),
-                            format!("● {name}"),
-                        );
+                        ui.colored_label(egui::Color32::from_rgb(34, 197, 94), format!("● {name}"));
                     } else {
                         ui.colored_label(
                             egui::Color32::from_rgb(245, 158, 11),
@@ -349,8 +338,13 @@ impl DesktopApp {
 
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(cws_zip.is_some(), egui::Button::new("Open CWS Package Folder"))
-                    .on_disabled_hover_text("No RustWallpaper-ChromeWebStore-*.zip found next to exe or in dist/")
+                    .add_enabled(
+                        cws_zip.is_some(),
+                        egui::Button::new("Open CWS Package Folder"),
+                    )
+                    .on_disabled_hover_text(
+                        "No RustWallpaper-ChromeWebStore-*.zip found next to exe or in dist/",
+                    )
                     .clicked()
                 {
                     if let Some(zip_path) = &cws_zip {
@@ -392,7 +386,11 @@ impl DesktopApp {
                 }
 
                 ui.separator();
-                ui.label(egui::RichText::new(format!("ID: {}", ext.extension_id)).small().color(muted));
+                ui.label(
+                    egui::RichText::new(format!("ID: {}", ext.extension_id))
+                        .small()
+                        .color(muted),
+                );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if snapshot.connected {
