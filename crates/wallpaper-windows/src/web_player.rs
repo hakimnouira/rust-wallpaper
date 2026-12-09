@@ -136,6 +136,37 @@ pub(crate) fn resolve_web_url(source: &str) -> String {
     }
 }
 
+/// Pre-seeds an isolated Chromium/Brave profile so first-run infobars (like Brave P3A analytics,
+/// default browser prompts, and session restore bubbles) never appear over the desktop wallpaper.
+fn seed_kiosk_profile(data_dir: &Path) {
+    let local_state = r#"{
+  "brave": {
+    "p3a": {
+      "enabled": false,
+      "notice_acknowledged": true
+    },
+    "stats": {
+      "reporting_enabled": false
+    }
+  }
+}"#;
+    let _ = std::fs::write(data_dir.join("Local State"), local_state);
+
+    let default_dir = data_dir.join("Default");
+    let _ = std::fs::create_dir_all(&default_dir);
+    let preferences = r#"{
+  "browser": {
+    "check_default_browser": false,
+    "show_update_promotion_info_bar": false
+  },
+  "profile": {
+    "exit_type": "Normal",
+    "exited_cleanly": true
+  }
+}"#;
+    let _ = std::fs::write(default_dir.join("Preferences"), preferences);
+}
+
 /// Supervised web wallpaper instance running an HTML5/WebGL/Shader surface.
 pub struct WebPlayer {
     child: Child,
@@ -172,6 +203,7 @@ impl WebPlayer {
         let session_id = uuid::Uuid::new_v4();
         let data_dir = temp_dir.join(format!("rust_wallpaper_web_{}", session_id));
         let _ = std::fs::create_dir_all(&data_dir);
+        seed_kiosk_profile(&data_dir);
 
         let mut cmd = Command::new(&browser_exe);
         cmd.arg(format!("--app={}", url))
@@ -179,7 +211,15 @@ impl WebPlayer {
             .arg(format!("--user-data-dir={}", data_dir.to_string_lossy()))
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
-            .arg("--disable-features=TranslateUI,OptimizationHints")
+            .arg("--disable-infobars")
+            .arg("--disable-brave-update")
+            .arg("--disable-features=TranslateUI,OptimizationHints,BraveP3A,BraveStatsPing,BraveRewards,BraveWallet,BraveNews,BraveVPN")
+            .arg("--disable-component-update")
+            .arg("--disable-sync")
+            .arg("--disable-background-networking")
+            .arg("--suppress-message-center-popups")
+            .arg("--metrics-recording-only")
+            .arg("--no-service-autorun")
             .arg("--autoplay-policy=no-user-gesture-required")
             .arg("--use-fake-ui-for-media-stream")
             .arg("--allow-file-access-from-files")
@@ -523,5 +563,29 @@ mod tests {
         let url = path_to_file_url(verbatim);
         assert!(!url.contains("?"));
         assert!(url.starts_with("file:///C:/") || url.starts_with("file:///c:/"));
+    }
+
+    #[test]
+    fn seed_kiosk_profile_writes_brave_p3a_suppression() {
+        let dir = std::env::temp_dir().join(format!(
+            "rw-kiosk-seed-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        seed_kiosk_profile(&dir);
+
+        let local_state = std::fs::read_to_string(dir.join("Local State")).unwrap();
+        assert!(local_state.contains("\"notice_acknowledged\": true"));
+        assert!(local_state.contains("\"enabled\": false"));
+
+        let prefs = std::fs::read_to_string(dir.join("Default").join("Preferences")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&prefs).unwrap();
+        assert_eq!(parsed["browser"]["check_default_browser"], false);
+        assert_eq!(parsed["profile"]["exited_cleanly"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
