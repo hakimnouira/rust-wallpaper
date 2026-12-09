@@ -18,7 +18,13 @@ let authToken = null;
 async function getAuthToken() {
   if (authToken) return authToken;
   try {
-    const res = await fetch(`${API_BASE}/api/auth/token`);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    const res = await fetch(`${API_BASE}/api/auth/token`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
     if (res.ok) {
       const data = await res.json();
       if (data && data.token) {
@@ -153,6 +159,7 @@ async function checkDaemonHealth() {
     const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
 
     const resp = await fetch(`${API_BASE}/api/status`, {
+      cache: "no-store",
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
@@ -219,7 +226,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const online = await checkDaemonHealth();
       if (online) {
         try {
-          const resp = await fetch(`${API_BASE}/api/status`);
+          const resp = await fetch(`${API_BASE}/api/status`, { cache: "no-store" });
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const data = await resp.json();
           sendResponse({ success: true, data, daemonOnline: true });

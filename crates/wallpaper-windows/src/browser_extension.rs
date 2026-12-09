@@ -13,12 +13,13 @@ use std::os::windows::ffi::OsStrExt;
 use windows::core::PCWSTR;
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegOpenKeyExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE,
+    REG_SZ,
 };
 
 pub const EXTENSION_ID: &str = "gemjknbkapmdcopknokbikcneknbpoij";
-pub const EXTENSION_VERSION: &str = "1.0.2";
+pub const EXTENSION_VERSION: &str = "1.0.3";
 /// The update URL used in HKCU/HKLM External Extensions keys.
 /// NOTE: for the policy ExtensionInstallForcelist we use a file:// URL that points
 /// directly to the CRX so Chrome/Brave accept it without a live HTTP server.
@@ -110,6 +111,7 @@ pub fn register_browser_extension(custom_crx_path: Option<&Path>) -> Result<(), 
         };
 
         let crx_path = ensure_canonical_crx(&raw_crx).unwrap_or(raw_crx);
+        let _ = ensure_canonical_unpacked();
 
         let mut crx_str = crx_path.to_string_lossy().to_string();
         if let Some(stripped) = crx_str.strip_prefix(r"\\?\") {
@@ -124,20 +126,18 @@ pub fn register_browser_extension(custom_crx_path: Option<&Path>) -> Result<(), 
         let mut registered_browsers = 0;
         let mut errors = Vec::new();
 
-        // 1. Register in standard Chromium External Extensions (both HKCU and HKLM)
-        //    These use the HTTP update_url for version checks once installed.
+        // 1. Register in standard Chromium External Extensions (both HKCU and HKLM).
+        //    Chromium rejects keys that contain BOTH "path" and "update_url", so write
+        //    ONLY "path" + "version" for local CRX and remove any stale "update_url".
         for base_key in BROWSER_REG_KEYS {
             let full_key = format!(r"{base_key}\{EXTENSION_ID}");
 
             // Try HKCU
+            delete_reg_value(HKEY_CURRENT_USER, &full_key, "update_url");
             match set_reg_values(
                 HKEY_CURRENT_USER,
                 &full_key,
-                &[
-                    ("path", &crx_str),
-                    ("version", EXTENSION_VERSION),
-                    ("update_url", UPDATE_URL),
-                ],
+                &[("path", &crx_str), ("version", EXTENSION_VERSION)],
             ) {
                 Ok(()) => {
                     registered_browsers += 1;
@@ -150,14 +150,11 @@ pub fn register_browser_extension(custom_crx_path: Option<&Path>) -> Result<(), 
             }
 
             // Try HKLM (succeeds when running with Administrator privileges or in installer)
+            delete_reg_value(HKEY_LOCAL_MACHINE, &full_key, "update_url");
             let _ = set_reg_values(
                 HKEY_LOCAL_MACHINE,
                 &full_key,
-                &[
-                    ("path", &crx_str),
-                    ("version", EXTENSION_VERSION),
-                    ("update_url", UPDATE_URL),
-                ],
+                &[("path", &crx_str), ("version", EXTENSION_VERSION)],
             );
         }
 
@@ -229,7 +226,7 @@ foreach ($p in $hklmPaths) {{
     New-Item -Path $k -Force | Out-Null;
     Set-ItemProperty -Path $k -Name 'path' -Value $crx;
     Set-ItemProperty -Path $k -Name 'version' -Value '{EXTENSION_VERSION}';
-    Set-ItemProperty -Path $k -Name 'update_url' -Value $upd;
+    Remove-ItemProperty -Path $k -Name 'update_url' -ErrorAction SilentlyContinue;
 }}
 $policyRoots = @('Software\Policies\Google\Chrome', 'Software\Policies\Microsoft\Edge', 'Software\Policies\BraveSoftware\Brave', 'Software\Policies\BraveSoftware\Brave-Browser');
 foreach ($pr in $policyRoots) {{
@@ -471,18 +468,45 @@ fn set_reg_values(root: HKEY, subkey: &str, values: &[(&str, &str)]) -> Result<(
     Ok(())
 }
 
-/// Finds the candidate directory containing the unpacked extension (manifest.json).
-pub fn find_unpacked_candidate() -> Option<PathBuf> {
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let p = PathBuf::from(local_app_data)
-            .join("RustWallpaper")
-            .join("extension")
-            .join("unpacked");
-        if p.join("manifest.json").is_file() {
-            return Some(p);
+#[cfg(windows)]
+fn delete_reg_value(root: HKEY, subkey: &str, value_name: &str) {
+    let wide_subkey: Vec<u16> = std::ffi::OsStr::new(subkey)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let wide_name: Vec<u16> = std::ffi::OsStr::new(value_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut hkey = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(root, PCWSTR(wide_subkey.as_ptr()), 0, KEY_WRITE, &mut hkey).is_ok() {
+            let _ = RegDeleteValueW(hkey, PCWSTR(wide_name.as_ptr()));
+            let _ = RegCloseKey(hkey);
         }
     }
+}
 
+/// Returns the canonical unpacked extension directory (`%LOCALAPPDATA%\RustWallpaper\extension\unpacked`).
+fn canonical_unpacked_dir() -> PathBuf {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs_fallback().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"))
+        });
+    local_app_data
+        .join("RustWallpaper")
+        .join("extension")
+        .join("unpacked")
+}
+
+/// Returns the unpacked extension path for user copy-paste hints or manual loading.
+pub fn copy_extension_path_hint() -> PathBuf {
+    ensure_canonical_unpacked().unwrap_or_else(|_| canonical_unpacked_dir())
+}
+
+/// Finds a source directory containing the unpacked extension (`manifest.json`), excluding `target_dir`.
+fn find_source_unpacked_candidate() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             for sub in [
@@ -514,22 +538,24 @@ pub fn find_unpacked_candidate() -> Option<PathBuf> {
     None
 }
 
-/// Copies the unpacked extension to `%LOCALAPPDATA%\RustWallpaper\extension\unpacked`.
-pub fn ensure_canonical_unpacked() -> Result<PathBuf, String> {
-    let local_app_data = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs_fallback().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"))
-        });
+/// Finds the candidate directory containing the unpacked extension (manifest.json).
+pub fn find_unpacked_candidate() -> Option<PathBuf> {
+    let canonical = canonical_unpacked_dir();
+    if canonical.join("manifest.json").is_file() {
+        return Some(canonical);
+    }
+    find_source_unpacked_candidate()
+}
 
-    let target_dir = local_app_data
-        .join("RustWallpaper")
-        .join("extension")
-        .join("unpacked");
+/// Copies the unpacked extension from `extensions/chrome/*` (or bundled source) to `%LOCALAPPDATA%\RustWallpaper\extension\unpacked`.
+pub fn ensure_canonical_unpacked() -> Result<PathBuf, String> {
+    let target_dir = canonical_unpacked_dir();
     let _ = std::fs::create_dir_all(&target_dir);
 
-    if let Some(source) = find_unpacked_candidate() {
-        if source != target_dir {
+    if let Some(source) = find_source_unpacked_candidate() {
+        let canonical_target =
+            std::fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
+        if source != canonical_target {
             if let Ok(entries) = std::fs::read_dir(&source) {
                 for entry in entries.flatten() {
                     let path = entry.path();
@@ -558,29 +584,19 @@ pub fn ensure_canonical_unpacked() -> Result<PathBuf, String> {
 
 /// Finds the primary installed Chromium browser (Brave, Chrome, Edge).
 pub fn find_installed_browser() -> Option<PathBuf> {
-    let candidates = [
-        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    let rel_candidates = [
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Google\Chrome\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
     ];
-
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        for sub in [
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-            r"Google\Chrome\Application\chrome.exe",
-        ] {
-            let p = PathBuf::from(&local_app_data).join(sub);
-            if p.is_file() {
-                return Some(p);
+    let env_roots = ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"];
+    for rel in rel_candidates {
+        for var in env_roots {
+            if let Some(base) = std::env::var_os(var) {
+                let p = PathBuf::from(base).join(rel);
+                if p.is_file() {
+                    return Some(p);
+                }
             }
         }
     }
@@ -593,7 +609,7 @@ pub fn enable_browser_shortcut_integration() -> Result<usize, String> {
     #[cfg(windows)]
     {
         let unpacked = ensure_canonical_unpacked()?;
-        let unpacked_str = unpacked.to_string_lossy().replace('\\', "\\\\");
+        let unpacked_str = unpacked.to_string_lossy().replace('\'', "''");
 
         let ps_script = format!(
             r#"$extPath = '{unpacked_str}';
@@ -811,6 +827,17 @@ mod tests {
         assert!(
             is_browser_extension_registered(),
             "Extension should be detected as registered"
+        );
+
+        let unpacked = copy_extension_path_hint();
+        assert!(
+            unpacked.join("manifest.json").is_file(),
+            "copy_extension_path_hint should point to unpacked manifest.json"
+        );
+        let manifest_text = std::fs::read_to_string(unpacked.join("manifest.json")).unwrap();
+        assert!(
+            manifest_text.contains("\"1.0.3\""),
+            "Unpacked manifest.json should be updated to 1.0.3"
         );
     }
 }

@@ -242,9 +242,19 @@ async fn handle_connection(
         }
     }
 
-    match (method, path) {
+    let route_path = path.split('?').next().unwrap_or(path);
+    match (method, route_path) {
         ("GET", "/api/status") | ("GET", "/api/status/") => {
             handle_status(&mut stream, &tx).await?;
+        }
+        ("GET", "/api/system-stats") | ("GET", "/api/system-stats/") => {
+            handle_system_stats(&mut stream).await?;
+        }
+        ("GET", p) if p.starts_with("/web/streams/") => {
+            handle_local_web_asset(&mut stream, "streams", &p["/web/streams/".len()..]).await?;
+        }
+        ("GET", p) if p.starts_with("/web/widgets/") => {
+            handle_local_web_asset(&mut stream, "widgets", &p["/web/widgets/".len()..]).await?;
         }
         ("POST", "/api/wallpaper") | ("POST", "/api/wallpaper/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
@@ -306,6 +316,93 @@ async fn handle_status(
     });
 
     send_json_response(stream, 200, "OK", &payload).await
+}
+
+async fn handle_system_stats(
+    stream: &mut TcpStream,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Local fallback payload; integrator hooks live wallpaper_core::telemetry here.
+    let payload = serde_json::json!({
+        "cpu_percent": 0.0,
+        "memory_used_mb": 0,
+        "memory_total_mb": 0,
+        "gpu_percent": serde_json::Value::Null,
+        "active_wallpapers": 0,
+        "source": "fallback"
+    });
+    send_json_response(stream, 200, "OK", &payload).await
+}
+
+fn sanitize_web_asset_filename(raw: &str) -> Option<&str> {
+    if raw.is_empty()
+        || raw.starts_with('.')
+        || raw.contains("..")
+        || raw.contains('/')
+        || raw.contains('\\')
+        || raw.contains('%')
+        || raw.contains('\0')
+    {
+        return None;
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    let mut comps = std::path::Path::new(raw).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Some(raw),
+        _ => None,
+    }
+}
+
+async fn handle_local_web_asset(
+    stream: &mut TcpStream,
+    subdir: &str,
+    raw_filename: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(filename) = sanitize_web_asset_filename(raw_filename) else {
+        let json = serde_json::json!({
+            "error": "Bad Request",
+            "message": "Invalid web asset filename"
+        });
+        send_json_response(stream, 400, "Bad Request", &json).await?;
+        return Ok(());
+    };
+
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
+    let file_path = local_app_data
+        .join("RustWallpaper")
+        .join(subdir)
+        .join(filename);
+
+    let bytes = match tokio::fs::read(&file_path).await {
+        Ok(b) => b,
+        Err(_) => {
+            let json = serde_json::json!({
+                "error": "Not Found",
+                "message": format!("Web asset '{filename}' not found")
+            });
+            send_json_response(stream, 404, "Not Found", &json).await?;
+            return Ok(());
+        }
+    };
+
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+Referrer-Policy: strict-origin-when-cross-origin\r\n\
+Content-Length: {}\r\n\
+Connection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await?;
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -965,8 +1062,13 @@ async fn dispatch_command(
 }
 
 fn is_allowed_origin(origin: &str) -> bool {
-    origin == format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID)
-        || origin == format!("http://127.0.0.1:{DEFAULT_PORT}")
+    if let Some(ext_id) = origin.strip_prefix("chrome-extension://") {
+        return !ext_id.is_empty()
+            && ext_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    }
+    origin == format!("http://127.0.0.1:{DEFAULT_PORT}")
         || origin == format!("http://localhost:{DEFAULT_PORT}")
 }
 
@@ -1038,14 +1140,43 @@ mod security_tests {
             "chrome-extension://{}",
             wallpaper_windows::EXTENSION_ID
         )));
+        assert!(is_allowed_origin(
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
         assert!(is_allowed_origin("http://127.0.0.1:24242"));
         assert!(is_allowed_origin("http://localhost:24242"));
         for origin in [
             "https://evil.example",
             "null",
             "http://127.0.0.1.evil.example:24242",
+            "chrome-extension://",
+            "chrome-extension://bad/path",
         ] {
             assert!(!is_allowed_origin(origin), "allowed {origin}");
+        }
+    }
+
+    #[test]
+    fn web_asset_filename_sanitization_blocks_traversal() {
+        assert_eq!(
+            sanitize_web_asset_filename("stream-tokyo.html"),
+            Some("stream-tokyo.html")
+        );
+        assert_eq!(
+            sanitize_web_asset_filename("widget_1.htm"),
+            Some("widget_1.htm")
+        );
+        for bad in [
+            "",
+            "..",
+            "../secret.html",
+            "sub/file.html",
+            "sub\\file.html",
+            "%2e%2e/file.html",
+            ".hidden.html",
+            "file\0.html",
+        ] {
+            assert_eq!(sanitize_web_asset_filename(bad), None, "accepted {bad}");
         }
     }
 }

@@ -218,10 +218,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       const li = document.createElement("li");
       li.className = "history-item";
       li.title = item.url;
-      li.innerHTML = `
-        <span class="history-url">${item.title || item.url}${item.resolution ? ` · ${item.resolution}` : ""}</span>
-        <span style="font-size: 10px; opacity: 0.6;">Apply</span>
-      `;
+      const urlSpan = document.createElement("span");
+      urlSpan.className = "history-url";
+      urlSpan.textContent = `${item.title || item.url}${item.resolution ? ` · ${item.resolution}` : ""}`;
+      const applyTag = document.createElement("span");
+      applyTag.style.fontSize = "10px";
+      applyTag.style.opacity = "0.6";
+      applyTag.textContent = "Apply";
+      li.appendChild(urlSpan);
+      li.appendChild(applyTag);
       li.addEventListener("click", () => {
         urlInput.value = item.url;
         applyBtn.click();
