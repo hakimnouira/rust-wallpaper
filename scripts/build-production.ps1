@@ -75,14 +75,26 @@ foreach ($file in @("mpv.exe", "ffmpeg.exe", "d3dcompiler_43.dll")) {
     }
 }
 
-# Package Browser Extension with the locally protected signing key
-python (Join-Path $PSScriptRoot "package-extension.py")
+# Package Browser Extension with the locally protected signing key + Chrome Web Store ZIP
+$ExtManifestPath = Join-Path $RootDir "extensions\chrome\manifest.json"
+$ExtManifest = Get-Content -Path $ExtManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$ExtVersion = $ExtManifest.version
+if (-not $ExtVersion) {
+    throw "Could not determine extension version from '$ExtManifestPath'."
+}
+$CwsZipName = "RustWallpaper-ChromeWebStore-v$ExtVersion.zip"
+$CwsZipPath = Join-Path $DistDir $CwsZipName
+
+python (Join-Path $PSScriptRoot "package-extension.py") --cws-zip $CwsZipPath
 if ($LASTEXITCODE -ne 0) {
     throw "Browser extension packaging failed."
 }
 $DistExtDir = Join-Path $DistDir "extension"
+$DistExtUnpackedDir = Join-Path $DistExtDir "unpacked"
 New-Item -ItemType Directory -Force -Path $DistExtDir | Out-Null
+New-Item -ItemType Directory -Force -Path $DistExtUnpackedDir | Out-Null
 Copy-Item (Join-Path $RootDir "extensions\chrome\*") $DistExtDir -Recurse -Force
+Copy-Item (Join-Path $RootDir "extensions\chrome\*") $DistExtUnpackedDir -Recurse -Force
 if (Test-Path (Join-Path $RootDir "extensions\chrome.crx")) {
     Copy-Item (Join-Path $RootDir "extensions\chrome.crx") (Join-Path $DistExtDir "chrome.crx") -Force
     Copy-Item (Join-Path $RootDir "extensions\chrome.crx") (Join-Path $DistDir "chrome.crx") -Force
@@ -107,7 +119,9 @@ $RequiredFiles = @(
     "assets\icon.png",
     "assets\wallpapers\sample-nature.mp4",
     "assets\wallpapers\sample-abstract.webm",
-    "extension\chrome.crx"
+    "extension\chrome.crx",
+    "extension\unpacked\manifest.json",
+    $CwsZipName
 )
 foreach ($relativePath in $RequiredFiles) {
     $path = Join-Path $DistDir $relativePath

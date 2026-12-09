@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Privacy Policy — RustWallpaper Companion</title>
+  <meta name="description" content="Privacy Policy for the RustWallpaper Companion browser extension. All data stays strictly on your Windows PC.">
+  <link rel="icon" href="icon.png?v=3" type="image/png">
+  <link rel="stylesheet" href="styles.css?v=3">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand" href="index.html">
+        <img class="brand-icon" src="icon.png?v=3" alt="" width="28" height="28">
+        <span>RustWallpaper</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html">Home</a>
+        <a href="index.html#tour">App Tour</a>
+        <a href="install.html">Installation</a>
+        <a href="https://github.com/hakimnouira/rust-wallpaper/releases">Releases</a>
+        <a href="https://github.com/hakimnouira/rust-wallpaper">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" style="padding-bottom: 1.75rem;">
+      <div class="container-narrow">
+        <div class="hero-center">
+          <span class="badge">Privacy Policy • Last Updated December 9, 2026</span>
+          <h1>RustWallpaper Companion Privacy Policy</h1>
+          <p class="lead">
+            Your browsing activity and media choices stay strictly on your own Windows PC.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" style="padding-top: 1rem;">
+      <div class="container-narrow">
+        <article class="card">
+          <span class="card-tag">Overview</span>
+          <h2>Local-Only Operation</h2>
+          <p>
+            <strong>RustWallpaper Companion</strong> is a browser extension designed to detect videos, animated GIFs,
+            and high-resolution images on web pages you visit and send your chosen media to the
+            <strong>RustWallpaper</strong> desktop application running on your own Windows computer.
+            The extension does not collect, transmit, sell, or share any personal data or browsing history with external servers.
+          </p>
+        </article>
+
+        <article class="card" style="margin-top: 1.25rem;">
+          <span class="card-tag">On-Device Storage</span>
+          <h2>Local Storage</h2>
+          <p>
+            To remember your preferences and provide quick access to recent wallpapers, the extension stores the following
+            items locally in your browser via <code>chrome.storage.local</code> and <code>chrome.storage.session</code>:
+          </p>
+          <ul class="steps-list" style="margin-top: 0.75rem;">
+            <li><strong>Extension Preferences:</strong> Whether hover badges are enabled globally, a list of hostnames where you disabled hover badges, and your preferred target monitor (<code>all</code> or <code>primary</code>).</li>
+            <li><strong>Recent Wallpaper History:</strong> Up to the last 20 wallpaper URLs and titles you explicitly applied or saved, stored locally so you can re-apply or clear them from the popup.</li>
+            <li><strong>Temporary Session State:</strong> Localhost daemon online status, a local session token for authenticating with your desktop app, and detected media URLs for open tabs (cleared automatically when tabs close).</li>
+          </ul>
+          <p style="margin-top: 0.75rem;">
+            None of this data is synced to cloud servers or transmitted outside your device.
+          </p>
+        </article>
+
+        <article class="card" style="margin-top: 1.25rem;">
+          <span class="card-tag">Desktop Connection</span>
+          <h2>Localhost Bridge (<code>127.0.0.1:24242</code>)</h2>
+          <p>
+            When you click <strong>Set as Wallpaper</strong>, <strong>Apply</strong>, <strong>Save</strong>, or use the
+            playback controls (Pause, Resume, Mute, Next), the extension sends the selected media URL or command strictly
+            to the local loopback address <code>http://127.0.0.1:24242</code> on your own machine. Loopback traffic never
+            leaves your computer or crosses the internet.
+          </p>
+        </article>
+
+        <article class="card" style="margin-top: 1.25rem;">
+          <span class="card-tag">No Tracking</span>
+          <h2>Zero Third-Party Sharing, Analytics, or Cookies</h2>
+          <ul class="steps-list" style="margin-top: 0.5rem;">
+            <li><strong>No Analytics or Telemetry:</strong> RustWallpaper Companion contains no analytics SDKs, crash reporters, or usage tracking.</li>
+            <li><strong>No Cookies:</strong> The extension does not read, set, or track browser cookies.</li>
+            <li><strong>No Third-Party Services:</strong> No data is shared with, sold to, or processed by third parties.</li>
+          </ul>
+        </article>
+
+        <article class="card" style="margin-top: 1.25rem;">
+          <span class="card-tag">User Control</span>
+          <h2>Data Retention &amp; Deletion</h2>
+          <p>
+            You can clear your recent wallpaper history at any time using the <strong>Clear</strong> button inside the
+            extension popup. Uninstalling the RustWallpaper Companion extension from your browser immediately deletes all
+            locally stored preferences and history.
+          </p>
+        </article>
+
+        <article class="card" style="margin-top: 1.25rem;">
+          <span class="card-tag">Updates &amp; Support</span>
+          <h2>Changes &amp; Contact</h2>
+          <p>
+            If this privacy policy is updated in a future release, the updated text and effective date will be published
+            at this URL. If you have questions or privacy concerns, please open an issue on our GitHub repository:
+            <a href="https://github.com/hakimnouira/rust-wallpaper/issues">https://github.com/hakimnouira/rust-wallpaper/issues</a>.
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>RustWallpaper — Windows Live Wallpaper Engine in Pure Rust</span>
+      <nav class="nav-links" aria-label="Footer navigation">
+        <a href="index.html">Home</a>
+        <a href="install.html">Installation</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="https://github.com/hakimnouira/rust-wallpaper/releases">Releases</a>
+        <a href="https://github.com/hakimnouira/rust-wallpaper">Repository</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

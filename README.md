@@ -66,10 +66,10 @@
 - **Intelligent Fullscreen Automation:** Auto-pauses video playback when 3D games or full-screen applications are focused, freeing up 100% GPU/CPU power.
 - **System Event Awareness:** Automatically pauses on Windows Lock (`Win+L`), display sleep, or system suspend.
 
-### 🌐 Browser Companion Extension (Chrome, Edge, Brave)
-- Real-time media sniffer for **Pinterest, TikTok, Instagram, Reddit, YouTube, and Wallhaven**.
-- Floating **"Set as Wallpaper"** badge appears directly over detected web videos.
-- Communicates directly with the local engine via a high-speed loopback HTTP API on `127.0.0.1:24242`.
+### 🌐 Browser Companion Extension v1.1.0 (Chrome, Edge, Brave)
+- **Page Media Scanner & Hover Badges:** Detects videos, animated GIFs, and HD images across **Pinterest, TikTok, Instagram, Reddit, YouTube, and Wallhaven**, with floating **"Set as Wallpaper"** badges and per-site toggles.
+- **Toolbar Playback Controls:** Pause/Resume, Mute/Unmute, Next Wallpaper, and target monitor selection (`All` / `Primary`) directly from the extension popup.
+- **Localhost Loopback & Privacy:** Communicates strictly on-device with `127.0.0.1:24242` ([Privacy Policy](https://hakimnouira.github.io/rust-wallpaper/privacy.html)) and ships with a ready-to-submit [Chrome Web Store kit](CHROMEWEBSTORE.md).
 
 ### 🔄 Rotation Playlists & Global Hotkeys
 - **Auto-Cycle Playlists:** Automatically rotates desktop wallpapers on configurable intervals (`1m`, `5m`, `15m`, `30m`, `1h`).
@@ -139,15 +139,13 @@ Download and extract [**`RustWallpaper-0.2.0-windows-x64.zip`**](https://github.
 
 ## 🌐 Browser Companion Extension
 
-The companion extension enables one-click wallpaper setting from sites like Pinterest, TikTok, Reddit, and Wallhaven.
+The **v1.1.0** companion extension (`extensions/chrome/`) enables one-click wallpaper capture, active-tab media scanning, and desktop playback controls from **Brave, Chrome, Edge, Opera, and Vivaldi**.
 
-### 1-Click Setup in Brave, Chrome, or Edge:
+### Setup Options in Brave, Chrome, or Edge
 
-1. Open the RustWallpaper control panel and navigate to **🧩 Extension** (or **⚙️ Settings**).
-2. Under **Browser Companion Integration**, click:
-   - **`⚡ Auto-Configure Shortcuts`** — Automatically configures your browser shortcuts (Desktop & Taskbar) to auto-load the extension on launch.
-   - Or click **`🚀 Launch Browser with Extension`** — Immediately launches your browser with the companion extension active.
-3. Open any video on [Pinterest](https://pinterest.com) or [Wallhaven](https://wallhaven.cc) and click the **"Set as Wallpaper"** badge!
+1. **Isolated Profile Launch / Auto-Configure:** Open **RustWallpaper → Extension** and click **`🚀 Launch Isolated Profile`** (runs a clean browser profile with the extension preloaded) or **`⚡ Auto-Configure Shortcuts`**.
+2. **2-Click Load Unpacked:** Open `chrome://extensions` (`brave://extensions` or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select `%LOCALAPPDATA%\RustWallpaper\extension` (or `dist\extension\unpacked\`).
+3. **Chrome Web Store Submission Kit:** Ready-to-publish store listing, permissions justifications, store graphics (`extensions/store-assets/`), and clean CWS ZIP packager (`--cws-zip`) are documented in [`CHROMEWEBSTORE.md`](CHROMEWEBSTORE.md) and [`docs/privacy.html`](docs/privacy.html).
 
 ---
 
