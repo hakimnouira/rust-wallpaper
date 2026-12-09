@@ -1,42 +1,148 @@
 /**
- * RustWallpaper Companion - Popup Dashboard Script
- * Enhanced with connection health indicator and actionable error states.
+ * RustWallpaper Companion - Popup Dashboard Script (Option 3 Minimalist Command)
+ * Pure async/await, pure DOM APIs, zero inline handlers.
  */
 
 document.addEventListener("DOMContentLoaded", async () => {
   const statusBadge = document.getElementById("statusBadge");
   const statusText = document.getElementById("statusText");
+  const refreshBtn = document.getElementById("refreshBtn");
   const monitorSelect = document.getElementById("monitorSelect");
-  const urlInput = document.getElementById("urlInput");
-  const applyBtn = document.getElementById("applyBtn");
   const pauseBtn = document.getElementById("pauseBtn");
   const resumeBtn = document.getElementById("resumeBtn");
+  const muteBtn = document.getElementById("muteBtn");
+  const unmuteBtn = document.getElementById("unmuteBtn");
+  const nextBtn = document.getElementById("nextBtn");
+  const rescanBtn = document.getElementById("rescanBtn");
+  const detectedMediaList = document.getElementById("detectedMediaList");
+  const urlInput = document.getElementById("urlInput");
+  const applyBtn = document.getElementById("applyBtn");
+  const saveBtn = document.getElementById("saveBtn");
   const feedback = document.getElementById("feedback");
+  const globalOverlayToggle = document.getElementById("globalOverlayToggle");
+  const siteOverlayToggle = document.getElementById("siteOverlayToggle");
+  const siteHostLabel = document.getElementById("siteHostLabel");
   const historyList = document.getElementById("historyList");
-  const healthDot = document.getElementById("healthDot");
-  const healthText = document.getElementById("healthText");
+  const clearHistoryBtn = document.getElementById("clearHistoryBtn");
 
-  // Load saved monitor preference (clear stale hardware-ID values from older extension builds)
-  const saved = await chrome.storage.local.get(["targetMonitor"]);
-  let savedMonitor = saved.targetMonitor || "all";
-  if (typeof savedMonitor === "string" && savedMonitor.startsWith("hw:")) {
-    savedMonitor = "all";
-    chrome.storage.local.set({ targetMonitor: "all" });
+  let activeHostname = "";
+  let currentSettings = {
+    hoverBadgesEnabled: true,
+    disabledHosts: [],
+    targetMonitor: "all",
+  };
+
+  function setFeedback(text, type = "") {
+    feedback.textContent = text;
+    feedback.className = type ? `msg-feedback ${type}` : "msg-feedback";
   }
 
-  // Check Engine Status
+  function setDaemonStatus(online) {
+    if (online) {
+      statusBadge.classList.add("online");
+      statusText.textContent = "Online";
+    } else {
+      statusBadge.classList.remove("online");
+      statusText.textContent = "Offline";
+    }
+  }
+
+  function getSelectedMonitor() {
+    return monitorSelect.value === "all" ? null : monitorSelect.value;
+  }
+
+  function renderEmptyListItem(container, message) {
+    const li = document.createElement("li");
+    li.className = "empty-state";
+    li.textContent = message;
+    container.replaceChildren(li);
+  }
+
+  // --- Settings ---
+
+  async function loadSettings() {
+    try {
+      const res = await chrome.runtime.sendMessage({ action: "GET_SETTINGS" });
+      if (res && res.success && res.settings) {
+        currentSettings = res.settings;
+      }
+    } catch (_) {}
+
+    globalOverlayToggle.checked = Boolean(currentSettings.hoverBadgesEnabled);
+    if (currentSettings.targetMonitor) {
+      monitorSelect.value = currentSettings.targetMonitor;
+    }
+    syncSiteToggle();
+  }
+
+  function syncSiteToggle() {
+    if (!activeHostname) {
+      siteHostLabel.textContent = "Unavailable on this page";
+      siteOverlayToggle.checked = false;
+      siteOverlayToggle.disabled = true;
+      return;
+    }
+
+    siteHostLabel.textContent = activeHostname;
+    siteOverlayToggle.disabled = !currentSettings.hoverBadgesEnabled;
+    const isDisabled = currentSettings.disabledHosts.includes(activeHostname);
+    siteOverlayToggle.checked = !isDisabled;
+  }
+
+  globalOverlayToggle.addEventListener("change", async () => {
+    const enabled = globalOverlayToggle.checked;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        action: "UPDATE_SETTINGS",
+        settings: { hoverBadgesEnabled: enabled },
+      });
+      if (res && res.success && res.settings) {
+        currentSettings = res.settings;
+      } else {
+        currentSettings.hoverBadgesEnabled = enabled;
+      }
+      syncSiteToggle();
+    } catch (_) {}
+  });
+
+  siteOverlayToggle.addEventListener("change", async () => {
+    if (!activeHostname) return;
+    const enabled = siteOverlayToggle.checked;
+    const nextDisabled = new Set(currentSettings.disabledHosts || []);
+    if (enabled) {
+      nextDisabled.delete(activeHostname);
+    } else {
+      nextDisabled.add(activeHostname);
+    }
+
+    try {
+      const res = await chrome.runtime.sendMessage({
+        action: "UPDATE_SETTINGS",
+        settings: { disabledHosts: Array.from(nextDisabled) },
+      });
+      if (res && res.success && res.settings) {
+        currentSettings = res.settings;
+      } else {
+        currentSettings.disabledHosts = Array.from(nextDisabled);
+      }
+      syncSiteToggle();
+    } catch (_) {}
+  });
+
+  // --- Daemon Status & Monitors ---
+
   async function checkStatus() {
     try {
       const res = await chrome.runtime.sendMessage({ action: "CHECK_STATUS" });
       if (res && res.success && res.data) {
-        statusBadge.classList.add("online");
-        statusText.textContent = "Engine Ready";
-        updateHealthIndicator(true);
-
-        // Populate monitors
+        setDaemonStatus(true);
         if (Array.isArray(res.data.monitors) && res.data.monitors.length > 0) {
-          monitorSelect.innerHTML = `<option value="all">All Monitors (Synchronized)</option>`;
-          res.data.monitors.forEach((m) => {
+          const allOption = document.createElement("option");
+          allOption.value = "all";
+          allOption.textContent = "All Monitors (Synchronized)";
+          const options = [allOption];
+
+          for (const m of res.data.monitors) {
             const opt = document.createElement("option");
             const devName = m.device_name || m.name || (typeof m === "string" ? m : null);
             opt.value = devName || "all";
@@ -47,93 +153,92 @@ document.addEventListener("DOMContentLoaded", async () => {
             } else {
               opt.textContent = String(m);
             }
-            monitorSelect.appendChild(opt);
-          });
+            options.push(opt);
+          }
 
-          if (savedMonitor) {
-            monitorSelect.value = savedMonitor;
+          monitorSelect.replaceChildren(...options);
+          if (currentSettings.targetMonitor) {
+            monitorSelect.value = currentSettings.targetMonitor;
           }
         }
       } else {
-        statusBadge.classList.remove("online");
-        statusText.textContent = "Engine Offline";
-        updateHealthIndicator(false, res ? res.error : null);
+        setDaemonStatus(false);
       }
-    } catch (err) {
-      statusBadge.classList.remove("online");
-      statusText.textContent = "Engine Offline";
-      updateHealthIndicator(false, "Extension is reconnecting...");
+    } catch (_) {
+      setDaemonStatus(false);
     }
   }
 
-  function updateHealthIndicator(online, errorMsg) {
-    if (online) {
-      healthDot.className = "health-dot online";
-      healthText.textContent = "Connected to RustWallpaper desktop engine";
-      healthText.className = "health-text online";
-    } else {
-      healthDot.className = "health-dot offline";
-      if (errorMsg && errorMsg.includes("not running")) {
-        healthText.textContent = "Desktop app not running — please start RustWallpaper.exe";
-      } else if (errorMsg) {
-        healthText.textContent = errorMsg;
+  refreshBtn.addEventListener("click", () => {
+    void checkStatus();
+  });
+
+  monitorSelect.addEventListener("change", async () => {
+    currentSettings.targetMonitor = monitorSelect.value;
+    try {
+      await chrome.runtime.sendMessage({
+        action: "UPDATE_SETTINGS",
+        settings: { targetMonitor: monitorSelect.value },
+      });
+    } catch (_) {}
+  });
+
+  // --- Playback Controls ---
+
+  async function sendPlaybackAction(actionName, successText, failText) {
+    try {
+      const res = await chrome.runtime.sendMessage({
+        action: "SEND_ACTION",
+        payload: { action: actionName, monitor: getSelectedMonitor() },
+      });
+      if (res && res.success) {
+        setFeedback(successText, "success");
+      } else if (res && res.daemonOffline) {
+        setDaemonStatus(false);
+        setFeedback("Desktop engine is offline.", "error");
       } else {
-        healthText.textContent = "Cannot reach desktop engine on 127.0.0.1:24242";
+        setFeedback(failText, "error");
       }
-      healthText.className = "health-text offline";
+    } catch (_) {
+      setFeedback("Failed to contact extension bridge.", "error");
     }
   }
 
-  // Initial status check
-  await checkStatus();
-
-  // Listen for health updates from background
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message.action === "HEALTH_UPDATE") {
-      updateHealthIndicator(message.online);
-      if (message.online) {
-        statusBadge.classList.add("online");
-        statusText.textContent = "Engine Ready";
-      } else {
-        statusBadge.classList.remove("online");
-        statusText.textContent = "Engine Offline";
-      }
-    }
+  pauseBtn.addEventListener("click", () => {
+    void sendPlaybackAction("pause", "Paused desktop playback.", "Failed to pause playback.");
+  });
+  resumeBtn.addEventListener("click", () => {
+    void sendPlaybackAction("resume", "Resumed desktop playback.", "Failed to resume playback.");
+  });
+  muteBtn.addEventListener("click", () => {
+    void sendPlaybackAction("mute", "Muted desktop wallpaper.", "Failed to mute wallpaper.");
+  });
+  unmuteBtn.addEventListener("click", () => {
+    void sendPlaybackAction("unmute", "Unmuted desktop wallpaper.", "Failed to unmute wallpaper.");
+  });
+  nextBtn.addEventListener("click", () => {
+    void sendPlaybackAction("next", "Switched to next wallpaper.", "Failed to switch wallpaper.");
   });
 
-  // Monitor select change listener
-  monitorSelect.addEventListener("change", () => {
-    chrome.storage.local.set({ targetMonitor: monitorSelect.value });
-  });
+  // --- Wallpaper Submit Helper ---
 
-  // Auto-detect active tab video/page URL
-  try {
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (activeTab && activeTab.url && (activeTab.url.startsWith("http://") || activeTab.url.startsWith("https://"))) {
-      if (activeTab.url.includes("/videos/") || activeTab.url.includes(".mp4") || activeTab.url.includes(".webm")) {
-        urlInput.value = activeTab.url;
-      }
-    }
-  } catch (_) {}
-
-  // Apply button listener
-  applyBtn.addEventListener("click", async () => {
-    const url = urlInput.value.trim();
+  async function submitWallpaper(url, title, apply) {
     if (!url) {
       setFeedback("Please enter a valid media URL.", "error");
       return;
     }
 
-    setFeedback("Downloading and applying...", "");
+    setFeedback(apply ? "Downloading and applying..." : "Saving to library...", "");
     applyBtn.disabled = true;
+    saveBtn.disabled = true;
 
     try {
-      const selectedMonitor = monitorSelect.value === "all" ? null : monitorSelect.value;
       const res = await chrome.runtime.sendMessage({
         action: "SET_WALLPAPER",
-        url: url,
-        title: "Manual Web Wallpaper",
-        monitor: selectedMonitor
+        url,
+        title: title || "Web Wallpaper",
+        monitor: getSelectedMonitor(),
+        apply,
       });
 
       if (res && res.success) {
@@ -142,98 +247,216 @@ document.addEventListener("DOMContentLoaded", async () => {
         const resolution = data.resolution || "resolution unavailable";
         setFeedback(
           data.applied === false
-            ? `${kind} downloaded · ${resolution} (saved to library, not applied)`
-            : `${kind} applied · ${resolution} 🎉`,
+            ? `${kind} saved to library (${resolution})`
+            : `${kind} applied (${resolution})`,
           "success"
         );
-        urlInput.value = "";
-        loadHistory();
+        if (url === urlInput.value.trim()) {
+          urlInput.value = "";
+        }
+        await loadHistory();
       } else if (res && res.downloaded) {
         const data = res.data || {};
         const kind = data.media_type === "image" ? "Image" : "Video";
         const resolution = data.resolution || "resolution unavailable";
-        setFeedback(`${kind} downloaded · ${resolution}, but could not be applied: ${res.error || "Unknown error"}`, "error");
-        loadHistory();
+        setFeedback(
+          `${kind} downloaded (${resolution}), but not applied: ${res.error || "Unknown error"}`,
+          "error"
+        );
+        await loadHistory();
       } else if (res && res.daemonOffline) {
-        setFeedback("RustWallpaper desktop app is not running. Please start it and try again.", "error");
-        updateHealthIndicator(false, res.error);
+        setDaemonStatus(false);
+        setFeedback("RustWallpaper desktop app is offline.", "error");
       } else {
-        const err = (res && res.error) ? res.error : "Failed to apply wallpaper.";
-        setFeedback(err, "error");
+        setFeedback((res && res.error) || "Failed to process wallpaper.", "error");
       }
-    } catch (err) {
-      setFeedback("Error contacting RustWallpaper bridge. The extension may be reloading.", "error");
+    } catch (_) {
+      setFeedback("Error contacting RustWallpaper bridge.", "error");
     } finally {
       applyBtn.disabled = false;
+      saveBtn.disabled = false;
     }
-  });
-
-  // Pause & Resume buttons
-  pauseBtn.addEventListener("click", async () => {
-    const selectedMonitor = monitorSelect.value === "all" ? null : monitorSelect.value;
-    const res = await chrome.runtime.sendMessage({
-      action: "SEND_ACTION",
-      payload: { action: "pause", monitor: selectedMonitor }
-    });
-    if (res && res.success) {
-      setFeedback("Paused desktop playback.", "success");
-    } else if (res && res.daemonOffline) {
-      setFeedback("Cannot pause — desktop app is offline.", "error");
-    } else {
-      setFeedback("Failed to pause playback.", "error");
-    }
-  });
-
-  resumeBtn.addEventListener("click", async () => {
-    const selectedMonitor = monitorSelect.value === "all" ? null : monitorSelect.value;
-    const res = await chrome.runtime.sendMessage({
-      action: "SEND_ACTION",
-      payload: { action: "resume", monitor: selectedMonitor }
-    });
-    if (res && res.success) {
-      setFeedback("Resumed desktop playback.", "success");
-    } else if (res && res.daemonOffline) {
-      setFeedback("Cannot resume — desktop app is offline.", "error");
-    } else {
-      setFeedback("Failed to resume playback.", "error");
-    }
-  });
-
-  function setFeedback(text, type) {
-    feedback.textContent = text;
-    feedback.className = "msg-feedback " + (type || "");
   }
 
-  // Load and render history
-  async function loadHistory() {
-    const data = await chrome.storage.local.get(["wallpaperHistory"]);
-    const list = data.wallpaperHistory || [];
-    if (list.length === 0) {
-      historyList.innerHTML = `<li class="history-item" style="cursor: default; color: #475569;">No recent wallpapers</li>`;
+  applyBtn.addEventListener("click", () => {
+    void submitWallpaper(urlInput.value.trim(), "Manual Web Wallpaper", true);
+  });
+
+  saveBtn.addEventListener("click", () => {
+    void submitWallpaper(urlInput.value.trim(), "Manual Web Wallpaper", false);
+  });
+
+  // --- Detected Media on This Page ---
+
+  function renderDetectedMedia(result) {
+    if (!result || result.restricted) {
+      renderEmptyListItem(detectedMediaList, "Browser internal pages cannot be scanned.");
       return;
     }
 
-    historyList.innerHTML = "";
-    list.slice(0, 5).forEach((item) => {
+    const items = Array.isArray(result.items) ? result.items : [];
+    if (items.length === 0) {
+      renderEmptyListItem(detectedMediaList, "No videos or HD images detected on this page.");
+      return;
+    }
+
+    const nodes = items.slice(0, 15).map((item) => {
       const li = document.createElement("li");
-      li.className = "history-item";
+      li.className = "media-item";
       li.title = item.url;
-      const urlSpan = document.createElement("span");
-      urlSpan.className = "history-url";
-      urlSpan.textContent = `${item.title || item.url}${item.resolution ? ` · ${item.resolution}` : ""}`;
-      const applyTag = document.createElement("span");
-      applyTag.style.fontSize = "10px";
-      applyTag.style.opacity = "0.6";
-      applyTag.textContent = "Apply";
-      li.appendChild(urlSpan);
-      li.appendChild(applyTag);
-      li.addEventListener("click", () => {
-        urlInput.value = item.url;
-        applyBtn.click();
+
+      const info = document.createElement("div");
+      info.className = "media-info";
+
+      const title = document.createElement("div");
+      title.className = "media-title";
+      title.textContent = item.title || item.url;
+
+      const meta = document.createElement("div");
+      meta.className = "media-meta";
+      const parts = [String(item.type || "media").toUpperCase()];
+      if (item.dimensions) parts.push(item.dimensions);
+      if (item.source === "network") parts.push("stream");
+      meta.textContent = parts.join(" · ");
+
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "item-actions";
+
+      const applyItemBtn = document.createElement("button");
+      applyItemBtn.className = "mini-btn accent";
+      applyItemBtn.type = "button";
+      applyItemBtn.textContent = "Apply";
+      applyItemBtn.addEventListener("click", () => {
+        void submitWallpaper(item.url, item.title || "Web Media", true);
       });
-      historyList.appendChild(li);
+
+      const saveItemBtn = document.createElement("button");
+      saveItemBtn.className = "mini-btn";
+      saveItemBtn.type = "button";
+      saveItemBtn.textContent = "Save";
+      saveItemBtn.addEventListener("click", () => {
+        void submitWallpaper(item.url, item.title || "Web Media", false);
+      });
+
+      actions.appendChild(applyItemBtn);
+      actions.appendChild(saveItemBtn);
+
+      li.appendChild(info);
+      li.appendChild(actions);
+      return li;
     });
+
+    detectedMediaList.replaceChildren(...nodes);
   }
 
-  loadHistory();
+  async function scanTabMedia() {
+    rescanBtn.disabled = true;
+    renderEmptyListItem(detectedMediaList, "Scanning active tab...");
+    try {
+      const res = await chrome.runtime.sendMessage({ action: "SCAN_TAB_MEDIA" });
+      if (res && typeof res.hostname === "string") {
+        activeHostname = res.hostname;
+        syncSiteToggle();
+      }
+      renderDetectedMedia(res);
+    } catch (_) {
+      renderEmptyListItem(detectedMediaList, "Could not scan active tab.");
+    } finally {
+      rescanBtn.disabled = false;
+    }
+  }
+
+  rescanBtn.addEventListener("click", () => {
+    void scanTabMedia();
+  });
+
+  // --- Recent Wallpapers ---
+
+  async function loadHistory() {
+    try {
+      const data = await chrome.storage.local.get(["wallpaperHistory"]);
+      const list = Array.isArray(data.wallpaperHistory) ? data.wallpaperHistory : [];
+      if (list.length === 0) {
+        renderEmptyListItem(historyList, "No recent wallpapers");
+        return;
+      }
+
+      const nodes = list.slice(0, 6).map((item) => {
+        const li = document.createElement("li");
+        li.className = "history-item";
+        li.title = item.url || "";
+
+        const info = document.createElement("div");
+        info.className = "history-info";
+
+        const title = document.createElement("div");
+        title.className = "history-title";
+        title.textContent = item.title || item.url || "Wallpaper";
+
+        const meta = document.createElement("div");
+        meta.className = "history-meta";
+        const parts = [];
+        if (item.mediaType) parts.push(item.mediaType.toUpperCase());
+        if (item.resolution) parts.push(item.resolution);
+        meta.textContent = parts.join(" · ") || item.url || "";
+
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        const actions = document.createElement("div");
+        actions.className = "item-actions";
+
+        const reapplyBtn = document.createElement("button");
+        reapplyBtn.className = "mini-btn accent";
+        reapplyBtn.type = "button";
+        reapplyBtn.textContent = "Apply";
+        reapplyBtn.addEventListener("click", () => {
+          void submitWallpaper(item.url, item.title || "Recent Wallpaper", true);
+        });
+
+        actions.appendChild(reapplyBtn);
+        li.appendChild(info);
+        li.appendChild(actions);
+        return li;
+      });
+
+      historyList.replaceChildren(...nodes);
+    } catch (_) {
+      renderEmptyListItem(historyList, "No recent wallpapers");
+    }
+  }
+
+  clearHistoryBtn.addEventListener("click", async () => {
+    try {
+      await chrome.runtime.sendMessage({ action: "CLEAR_HISTORY" });
+      await loadHistory();
+    } catch (_) {}
+  });
+
+  // --- Live Updates & Initial Load ---
+
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message && message.action === "HEALTH_UPDATE") {
+      setDaemonStatus(Boolean(message.online));
+    }
+  });
+
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (activeTab && activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
+      if (
+        activeTab.url.includes("/videos/") ||
+        activeTab.url.includes(".mp4") ||
+        activeTab.url.includes(".webm")
+      ) {
+        urlInput.value = activeTab.url;
+      }
+    }
+  } catch (_) {}
+
+  await loadSettings();
+  await Promise.all([checkStatus(), scanTabMedia(), loadHistory()]);
 });

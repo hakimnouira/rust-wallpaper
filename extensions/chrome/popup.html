@@ -9,208 +9,430 @@
       margin: 0;
       padding: 0;
     }
+
     body {
-      width: 340px;
+      width: 370px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-      font-size: 13px;
-      color: #f1f5f9;
-      background-color: #0b0f19;
-      padding: 16px;
+      font-size: 12px;
+      color: #f3f4f6;
+      background-color: #0a0b0e;
+      padding: 14px;
       user-select: none;
     }
+
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       padding-bottom: 12px;
+      margin-bottom: 12px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      margin-bottom: 10px;
     }
+
     .brand {
       display: flex;
       align-items: center;
       gap: 8px;
     }
+
     .brand img {
       width: 20px;
       height: 20px;
+      border-radius: 4px;
     }
+
     .brand-title {
       font-weight: 700;
-      font-size: 14px;
+      font-size: 13.5px;
       letter-spacing: -0.02em;
-      background: linear-gradient(135deg, #ffffff 0%, #94a3b8 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+      color: #f3f4f6;
     }
-    .status-badge {
+
+    .version-pill {
+      font-size: 10px;
+      font-weight: 600;
+      color: #9ca3af;
+      background: #12141c;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 9999px;
+      padding: 2px 6px;
+    }
+
+    .header-right {
       display: flex;
       align-items: center;
       gap: 6px;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-size: 11px;
       font-weight: 600;
       padding: 3px 8px;
       border-radius: 9999px;
-      background: rgba(239, 68, 68, 0.15);
+      background: rgba(239, 68, 68, 0.12);
       color: #f87171;
-      border: 1px solid rgba(239, 68, 68, 0.3);
+      border: 1px solid rgba(239, 68, 68, 0.28);
     }
+
     .status-badge.online {
-      background: rgba(16, 185, 129, 0.15);
+      background: rgba(52, 211, 153, 0.12);
       color: #34d399;
-      border-color: rgba(16, 185, 129, 0.3);
+      border-color: rgba(52, 211, 153, 0.28);
     }
+
     .status-dot {
       width: 6px;
       height: 6px;
       border-radius: 50%;
       background: currentColor;
     }
-    .health-bar {
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: #12141c;
+      color: #9ca3af;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .icon-btn:hover {
+      background: #1a1d29;
+      color: #f3f4f6;
+      border-color: rgba(124, 124, 255, 0.45);
+    }
+
+    .card {
+      background: #12141c;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+
+    .card-header {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 8px 10px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(255, 255, 255, 0.06);
-      border-radius: 6px;
-      margin-bottom: 12px;
+      justify-content: space-between;
+      margin-bottom: 8px;
     }
-    .health-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-    .health-dot.online {
-      background: #34d399;
-      box-shadow: 0 0 6px rgba(52, 211, 153, 0.5);
-    }
-    .health-dot.offline {
-      background: #f87171;
-      box-shadow: 0 0 6px rgba(248, 113, 113, 0.5);
-    }
-    .health-text {
-      font-size: 11px;
-      font-weight: 500;
-      line-height: 1.3;
-    }
-    .health-text.online {
-      color: #94a3b8;
-    }
-    .health-text.offline {
-      color: #f87171;
-    }
+
     .section-title {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #64748b;
-      margin-bottom: 6px;
+      letter-spacing: 0.06em;
+      color: #9ca3af;
     }
-    .form-group {
-      margin-bottom: 12px;
+
+    .link-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: transparent;
+      border: none;
+      color: #7c7cff;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 4px;
     }
-    select, input[type="text"] {
+
+    .link-btn:hover {
+      background: rgba(124, 124, 255, 0.12);
+    }
+
+    .link-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    select,
+    input[type="text"] {
       width: 100%;
-      padding: 8px 10px;
-      background: #151c2e;
-      border: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 7px 10px;
+      background: #0a0b0e;
+      border: 1px solid rgba(255, 255, 255, 0.08);
       border-radius: 6px;
-      color: #f1f5f9;
+      color: #f3f4f6;
       font-size: 12px;
       outline: none;
       transition: border-color 0.15s ease;
     }
-    select:focus, input[type="text"]:focus {
-      border-color: #6366f1;
+
+    select:focus,
+    input[type="text"]:focus {
+      border-color: #7c7cff;
     }
-    .btn {
+
+    .controls-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .ctrl-btn {
       display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 7px 4px;
+      background: #0a0b0e;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 6px;
+      color: #d1d5db;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .ctrl-btn:hover {
+      background: #191c28;
+      border-color: rgba(124, 124, 255, 0.5);
+      color: #ffffff;
+    }
+
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
       width: 100%;
-      padding: 8px 12px;
-      font-size: 12px;
+      padding: 8px 10px;
+      font-size: 11.5px;
       font-weight: 600;
       border-radius: 6px;
-      border: none;
+      border: 1px solid transparent;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
     }
+
     .btn-primary {
-      background: #4f46e5;
-      color: #ffffff;
-      box-shadow: 0 2px 8px rgba(79, 70, 229, 0.35);
+      background: #7c7cff;
+      color: #0a0b0e;
     }
+
     .btn-primary:hover {
-      background: #4338ca;
+      background: #8f8fff;
     }
-    .btn-primary:disabled {
+
+    .btn-secondary {
+      background: #0a0b0e;
+      color: #e5e7eb;
+      border-color: rgba(255, 255, 255, 0.08);
+    }
+
+    .btn-secondary:hover {
+      background: #1a1d29;
+      border-color: rgba(124, 124, 255, 0.45);
+    }
+
+    .btn:disabled {
       opacity: 0.5;
       cursor: not-allowed;
     }
-    .btn-secondary {
-      background: #1e293b;
-      color: #cbd5e1;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .btn-secondary:hover {
-      background: #283548;
-      color: #ffffff;
-    }
-    .controls-row {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      margin-bottom: 14px;
-    }
+
     .msg-feedback {
-      margin-top: 8px;
+      margin-top: 7px;
       font-size: 11px;
-      min-height: 16px;
+      min-height: 15px;
       text-align: center;
       font-weight: 500;
+      color: #9ca3af;
     }
-    .msg-feedback.success { color: #34d399; }
-    .msg-feedback.error { color: #f87171; }
-    .history-container {
-      margin-top: 10px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
-      padding-top: 10px;
+
+    .msg-feedback.success {
+      color: #34d399;
     }
+
+    .msg-feedback.error {
+      color: #f87171;
+    }
+
+    .media-list,
     .history-list {
       list-style: none;
-      max-height: 110px;
+      max-height: 132px;
       overflow-y: auto;
-      margin-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
     }
+
+    .media-item,
     .history-item {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 4px 6px;
-      border-radius: 4px;
-      font-size: 11px;
-      color: #94a3b8;
-      cursor: pointer;
+      gap: 8px;
+      padding: 6px 8px;
+      background: #0a0b0e;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 6px;
     }
-    .history-item:hover {
-      background: #1e293b;
-      color: #e2e8f0;
+
+    .media-info,
+    .history-info {
+      min-width: 0;
+      flex: 1;
     }
-    .history-url {
+
+    .media-title,
+    .history-title {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #e5e7eb;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 230px;
     }
-    .footer {
-      margin-top: 12px;
+
+    .media-meta,
+    .history-meta {
       font-size: 10px;
-      color: #475569;
+      color: #6b7280;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 1px;
+    }
+
+    .item-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .mini-btn {
+      padding: 4px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: #12141c;
+      color: #d1d5db;
+      cursor: pointer;
+    }
+
+    .mini-btn:hover {
+      border-color: rgba(124, 124, 255, 0.55);
+      color: #ffffff;
+    }
+
+    .mini-btn.accent {
+      background: rgba(124, 124, 255, 0.16);
+      border-color: rgba(124, 124, 255, 0.4);
+      color: #b4b4ff;
+    }
+
+    .mini-btn.accent:hover {
+      background: #7c7cff;
+      color: #0a0b0e;
+    }
+
+    .empty-state {
+      font-size: 11px;
+      color: #6b7280;
+      text-align: center;
+      padding: 8px 4px;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 0;
+    }
+
+    .toggle-row + .toggle-row {
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+      margin-top: 4px;
+      padding-top: 8px;
+    }
+
+    .toggle-label {
+      font-size: 11.5px;
+      color: #e5e7eb;
+    }
+
+    .toggle-sub {
+      font-size: 10px;
+      color: #6b7280;
+      margin-top: 1px;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 34px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      inset: 0;
+      background-color: #262936;
+      border-radius: 9999px;
+      transition: background-color 0.18s ease;
+    }
+
+    .slider::before {
+      position: absolute;
+      content: "";
+      height: 12px;
+      width: 12px;
+      left: 3px;
+      bottom: 3px;
+      background-color: #f3f4f6;
+      border-radius: 50%;
+      transition: transform 0.18s ease;
+    }
+
+    .switch input:checked + .slider {
+      background-color: #7c7cff;
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(16px);
+    }
+
+    .switch input:disabled + .slider {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .footer {
+      margin-top: 4px;
+      font-size: 10px;
+      color: #6b7280;
       text-align: center;
     }
   </style>
@@ -220,49 +442,129 @@
     <div class="brand">
       <img src="icons/icon-48.png" alt="RustWallpaper">
       <span class="brand-title">RustWallpaper</span>
+      <span class="version-pill">v1.1.0</span>
     </div>
-    <div id="statusBadge" class="status-badge">
-      <span class="status-dot"></span>
-      <span id="statusText">Connecting...</span>
+    <div class="header-right">
+      <div id="statusBadge" class="status-badge">
+        <span class="status-dot"></span>
+        <span id="statusText">Offline</span>
+      </div>
+      <button id="refreshBtn" class="icon-btn" type="button" title="Refresh daemon status">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <polyline points="1 20 1 14 7 14"></polyline>
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+        </svg>
+      </button>
     </div>
   </div>
 
-  <div class="health-bar">
-    <span id="healthDot" class="health-dot offline"></span>
-    <span id="healthText" class="health-text offline">Checking connection...</span>
-  </div>
-
-  <div class="form-group">
-    <div class="section-title">Target Display</div>
+  <div class="card">
+    <div class="card-header">
+      <span class="section-title">Quick Playback Controls</span>
+    </div>
     <select id="monitorSelect">
       <option value="all">All Monitors (Synchronized)</option>
     </select>
+    <div class="controls-grid">
+      <button id="pauseBtn" class="ctrl-btn" type="button" title="Pause playback">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="6" y="4" width="4" height="16"></rect>
+          <rect x="14" y="4" width="4" height="16"></rect>
+        </svg>
+        <span>Pause</span>
+      </button>
+      <button id="resumeBtn" class="ctrl-btn" type="button" title="Resume playback">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="5 3 19 12 5 21 5 3"></polygon>
+        </svg>
+        <span>Resume</span>
+      </button>
+      <button id="muteBtn" class="ctrl-btn" type="button" title="Mute audio">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <line x1="23" y1="9" x2="17" y2="15"></line>
+          <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>
+        <span>Mute</span>
+      </button>
+      <button id="unmuteBtn" class="ctrl-btn" type="button" title="Unmute audio">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+        </svg>
+        <span>Unmute</span>
+      </button>
+      <button id="nextBtn" class="ctrl-btn" type="button" title="Next wallpaper">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="5 4 15 12 5 20 5 4"></polygon>
+          <line x1="19" y1="5" x2="19" y2="19"></line>
+        </svg>
+        <span>Next</span>
+      </button>
+    </div>
   </div>
 
-  <div class="form-group">
-    <div class="section-title">Quick Apply URL</div>
-    <input type="text" id="urlInput" placeholder="Paste video or image URL (mp4, webm, gif, png)">
-    <div style="margin-top: 6px;">
-      <button id="applyBtn" class="btn btn-primary">Apply as Desktop Wallpaper</button>
+  <div class="card">
+    <div class="card-header">
+      <span class="section-title">Detected Media on This Page</span>
+      <button id="rescanBtn" class="link-btn" type="button">Rescan</button>
+    </div>
+    <ul id="detectedMediaList" class="media-list">
+      <li class="empty-state">Scanning active tab...</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <span class="section-title">Direct URL Apply / Save</span>
+    </div>
+    <input type="text" id="urlInput" placeholder="Paste video, GIF, or image URL (mp4, webm, png)">
+    <div class="btn-row">
+      <button id="applyBtn" class="btn btn-primary" type="button">Apply Wallpaper</button>
+      <button id="saveBtn" class="btn btn-secondary" type="button">Save to Library</button>
     </div>
     <div id="feedback" class="msg-feedback"></div>
   </div>
 
-  <div class="section-title">Quick Controls</div>
-  <div class="controls-row">
-    <button id="pauseBtn" class="btn btn-secondary">⏸ Pause</button>
-    <button id="resumeBtn" class="btn btn-secondary">▶ Resume</button>
+  <div class="card">
+    <div class="card-header">
+      <span class="section-title">Overlay Settings</span>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-label">Hover Buttons</div>
+        <div class="toggle-sub">Show Set as Wallpaper badge on media</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="globalOverlayToggle" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-label">This Site</div>
+        <div id="siteHostLabel" class="toggle-sub">No active web host</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="siteOverlayToggle" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
   </div>
 
-  <div class="history-container">
-    <div class="section-title">Recent Web Wallpapers</div>
+  <div class="card">
+    <div class="card-header">
+      <span class="section-title">Recent Wallpapers</span>
+      <button id="clearHistoryBtn" class="link-btn" type="button">Clear</button>
+    </div>
     <ul id="historyList" class="history-list">
-      <li class="history-item" style="cursor: default; color: #475569;">No recent wallpapers</li>
+      <li class="empty-state">No recent wallpapers</li>
     </ul>
   </div>
 
   <div class="footer">
-    Desktop Engine Loopback Bridge: 127.0.0.1:24242
+    Loopback Bridge: 127.0.0.1:24242
   </div>
 
   <script src="popup.js"></script>

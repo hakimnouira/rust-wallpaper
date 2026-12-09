@@ -1,98 +1,144 @@
 /**
- * RustWallpaper Companion - Background Service Worker
+ * RustWallpaper Companion - Background Service Worker (Manifest V3)
  * Handles context menus, desktop notifications, loopback API communication,
- * connection health monitoring, and smart retry logic.
+ * alarm-based health monitoring, and session-persisted stream capture.
  */
 
 const API_BASE = "http://127.0.0.1:24242";
 const API_TIMEOUT_MS = 4000;
-const HEALTH_CHECK_INTERVAL_MS = 15000;
+const HEALTH_ALARM_NAME = "rw-health-check";
+const HEALTH_ALARM_PERIOD_MIN = 0.5;
 const MAX_RETRY_ATTEMPTS = 2;
+const MAX_STREAMS_PER_TAB = 25;
+const MAX_HISTORY_ITEMS = 20;
 
-// --- Connection Health State ---
-let daemonOnline = false;
-let lastHealthCheck = 0;
-let pendingHealthCheck = false;
-let authToken = null;
+const DEFAULT_SETTINGS = {
+  hoverBadgesEnabled: true,
+  disabledHosts: [],
+  targetMonitor: "all",
+};
 
-async function getAuthToken() {
-  if (authToken) return authToken;
+const RESTRICTED_URL_RE = /^(chrome|brave|edge|opera|vivaldi|about|chrome-extension|devtools|view-source):/i;
+
+// --- Session Storage Helpers (Zero Volatile Globals) ---
+
+async function getSessionState(keys) {
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    return await chrome.storage.session.get(keys);
+  } catch (_) {
+    return {};
+  }
+}
+
+async function setSessionState(values) {
+  try {
+    await chrome.storage.session.set(values);
+  } catch (_) {}
+}
+
+async function updateBadge(online) {
+  try {
+    if (online) {
+      await chrome.action.setBadgeText({ text: "" });
+    } else {
+      await chrome.action.setBadgeText({ text: "OFF" });
+      await chrome.action.setBadgeBackgroundColor({ color: "#EF4444" });
+    }
+  } catch (_) {}
+}
+
+async function getAuthToken(forceRefresh = false) {
+  if (!forceRefresh) {
+    const { authToken = null } = await getSessionState(["authToken"]);
+    if (authToken) return authToken;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  try {
     const res = await fetch(`${API_BASE}/api/auth/token`, {
       cache: "no-store",
       signal: controller.signal,
     });
-    clearTimeout(timeoutId);
     if (res.ok) {
       const data = await res.json();
       if (data && data.token) {
-        authToken = data.token;
-        return authToken;
+        await setSessionState({ authToken: data.token });
+        return data.token;
       }
     }
-  } catch (e) {
+  } catch (_) {
     // Daemon offline
+  } finally {
+    clearTimeout(timeoutId);
   }
   return null;
 }
 
 // --- IDM-Style Network Media Sniffing ---
-// Captures video stream URLs from Pinterest (v1.pinimg.com), direct .mp4/.webm, etc.
-const tabMediaStreams = new Map(); // tabId -> Array of { url, isPinterest, timestamp, type }
+
+function classifyStreamUrl(url) {
+  const lower = url.toLowerCase();
+  const isPinterest = lower.includes("pinimg.com/videos/");
+  const isVideoFormat =
+    lower.includes(".mp4") || lower.includes(".webm") || lower.includes(".m3u8");
+  const isTikTok = lower.includes("tiktokcdn.com") || lower.includes("tiktokv.com");
+  const isReddit = lower.includes("v.redd.it/");
+  const isInstagram = lower.includes("cdninstagram.com");
+
+  if (!isPinterest && !isVideoFormat && !isTikTok && !isReddit && !isInstagram) {
+    return null;
+  }
+
+  let cleanUrl = url;
+  if (cleanUrl.includes("/hls/") && cleanUrl.includes(".m3u8")) {
+    cleanUrl = cleanUrl.replace("/hls/", "/mc/720p/").replace(".m3u8", ".mp4");
+  }
+
+  let streamType = "video";
+  if (isPinterest) streamType = "pinterest";
+  else if (isTikTok) streamType = "tiktok";
+  else if (isReddit) streamType = "reddit";
+  else if (isInstagram) streamType = "instagram";
+
+  return { cleanUrl, streamType };
+}
+
+async function recordTabStream(tabId, cleanUrl, streamType) {
+  const key = String(tabId);
+  const { tabMediaStreams = {} } = await getSessionState(["tabMediaStreams"]);
+  const streams = Array.isArray(tabMediaStreams[key]) ? [...tabMediaStreams[key]] : [];
+
+  if (streams.some((item) => item.url === cleanUrl)) {
+    return;
+  }
+
+  streams.unshift({ url: cleanUrl, type: streamType, timestamp: Date.now() });
+  if (streams.length > MAX_STREAMS_PER_TAB) {
+    streams.length = MAX_STREAMS_PER_TAB;
+  }
+
+  tabMediaStreams[key] = streams;
+  await setSessionState({ tabMediaStreams });
+
+  try {
+    await chrome.tabs.sendMessage(tabId, {
+      action: "MEDIA_STREAM_DETECTED",
+      mediaUrl: cleanUrl,
+      type: streamType,
+    });
+  } catch (_) {
+    // Content script may not be active in this tab
+  }
+}
 
 if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
   chrome.webRequest.onBeforeRequest.addListener(
     (details) => {
       if (!details.url || details.tabId < 0) return;
-      const url = details.url;
-      const lower = url.toLowerCase();
-
-      // Filter for video CDN URLs and direct video streams
-      const isPinterest = lower.includes("pinimg.com/videos/");
-      const isVideoFormat =
-        lower.includes(".mp4") || lower.includes(".webm") || lower.includes(".m3u8");
-      const isTikTok = lower.includes("tiktokcdn.com") || lower.includes("tiktokv.com");
-      const isReddit = lower.includes("v.redd.it/");
-      const isInstagram = lower.includes("cdninstagram.com");
-
-      if (isPinterest || isVideoFormat || isTikTok || isReddit || isInstagram) {
-        let cleanUrl = url;
-
-        // Convert Pinterest HLS playlist to direct 720p MP4 if possible
-        if (cleanUrl.includes("/hls/") && cleanUrl.includes(".m3u8")) {
-          cleanUrl = cleanUrl.replace("/hls/", "/mc/720p/").replace(".m3u8", ".mp4");
-        }
-
-        // Strip query params for cleaner URLs (some CDNs use signed URLs that expire)
-        let streamType = "video";
-        if (isPinterest) streamType = "pinterest";
-        else if (isTikTok) streamType = "tiktok";
-        else if (isReddit) streamType = "reddit";
-        else if (isInstagram) streamType = "instagram";
-
-        let streams = tabMediaStreams.get(details.tabId);
-        if (!streams) {
-          streams = [];
-          tabMediaStreams.set(details.tabId, streams);
-        }
-
-        // Avoid duplicates
-        if (!streams.some((item) => item.url === cleanUrl)) {
-          streams.unshift({ url: cleanUrl, type: streamType, timestamp: Date.now() });
-          if (streams.length > 25) streams.pop();
-
-          // Notify the active content script in this tab
-          chrome.tabs
-            .sendMessage(details.tabId, {
-              action: "MEDIA_STREAM_DETECTED",
-              mediaUrl: cleanUrl,
-              type: streamType,
-            })
-            .catch(() => {});
-        }
-      }
+      const classified = classifyStreamUrl(details.url);
+      if (!classified) return;
+      void recordTabStream(details.tabId, classified.cleanUrl, classified.streamType);
     },
     {
       urls: [
@@ -107,162 +153,399 @@ if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
       ],
     }
   );
-
-  chrome.tabs.onRemoved.addListener((tabId) => {
-    tabMediaStreams.delete(tabId);
-  });
 }
 
-// Setup context menus
-chrome.runtime.onInstalled.addListener(() => {
-  setupContextMenus();
-  // Check daemon health on install
-  checkDaemonHealth();
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void (async () => {
+    const key = String(tabId);
+    const { tabMediaStreams = {} } = await getSessionState(["tabMediaStreams"]);
+    if (Object.prototype.hasOwnProperty.call(tabMediaStreams, key)) {
+      delete tabMediaStreams[key];
+      await setSessionState({ tabMediaStreams });
+    }
+  })();
 });
 
-chrome.runtime.onStartup.addListener(() => {
-  setupContextMenus();
-  checkDaemonHealth();
-});
+// --- Alarms & Lifecycle ---
 
-function setupContextMenus() {
-  chrome.contextMenus.removeAll(() => {
+async function ensureHealthAlarm() {
+  try {
+    const existing = await chrome.alarms.get(HEALTH_ALARM_NAME);
+    if (!existing) {
+      chrome.alarms.create(HEALTH_ALARM_NAME, { periodInMinutes: HEALTH_ALARM_PERIOD_MIN });
+    }
+  } catch (_) {}
+}
+
+async function setupContextMenus() {
+  try {
+    await chrome.contextMenus.removeAll();
     chrome.contextMenus.create({
       id: "rust-wallpaper-root",
       title: "RustWallpaper: Set as Live Wallpaper",
-      contexts: ["video", "image", "link"]
+      contexts: ["video", "image", "link"],
     });
-
     chrome.contextMenus.create({
       id: "set-media-wallpaper",
       parentId: "rust-wallpaper-root",
       title: "Apply to Desktop Wallpaper",
-      contexts: ["video", "image", "link"]
+      contexts: ["video", "image", "link"],
     });
-
     chrome.contextMenus.create({
       id: "set-media-wallpaper-primary",
       parentId: "rust-wallpaper-root",
       title: "Apply to Primary Monitor Only",
-      contexts: ["video", "image", "link"]
+      contexts: ["video", "image", "link"],
     });
-  });
+    chrome.contextMenus.create({
+      id: "save-media-library",
+      parentId: "rust-wallpaper-root",
+      title: "Save to Library Only",
+      contexts: ["video", "image", "link"],
+    });
+  } catch (_) {}
 }
 
+chrome.runtime.onInstalled.addListener(() => {
+  void (async () => {
+    await setupContextMenus();
+    await ensureHealthAlarm();
+    await checkDaemonHealth();
+  })();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void (async () => {
+    await setupContextMenus();
+    await ensureHealthAlarm();
+    await checkDaemonHealth();
+  })();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === HEALTH_ALARM_NAME) {
+    void checkDaemonHealth();
+  }
+});
+
 // --- Connection Health Monitoring ---
+
 async function checkDaemonHealth() {
-  if (pendingHealthCheck) return daemonOnline;
-  pendingHealthCheck = true;
+  const { daemonOnline: prevOnline = false } = await getSessionState(["daemonOnline"]);
+  let online = false;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-
     const resp = await fetch(`${API_BASE}/api/status`, {
       cache: "no-store",
       signal: controller.signal,
     });
-    clearTimeout(timeoutId);
-
-    daemonOnline = resp.ok;
-    lastHealthCheck = Date.now();
-  } catch (err) {
-    daemonOnline = false;
+    online = resp.ok;
+  } catch (_) {
+    online = false;
   } finally {
-    pendingHealthCheck = false;
+    clearTimeout(timeoutId);
   }
 
-  // Broadcast health status to all content scripts and popup
-  chrome.runtime.sendMessage({
-    action: "HEALTH_UPDATE",
-    online: daemonOnline,
-  }).catch(() => {});
+  await setSessionState({
+    daemonOnline: online,
+    lastHealthCheck: Date.now(),
+  });
+  await updateBadge(online);
 
-  return daemonOnline;
+  if (online !== prevOnline) {
+    try {
+      await chrome.runtime.sendMessage({
+        action: "HEALTH_UPDATE",
+        online,
+      });
+    } catch (_) {}
+  }
+
+  return online;
 }
 
-// Periodic health check
-setInterval(checkDaemonHealth, HEALTH_CHECK_INTERVAL_MS);
+// --- Toast & Notification Helpers ---
 
-// Handle context menu clicks
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  let mediaUrl =
-    (info.linkUrl && /\/pin\//i.test(info.linkUrl) ? info.linkUrl : null) ||
-    info.srcUrl ||
-    info.linkUrl;
-  if (!mediaUrl && info.pageUrl) {
-    mediaUrl = info.pageUrl;
-  }
+async function sendToastToTab(tabId, text, status = "info") {
+  if (typeof tabId !== "number" || tabId < 0) return;
+  try {
+    await chrome.tabs.sendMessage(tabId, {
+      action: "SHOW_TOAST",
+      text,
+      status,
+    });
+  } catch (_) {}
+}
 
-  if (!mediaUrl) {
-    notifyUser("No Media Detected", "Could not determine a direct media URL from this page element.");
-    return;
-  }
+function notifyUser(title, message) {
+  try {
+    chrome.notifications.create({
+      type: "basic",
+      iconUrl: "icons/icon-128.png",
+      title,
+      message,
+      priority: 1,
+    });
+  } catch (_) {}
+}
 
-  let monitor = null;
-  if (info.menuItemId === "set-media-wallpaper-primary") {
-    monitor = "primary";
-  } else {
-    const stored = await chrome.storage.local.get(["targetMonitor"]);
-    monitor = stored.targetMonitor || null;
-  }
+// --- Context Menu Handler ---
 
-  const title = tab ? tab.title : "Web Wallpaper";
-  await sendWallpaperWithRetry(mediaUrl, title, monitor);
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  void (async () => {
+    let mediaUrl =
+      (info.linkUrl && /\/pin\//i.test(info.linkUrl) ? info.linkUrl : null) ||
+      info.srcUrl ||
+      info.linkUrl;
+    if (!mediaUrl && info.pageUrl) {
+      mediaUrl = info.pageUrl;
+    }
+
+    const tabId = tab && typeof tab.id === "number" ? tab.id : null;
+
+    if (!mediaUrl) {
+      await sendToastToTab(tabId, "Could not detect a media URL here.", "error");
+      notifyUser("No Media Detected", "Could not determine a direct media URL from this page element.");
+      return;
+    }
+
+    const apply = info.menuItemId !== "save-media-library";
+    let monitor = null;
+    if (info.menuItemId === "set-media-wallpaper-primary") {
+      monitor = "primary";
+    } else {
+      const stored = await chrome.storage.local.get(["targetMonitor"]);
+      monitor = stored.targetMonitor || null;
+    }
+
+    const title = tab && tab.title ? tab.title : "Web Wallpaper";
+    await sendWallpaperWithRetry(mediaUrl, title, monitor, apply, tabId, true);
+  })();
 });
 
-// Handle incoming messages from content scripts and popup
+// --- Media Scanning & Deduplication ---
+
+function normalizeMediaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hash = "";
+    return parsed.href;
+  } catch (_) {
+    return rawUrl.trim();
+  }
+}
+
+function extractHostname(url) {
+  try {
+    return new URL(url).hostname || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function guessTitleFromUrl(url, fallback) {
+  try {
+    const pathname = new URL(url).pathname;
+    const file = pathname.split("/").pop() || "";
+    const stem = file.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+    if (stem) return stem;
+  } catch (_) {}
+  return fallback || "Web Media";
+}
+
+async function scanActiveTabMedia() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || typeof tab.id !== "number" || !tab.url) {
+    return { success: true, hostname: "", restricted: true, items: [] };
+  }
+
+  const restricted = RESTRICTED_URL_RE.test(tab.url);
+  const hostname = restricted ? "" : extractHostname(tab.url);
+
+  if (restricted) {
+    return { success: true, hostname, restricted: true, items: [] };
+  }
+
+  let pageItems = [];
+  try {
+    const response = await chrome.tabs.sendMessage(tab.id, { action: "SCAN_PAGE_MEDIA" });
+    if (response && Array.isArray(response.items)) {
+      pageItems = response.items;
+    }
+  } catch (_) {
+    // Content script may not be loaded on this page (e.g. Chrome Web Store or before reload)
+  }
+
+  const { tabMediaStreams = {} } = await getSessionState(["tabMediaStreams"]);
+  const captured = Array.isArray(tabMediaStreams[String(tab.id)])
+    ? tabMediaStreams[String(tab.id)]
+    : [];
+
+  const merged = [];
+  const seen = new Set();
+
+  for (const item of pageItems) {
+    if (!item || !item.url) continue;
+    const norm = normalizeMediaUrl(item.url);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    merged.push({
+      url: item.url,
+      title: item.title || guessTitleFromUrl(item.url, tab.title),
+      type: item.type || "media",
+      source: item.source || "page",
+      dimensions: item.dimensions || null,
+    });
+  }
+
+  for (const stream of captured) {
+    if (!stream || !stream.url) continue;
+    const norm = normalizeMediaUrl(stream.url);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    merged.push({
+      url: stream.url,
+      title: guessTitleFromUrl(stream.url, tab.title || "Captured Stream"),
+      type: stream.type || "video",
+      source: "network",
+      dimensions: null,
+    });
+  }
+
+  return { success: true, hostname, restricted: false, items: merged };
+}
+
+// --- Settings Helpers ---
+
+async function getSettings() {
+  const stored = await chrome.storage.local.get([
+    "hoverBadgesEnabled",
+    "disabledHosts",
+    "targetMonitor",
+  ]);
+  return {
+    hoverBadgesEnabled:
+      typeof stored.hoverBadgesEnabled === "boolean"
+        ? stored.hoverBadgesEnabled
+        : DEFAULT_SETTINGS.hoverBadgesEnabled,
+    disabledHosts: Array.isArray(stored.disabledHosts)
+      ? stored.disabledHosts
+      : DEFAULT_SETTINGS.disabledHosts,
+    targetMonitor:
+      typeof stored.targetMonitor === "string" && !stored.targetMonitor.startsWith("hw:")
+        ? stored.targetMonitor
+        : DEFAULT_SETTINGS.targetMonitor,
+  };
+}
+
+async function updateSettings(patch) {
+  const current = await getSettings();
+  const next = {
+    hoverBadgesEnabled:
+      typeof patch.hoverBadgesEnabled === "boolean"
+        ? patch.hoverBadgesEnabled
+        : current.hoverBadgesEnabled,
+    disabledHosts: Array.isArray(patch.disabledHosts)
+      ? patch.disabledHosts
+      : current.disabledHosts,
+    targetMonitor:
+      typeof patch.targetMonitor === "string"
+        ? patch.targetMonitor
+        : current.targetMonitor,
+  };
+  await chrome.storage.local.set(next);
+  return next;
+}
+
+// --- Message Router ---
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.action === "GET_CAPTURED_MEDIA") {
-    const tabId = sender.tab ? sender.tab.id : null;
-    const media = tabId ? (tabMediaStreams.get(tabId) || []) : [];
-    sendResponse({ success: true, media, daemonOnline });
+  if (!message || !message.action) {
+    sendResponse({ success: false, error: "Invalid message" });
     return false;
   }
 
+  if (message.action === "GET_CAPTURED_MEDIA") {
+    void (async () => {
+      const tabId = sender.tab ? sender.tab.id : message.tabId ?? null;
+      const { tabMediaStreams = {}, daemonOnline = false } = await getSessionState([
+        "tabMediaStreams",
+        "daemonOnline",
+      ]);
+      const media = tabId !== null ? tabMediaStreams[String(tabId)] || [] : [];
+      sendResponse({ success: true, media, daemonOnline });
+    })();
+    return true;
+  }
+
   if (message.action === "CHECK_STATUS") {
-    (async () => {
-      // Use cached health first, then refresh
+    void (async () => {
       const online = await checkDaemonHealth();
-      if (online) {
-        try {
-          const resp = await fetch(`${API_BASE}/api/status`, { cache: "no-store" });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const data = await resp.json();
-          sendResponse({ success: true, data, daemonOnline: true });
-        } catch (err) {
-          sendResponse({ success: false, error: err.message, daemonOnline: false });
-        }
-      } else {
+      if (!online) {
         sendResponse({
           success: false,
           error: "RustWallpaper daemon is not running on 127.0.0.1:24242",
           daemonOnline: false,
         });
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+      try {
+        const resp = await fetch(`${API_BASE}/api/status`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        sendResponse({ success: true, data, daemonOnline: true });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message, daemonOnline: false });
+      } finally {
+        clearTimeout(timeoutId);
       }
     })();
     return true;
   }
 
   if (message.action === "CHECK_HEALTH") {
-    (async () => {
+    void (async () => {
       const online = await checkDaemonHealth();
       sendResponse({ online });
     })();
     return true;
   }
 
+  if (message.action === "SCAN_TAB_MEDIA") {
+    void (async () => {
+      try {
+        const result = await scanActiveTabMedia();
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({
+          success: false,
+          hostname: "",
+          restricted: false,
+          items: [],
+          error: err.message,
+        });
+      }
+    })();
+    return true;
+  }
+
   if (message.action === "SET_WALLPAPER") {
-    (async () => {
+    void (async () => {
       let targetUrl = message.url;
-      const tabId = sender.tab ? sender.tab.id : null;
+      const tabId = sender.tab ? sender.tab.id : message.tabId ?? null;
 
-      // For pin pages, prefer server-side resolution of original pin metadata over the
-      // potentially low-resolution rendition captured from playback.
-
-      // If the URL is a blob: URL, try to get captured streams instead
       if (targetUrl && targetUrl.startsWith("blob:")) {
-        const captured = tabId ? (tabMediaStreams.get(tabId) || []) : [];
+        const { tabMediaStreams = {} } = await getSessionState(["tabMediaStreams"]);
+        const captured = tabId !== null ? tabMediaStreams[String(tabId)] || [] : [];
         if (captured.length > 0) {
           targetUrl = captured[0].url;
         } else {
@@ -276,10 +559,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       const stored = await chrome.storage.local.get(["targetMonitor"]);
       const monitor = message.monitor || stored.targetMonitor || null;
+      const apply = message.apply !== false;
+      const showToast = Boolean(sender.tab || message.fromPage);
+
       const result = await sendWallpaperWithRetry(
         targetUrl,
         message.title || "Web Video Wallpaper",
-        monitor
+        monitor,
+        apply,
+        tabId,
+        showToast
       );
       sendResponse(result);
     })();
@@ -287,38 +576,43 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "SEND_ACTION") {
-    (async () => {
+    void (async () => {
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           const controller = new AbortController();
           const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-          const token = await getAuthToken();
-          const headers = { "Content-Type": "application/json" };
-          if (token) headers["Authorization"] = `Bearer ${token}`;
+          try {
+            const token = await getAuthToken(attempt > 0);
+            const headers = { "Content-Type": "application/json" };
+            if (token) headers["Authorization"] = `Bearer ${token}`;
 
-          const payload = { ...(message.payload || {}) };
-          if (typeof payload.monitor === "string" && payload.monitor.startsWith("hw:")) {
-            payload.monitor = null;
-          }
+            const payload = { ...(message.payload || {}) };
+            if (typeof payload.monitor === "string" && payload.monitor.startsWith("hw:")) {
+              payload.monitor = null;
+            }
 
-          const resp = await fetch(`${API_BASE}/api/action`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
-          clearTimeout(timeoutId);
-          if (resp.status === 401 && attempt === 0) {
-            authToken = null;
-            continue;
+            const resp = await fetch(`${API_BASE}/api/action`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(payload),
+              signal: controller.signal,
+            });
+
+            if (resp.status === 401 && attempt === 0) {
+              await setSessionState({ authToken: null });
+              continue;
+            }
+
+            const data = await resp.json().catch(() => ({}));
+            sendResponse({ success: resp.ok, data });
+            return;
+          } finally {
+            clearTimeout(timeoutId);
           }
-          const data = await resp.json();
-          sendResponse({ success: resp.ok, data });
-          return;
         }
       } catch (err) {
-        // Check if it's a timeout/network error
-        const isOffline = err.name === "AbortError" || err.message.includes("Failed to fetch");
+        const isOffline =
+          err.name === "AbortError" || (err.message && err.message.includes("Failed to fetch"));
         sendResponse({
           success: false,
           error: isOffline
@@ -330,18 +624,57 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
     return true;
   }
+
+  if (message.action === "GET_SETTINGS") {
+    void (async () => {
+      const settings = await getSettings();
+      sendResponse({ success: true, settings });
+    })();
+    return true;
+  }
+
+  if (message.action === "UPDATE_SETTINGS") {
+    void (async () => {
+      const settings = await updateSettings(message.settings || {});
+      sendResponse({ success: true, settings });
+    })();
+    return true;
+  }
+
+  if (message.action === "CLEAR_HISTORY") {
+    void (async () => {
+      await chrome.storage.local.set({ wallpaperHistory: [] });
+      sendResponse({ success: true });
+    })();
+    return true;
+  }
+
+  return false;
 });
 
-/**
- * Sends a wallpaper URL to RustWallpaper daemon with automatic retry on transient failures.
- */
-async function sendWallpaperWithRetry(url, title, monitor) {
-  // Check daemon health first
+// --- Wallpaper Upload & Retry ---
+
+async function sendWallpaperWithRetry(
+  url,
+  title,
+  monitor,
+  apply = true,
+  tabId = null,
+  showToast = false
+) {
+  let { daemonOnline = false, lastHealthCheck = 0 } = await getSessionState([
+    "daemonOnline",
+    "lastHealthCheck",
+  ]);
+
   if (!daemonOnline && Date.now() - lastHealthCheck > 5000) {
-    await checkDaemonHealth();
+    daemonOnline = await checkDaemonHealth();
   }
 
   if (!daemonOnline) {
+    if (showToast) {
+      await sendToastToTab(tabId, "RustWallpaper desktop app is offline.", "error");
+    }
     notifyUser(
       "RustWallpaper Not Running",
       "Please start the RustWallpaper desktop app, then try again."
@@ -353,7 +686,17 @@ async function sendWallpaperWithRetry(url, title, monitor) {
     };
   }
 
-  notifyUser("Downloading Wallpaper...", "Sending live media to RustWallpaper engine.");
+  if (showToast) {
+    await sendToastToTab(
+      tabId,
+      apply ? "Sending media to RustWallpaper..." : "Saving media to RustWallpaper library...",
+      "info"
+    );
+  }
+  notifyUser(
+    apply ? "Downloading Wallpaper..." : "Saving to Library...",
+    "Sending live media to RustWallpaper engine."
+  );
 
   let lastError = null;
 
@@ -365,18 +708,16 @@ async function sendWallpaperWithRetry(url, title, monitor) {
           ? monitor
           : null;
       const payload = {
-        url: url,
+        url,
         title: title || "Web Wallpaper",
         monitor: cleanMonitor,
-        apply: true
+        apply,
       };
 
       const controller = new AbortController();
-      // Pinterest pin resolution plus large original files can take longer than a small
-      // preview download. Give the local service enough time to resolve and inspect media.
       requestTimeoutId = setTimeout(() => controller.abort(), 180000);
 
-      const token = await getAuthToken();
+      const token = await getAuthToken(attempt > 0);
       const headers = { "Content-Type": "application/json" };
       if (token) headers["Authorization"] = `Bearer ${token}`;
 
@@ -391,7 +732,7 @@ async function sendWallpaperWithRetry(url, title, monitor) {
       requestTimeoutId = undefined;
 
       if (response.status === 401 && attempt === 0) {
-        authToken = null;
+        await setSessionState({ authToken: null });
         continue;
       }
 
@@ -400,14 +741,13 @@ async function sendWallpaperWithRetry(url, title, monitor) {
         const msg = errData.message || `Server responded with ${response.status}`;
         const downloaded = errData.downloaded === true;
         const mediaType = errData.media_type === "image" ? "Image" : "Video";
-        const resolution = errData.width && errData.height
-          ? `${errData.width} × ${errData.height}`
-          : "Resolution unavailable";
+        const resolution =
+          errData.width && errData.height
+            ? `${errData.width} x ${errData.height}`
+            : "Resolution unavailable";
 
-        // An apply error is returned after the file was already downloaded/imported;
-        // never retry that POST or it can create duplicate library entries.
         if (downloaded) {
-          saveToHistory({
+          await saveToHistory({
             url,
             resolvedSource: errData.source || null,
             title: errData.title || title,
@@ -417,10 +757,10 @@ async function sendWallpaperWithRetry(url, title, monitor) {
             height: errData.height || null,
             timestamp: Date.now(),
           });
-          notifyUser(
-            "Wallpaper Downloaded (Not Applied)",
-            `${mediaType} · ${resolution}. ${msg}`
-          );
+          if (showToast) {
+            await sendToastToTab(tabId, `Downloaded (${resolution}) - not applied`, "error");
+          }
+          notifyUser("Wallpaper Downloaded (Not Applied)", `${mediaType} · ${resolution}. ${msg}`);
           return {
             success: false,
             error: msg,
@@ -429,12 +769,13 @@ async function sendWallpaperWithRetry(url, title, monitor) {
           };
         }
 
-        // Don't retry on client errors (4xx) — the URL or request is invalid
         if (response.status >= 400 && response.status < 500) {
+          if (showToast) {
+            await sendToastToTab(tabId, msg, "error");
+          }
           notifyUser("Failed to Download Wallpaper", msg);
           return { success: false, error: msg };
         }
-        // Server errors (5xx) — retry only when no download/import completed
         lastError = msg;
         continue;
       }
@@ -444,14 +785,20 @@ async function sendWallpaperWithRetry(url, title, monitor) {
       const mediaType = resData.media_type === "image" ? "Image" : "Video";
       const resultSummary = `${mediaType} · ${dimensions}`;
       const applied = resData.applied === true;
+
+      if (showToast) {
+        await sendToastToTab(
+          tabId,
+          applied ? `Applied ${resultSummary}` : `Saved ${resultSummary} to library`,
+          "success"
+        );
+      }
       notifyUser(
-        applied ? "Wallpaper Applied! ✨" : "Wallpaper Downloaded",
+        applied ? "Wallpaper Applied" : "Wallpaper Saved",
         `${resultSummary}${applied ? (monitor ? ` · ${monitor}` : " · All monitors") : " · Saved to library"}.`
       );
 
-      // Store the resolved media and actual dimensions for useful history/replay.
-      saveToHistory({
-        // Keep the original web URL so history actions can resolve/download it again.
+      await saveToHistory({
         url,
         resolvedSource: resData.source || null,
         title: resData.title || title,
@@ -459,34 +806,40 @@ async function sendWallpaperWithRetry(url, title, monitor) {
         resolution: resData.resolution || null,
         width: resData.width || null,
         height: resData.height || null,
-        timestamp: Date.now()
+        timestamp: Date.now(),
       });
 
       return {
         success: true,
         data: resData,
-        message: applied ? `${resultSummary} applied successfully.` : `${resultSummary} downloaded to the library.`,
+        message: applied
+          ? `${resultSummary} applied successfully.`
+          : `${resultSummary} downloaded to the library.`,
       };
     } catch (err) {
       if (requestTimeoutId) clearTimeout(requestTimeoutId);
       const isNetworkError =
         err.name === "AbortError" ||
-        err.message.includes("Failed to fetch") ||
-        err.message.includes("NetworkError");
+        (err.message && (err.message.includes("Failed to fetch") || err.message.includes("NetworkError")));
 
       if (err.name === "AbortError") {
-        // Do not retry an aborted POST: the daemon may still be finishing the import,
-        // so automatic retries could create duplicate library entries.
+        if (showToast) {
+          await sendToastToTab(tabId, "Request timed out. Check library before retrying.", "error");
+        }
         return {
           success: false,
-          error: "The wallpaper request timed out. Check the library before trying again to avoid a duplicate download.",
+          error:
+            "The wallpaper request timed out. Check the library before trying again to avoid a duplicate download.",
           timedOut: true,
         };
       }
 
       if (isNetworkError) {
-        // Daemon went down during request — no point retrying
-        daemonOnline = false;
+        await setSessionState({ daemonOnline: false });
+        await updateBadge(false);
+        if (showToast) {
+          await sendToastToTab(tabId, "RustWallpaper desktop app stopped responding.", "error");
+        }
         notifyUser(
           "RustWallpaper Not Reachable",
           "The desktop app stopped responding. Make sure RustWallpaper.exe is running."
@@ -501,31 +854,20 @@ async function sendWallpaperWithRetry(url, title, monitor) {
     }
   }
 
+  if (showToast) {
+    await sendToastToTab(tabId, lastError || "Failed to apply wallpaper.", "error");
+  }
   notifyUser("Failed to Apply Wallpaper", lastError || "Unknown error after retries.");
   return { success: false, error: lastError || "Failed after multiple attempts." };
-}
-
-function notifyUser(title, message) {
-  try {
-    chrome.notifications.create({
-      type: "basic",
-      iconUrl: "icons/icon-128.png",
-      title: title,
-      message: message,
-      priority: 1
-    });
-  } catch (_) {
-    // Notifications might be silenced in quiet mode
-  }
 }
 
 async function saveToHistory(item) {
   try {
     const data = await chrome.storage.local.get(["wallpaperHistory"]);
-    let history = data.wallpaperHistory || [];
+    let history = Array.isArray(data.wallpaperHistory) ? data.wallpaperHistory : [];
     history.unshift(item);
-    if (history.length > 20) {
-      history = history.slice(0, 20);
+    if (history.length > MAX_HISTORY_ITEMS) {
+      history = history.slice(0, MAX_HISTORY_ITEMS);
     }
     await chrome.storage.local.set({ wallpaperHistory: history });
   } catch (_) {}

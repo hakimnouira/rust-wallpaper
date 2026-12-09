@@ -1,58 +1,50 @@
-# RustWallpaper Companion - Browser Extension
+# RustWallpaper Companion - Browser Extension (v1.1.0)
 
-The **RustWallpaper Companion** allows you to send animated live wallpapers, HTML5 web videos (mp4, webm), GIFs, and images from your web browser directly to your **RustWallpaper** desktop engine with a single click.
+The **RustWallpaper Companion** (Manifest V3) sends animated live wallpapers, HTML5 web videos (MP4, WebM), GIFs, and HD images from your browser directly to your **RustWallpaper** desktop engine in one click.
 
 ---
 
-## 🚀 Features
+## Features
 
-- **Floating Hover Button**: Offers a `[ 🖼 Set as Wallpaper ]` action for videos and Pinterest image/video pins.
-- **Pinterest best-quality selection**: Resolves pin pages instead of downloading resized feed previews, prefers the highest available progressive video rendition, and upgrades resized pin images to their original URL when available.
-- **Resolution feedback**: Reports the downloaded image/video dimensions after import and shows them in the success notification and popup.
+- **Detected Media Scanner**: Automatically lists videos, Pinterest pins, Steam Workshop previews, OpenGraph/JSON-LD streams, and HD images on the current tab with one-click **Apply** or **Save**.
+- **Floating Hover Badges**: Offers a `Set as Wallpaper` button over web videos, HD images, Pinterest pins, Steam Workshop items, TikTok, Instagram Reels, and Reddit posts — with global and per-site toggles in the popup.
+- **Quick Playback Controls**: Pause, Resume, Mute, Unmute, Next Wallpaper, and Target Monitor selection directly from the popup.
 - **Context Menu Integration**: Right-click any video, image, or link and choose:
   - `RustWallpaper: Set as Live Wallpaper` -> `Apply to Desktop Wallpaper`
   - `RustWallpaper: Set as Live Wallpaper` -> `Apply to Primary Monitor Only`
-- **Dashboard Popup**:
-  - Live engine status monitoring (`🟢 Engine Ready` / `🔴 Engine Offline`).
-  - Dynamic monitor selection (Synchronized All Monitors, Display 1, Display 2, etc.).
-  - Direct URL input box for instant downloads.
-  - Quick Playback Controls: Pause and Resume live wallpapers across monitors.
-  - Recent wallpaper history for one-click re-applying.
+  - `RustWallpaper: Set as Live Wallpaper` -> `Save to Library Only`
+- **Recent Wallpapers**: View and re-apply up to 20 recent wallpapers, or clear history at any time.
+- **Toast & Badge Feedback**: Bottom-right in-page status toast notifications plus toolbar `OFF` badge when the desktop daemon is offline.
 
 ---
 
-## 📦 How to Install (Google Chrome, Microsoft Edge, Brave, Opera)
+## How to Install (Google Chrome, Microsoft Edge, Brave, Opera)
 
-1. Open your browser and navigate to the extensions management page:
-   - **Google Chrome**: `chrome://extensions`
-   - **Microsoft Edge**: `edge://extensions`
-   - **Brave**: `brave://extensions`
-2. Enable **Developer mode** (toggle switch in top-right or top-left corner).
-3. Click the **"Load unpacked"** button.
-4. Select the directory:
-   ```
+1. Open your browser's extensions management page (`chrome://extensions`, `edge://extensions`, or `brave://extensions`).
+2. Enable **Developer mode**.
+3. Click **Load unpacked** and select:
+   ```text
    <repo-root>\extensions\chrome
    ```
-   (or from the distribution folder `dist\extension`)
-5. The **RustWallpaper Companion** extension will now appear in your browser toolbar!
+   (or from the distribution folder `dist\extension\unpacked`)
 
 ---
 
-## 🛠 How It Works
+## Packaging
 
-1. **RustWallpaper Desktop Engine** runs a secure loopback HTTP server bound strictly to `127.0.0.1:24242`.
-2. When you trigger "Set as Wallpaper" from the browser:
-   - The extension makes an authenticated localhost POST request to `http://127.0.0.1:24242/api/wallpaper`.
-   - The engine asynchronously downloads the media to your local wallpaper cache directory (`%APPDATA%\wallpaper-engine-rs\wallpapers\online`).
-   - The engine imports the media into your live wallpaper library and instantly attaches it as the background for the targeted monitor.
-3. Everything happens locally with zero external telemetry or cloud dependencies.
+- **Chrome Web Store ZIP** (strips `"key"` and packs only runtime files):
+  ```powershell
+  python scripts/package-extension.py --cws-zip dist/RustWallpaper-ChromeWebStore-1.1.0.zip
+  ```
+- **Signed CRX3** (uses `RUST_WALLPAPER_EXTENSION_KEY`, `%APPDATA%\RustWallpaper\keys\chrome-extension.pem`, or `extensions/chrome.pem`):
+  ```powershell
+  python scripts/package-extension.py
+  ```
 
 ---
 
-## 🧪 Testing
+## How It Works
 
-1. Start `RustWallpaper.exe` (or `wallpaper-daemon.exe`).
-2. Open any web video in your browser (e.g. any live wallpaper on Reddit or video sharing site).
-3. On Pinterest, use the pin action or card button for either an image or video. Other supported sites can use the video hover button or right-click a video, image, or link.
-4. The extension reports the detected resolution (for example, `Image · 2560 × 1440` or `Video · 1920 × 1080`). If the source has no usable dimensions, it reports that resolution is unavailable.
-5. Check your Windows desktop to see the wallpaper. Static images are displayed as desktop wallpapers; videos and GIFs remain animated.
+1. **RustWallpaper Desktop Engine** runs a loopback HTTP server strictly on `127.0.0.1:24242` with Bearer token authentication.
+2. Triggering **Apply** or **Save** sends the media URL to `/api/wallpaper` (or playback commands to `/api/action`).
+3. All processing happens locally on your machine with zero external telemetry or cloud dependencies.
