@@ -11,7 +11,6 @@ mod tray;
 #[cfg(windows)]
 mod desktop {
     mod appearance;
-    mod browse;
     mod extension;
     mod icons;
     mod library;
@@ -81,7 +80,6 @@ mod desktop {
     enum Page {
         Overview,
         Library,
-        Browse,
         Monitors,
         Widgets,
         Appearance,
@@ -104,44 +102,8 @@ mod desktop {
         Vertical,
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub(crate) enum BrowseTab {
-        #[default]
-        FeaturedThemes,
-        VerticalShelf,
-        InteractiveWidgets,
-        LiveStreams,
-        WebHub,
-        LocalWorkshop,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub(crate) enum SteamWorkshopSubtab {
-        #[default]
-        LiveWorkshop,
-        InstalledOnDisk,
-    }
-
-    pub(crate) struct SteamSearchRequest {
-        pub(crate) search_id: u64,
-        pub(crate) query: String,
-        pub(crate) sort: String,
-    }
-
-    pub(crate) enum SteamSearchResponse {
-        Success {
-            search_id: u64,
-            items: Vec<wallpaper_core::SteamWorkshopOnlineItem>,
-        },
-        Error {
-            search_id: u64,
-            error: String,
-        },
-    }
-
     enum DownloadMessage {
         Progress {
-            id: String,
             status: String,
         },
         Complete {
@@ -207,81 +169,14 @@ mod desktop {
         Failed(std::path::PathBuf),
     }
 
-    struct OnlineThumbRequest {
-        url: String,
-        cache_path: std::path::PathBuf,
-        frame_requested: u64,
-    }
-
-    enum OnlineThumbResult {
-        Saved {
-            url: String,
-            cache_path: std::path::PathBuf,
-            frame_requested: u64,
-        },
-        Failed {
-            url: String,
-        },
-    }
-
     struct CachedTexture {
         handle: egui::TextureHandle,
         byte_size: usize,
         last_accessed_frame: u64,
     }
 
-    struct OnlineSearchRequest {
-        search_id: u64,
-        query: String,
-        category: String,
-    }
-
-    enum OnlineSearchResponse {
-        Success {
-            search_id: u64,
-            items: Vec<wallpaper_core::OnlineWallpaper>,
-        },
-        Error {
-            search_id: u64,
-            error: String,
-        },
-    }
-
     const MAX_TEXTURE_CACHE_BYTES: usize = 32 * 1024 * 1024; // 32 MB
     const TARGET_TEXTURE_CACHE_BYTES: usize = 24 * 1024 * 1024; // 24 MB low watermark
-    const MAX_ONLINE_THUMB_DISK_BYTES: u64 = 100 * 1024 * 1024; // 100 MB disk cap
-
-    fn prune_online_thumb_disk_cache(dir: &std::path::Path, max_bytes: u64) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut files: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = Vec::new();
-        let mut total_bytes = 0u64;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if let Ok(meta) = entry.metadata() {
-                let len = meta.len();
-                total_bytes = total_bytes.saturating_add(len);
-                let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                files.push((path, len, modified));
-            }
-        }
-        if total_bytes <= max_bytes {
-            return;
-        }
-        files.sort_by_key(|(_, _, modified)| *modified);
-        for (path, len, _) in files {
-            if total_bytes <= max_bytes {
-                break;
-            }
-            if std::fs::remove_file(path).is_ok() {
-                total_bytes = total_bytes.saturating_sub(len);
-            }
-        }
-    }
 
     struct DesktopApp {
         snapshot: Arc<Mutex<Arc<Snapshot>>>,
@@ -305,35 +200,9 @@ mod desktop {
         failed_thumbnails: HashSet<std::path::PathBuf>,
         thumb_req_tx: mpsc::SyncSender<ThumbnailRequest>,
         thumb_res_rx: mpsc::Receiver<ThumbnailDecodeResult>,
-        online_thumb_cache_dir: std::path::PathBuf,
-        known_online_files: HashSet<std::path::PathBuf>,
-        in_flight_online_thumbs: HashSet<String>,
-        failed_online_thumbs: HashSet<String>,
-        online_thumb_req_tx: mpsc::SyncSender<OnlineThumbRequest>,
-        online_thumb_res_rx: mpsc::Receiver<OnlineThumbResult>,
         frame_counter: u64,
-        browse_tab: BrowseTab,
-        workshop_items: Vec<wallpaper_core::WorkshopItem>,
-        workshop_scanned: bool,
-        workshop_scanning: bool,
-        last_workshop_auto_scan: Option<Instant>,
-        workshop_scan_tx: mpsc::Sender<Vec<std::path::PathBuf>>,
-        workshop_scan_rx: mpsc::Receiver<Vec<wallpaper_core::WorkshopItem>>,
-        workshop_filter_video_only: bool,
-        workshop_search: String,
-        custom_steam_path: String,
-        online_items: Vec<wallpaper_core::OnlineWallpaper>,
-        online_search_query: String,
-        online_category: String,
-        online_download_status: HashMap<String, String>,
         download_tx: mpsc::Sender<DownloadMessage>,
         download_rx: mpsc::Receiver<DownloadMessage>,
-        download_cancellations: HashMap<String, Arc<AtomicBool>>,
-        online_search_tx: mpsc::Sender<OnlineSearchRequest>,
-        online_search_rx: mpsc::Receiver<OnlineSearchResponse>,
-        online_search_id: u64,
-        online_is_searching: bool,
-        online_search_cache: HashMap<(String, String), Vec<wallpaper_core::OnlineWallpaper>>,
         pending_apply_source: Option<String>,
         pending_delete_wallpaper: Option<(WallpaperId, String)>,
         tray_rx: crate::tray::TrayReceiver,
@@ -345,8 +214,6 @@ mod desktop {
         visibility_flag: Arc<AtomicBool>,
         autostart_enabled: bool,
         direct_url_input: String,
-        direct_url_status: Option<String>,
-        direct_download_id: Option<String>,
         pending_apply_download_id: Option<String>,
         auto_cycle_enabled: bool,
         auto_cycle_interval_secs: u64,
@@ -367,16 +234,6 @@ mod desktop {
         pub(crate) hotkey_next_char: String,
         pub(crate) hotkey_pause_char: String,
         pub(crate) hotkey_mute_char: String,
-        pub(crate) steam_workshop_subtab: SteamWorkshopSubtab,
-        pub(crate) steam_online_items: Vec<wallpaper_core::SteamWorkshopOnlineItem>,
-        pub(crate) steam_online_search: String,
-        pub(crate) steam_online_sort: String,
-        pub(crate) steam_online_searching: bool,
-        pub(crate) steam_online_search_id: u64,
-        pub(crate) steam_search_tx: mpsc::Sender<SteamSearchRequest>,
-        pub(crate) steam_search_rx: mpsc::Receiver<SteamSearchResponse>,
-        pub(crate) steam_search_cache:
-            HashMap<(String, String), Vec<wallpaper_core::SteamWorkshopOnlineItem>>,
     }
 
     impl DesktopApp {
@@ -445,150 +302,6 @@ mod desktop {
                     .expect("failed to spawn thumbnail worker thread");
             }
 
-            // Initialize online thumbnail cache directory once & pre-index existing files
-            let local_app_data = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-            let online_thumb_cache_dir = std::path::PathBuf::from(local_app_data)
-                .join("RustWallpaper")
-                .join("thumbnails")
-                .join("online");
-            let _ = std::fs::create_dir_all(&online_thumb_cache_dir);
-            let mut known_online_files = HashSet::new();
-            if let Ok(entries) = std::fs::read_dir(&online_thumb_cache_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() {
-                        known_online_files.insert(p);
-                    }
-                }
-            }
-            {
-                let prune_dir = online_thumb_cache_dir.clone();
-                std::thread::Builder::new()
-                    .name("online-thumb-prune".into())
-                    .spawn(move || {
-                        prune_online_thumb_disk_cache(&prune_dir, MAX_ONLINE_THUMB_DISK_BYTES);
-                    })
-                    .ok();
-            }
-
-            // Bounded 4-worker pool for online thumbnail downloads
-            let (online_thumb_req_tx, online_thumb_req_rx) =
-                mpsc::sync_channel::<OnlineThumbRequest>(64);
-            let (online_thumb_res_tx, online_thumb_res_rx) = mpsc::channel::<OnlineThumbResult>();
-            let online_thumb_req_rx = Arc::new(Mutex::new(online_thumb_req_rx));
-            for i in 0..4 {
-                let req_rx = Arc::clone(&online_thumb_req_rx);
-                let res_tx = online_thumb_res_tx.clone();
-                std::thread::Builder::new()
-                    .name(format!("online-thumb-worker-{i}"))
-                    .spawn(move || loop {
-                        let req = {
-                            let Ok(guard) = req_rx.lock() else {
-                                break;
-                            };
-                            match guard.recv() {
-                                Ok(r) => r,
-                                Err(_) => break,
-                            }
-                        };
-                        let mut saved = false;
-                        if let Ok(bytes) = wallpaper_core::fetch_thumbnail_bytes(&req.url) {
-                            if !bytes.is_empty() {
-                                let temp_file = req.cache_path.with_extension("tmp");
-                                if std::fs::write(&temp_file, &bytes).is_ok()
-                                    && std::fs::rename(&temp_file, &req.cache_path).is_ok()
-                                {
-                                    saved = true;
-                                } else {
-                                    let _ = std::fs::remove_file(&temp_file);
-                                }
-                            }
-                        }
-                        if saved {
-                            let _ = res_tx.send(OnlineThumbResult::Saved {
-                                url: req.url,
-                                cache_path: req.cache_path,
-                                frame_requested: req.frame_requested,
-                            });
-                        } else {
-                            let _ = res_tx.send(OnlineThumbResult::Failed { url: req.url });
-                        }
-                    })
-                    .expect("failed to spawn online thumb worker");
-            }
-
-            // Asynchronous background Steam Workshop disk scanner
-            let (workshop_scan_tx, workshop_scan_incoming) =
-                mpsc::channel::<Vec<std::path::PathBuf>>();
-            let (workshop_scan_res_tx, workshop_scan_rx) =
-                mpsc::channel::<Vec<wallpaper_core::WorkshopItem>>();
-            std::thread::Builder::new()
-                .name("workshop-disk-scanner".into())
-                .spawn(move || {
-                    while let Ok(custom_paths) = workshop_scan_incoming.recv() {
-                        let items = wallpaper_core::scan_wallpaper_engine_items(&custom_paths);
-                        let _ = workshop_scan_res_tx.send(items);
-                    }
-                })
-                .expect("failed to spawn workshop scanner worker");
-
-            // Asynchronous online search background worker
-            let (online_search_tx, online_search_incoming) = mpsc::channel::<OnlineSearchRequest>();
-            let (online_search_res_tx, online_search_rx) = mpsc::channel::<OnlineSearchResponse>();
-
-            std::thread::Builder::new()
-                .name("online-search-worker".into())
-                .spawn(move || {
-                    while let Ok(req) = online_search_incoming.recv() {
-                        let cat = if req.category.trim().is_empty() || req.category == "All" {
-                            None
-                        } else {
-                            Some(req.category.as_str())
-                        };
-                        match wallpaper_core::search_wallhaven(&req.query, cat, 1) {
-                            Ok(items) => {
-                                let _ = online_search_res_tx.send(OnlineSearchResponse::Success {
-                                    search_id: req.search_id,
-                                    items,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = online_search_res_tx.send(OnlineSearchResponse::Error {
-                                    search_id: req.search_id,
-                                    error: e.to_string(),
-                                });
-                            }
-                        }
-                    }
-                })
-                .expect("failed to spawn online search worker");
-
-            // Asynchronous Steam Workshop search background worker
-            let (steam_search_tx, steam_search_incoming) = mpsc::channel::<SteamSearchRequest>();
-            let (steam_search_res_tx, steam_search_rx) = mpsc::channel::<SteamSearchResponse>();
-
-            std::thread::Builder::new()
-                .name("steam-workshop-search-worker".into())
-                .spawn(move || {
-                    while let Ok(req) = steam_search_incoming.recv() {
-                        match wallpaper_core::fetch_steam_workshop_items(&req.query, &req.sort) {
-                            Ok(items) => {
-                                let _ = steam_search_res_tx.send(SteamSearchResponse::Success {
-                                    search_id: req.search_id,
-                                    items,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = steam_search_res_tx.send(SteamSearchResponse::Error {
-                                    search_id: req.search_id,
-                                    error: e,
-                                });
-                            }
-                        }
-                    }
-                })
-                .expect("failed to spawn steam workshop search worker");
-
             // Run extension registration off the UI thread to avoid blocking startup.
             #[cfg(windows)]
             std::thread::Builder::new()
@@ -628,35 +341,9 @@ mod desktop {
                 failed_thumbnails: HashSet::new(),
                 thumb_req_tx,
                 thumb_res_rx,
-                online_thumb_cache_dir,
-                known_online_files,
-                in_flight_online_thumbs: HashSet::new(),
-                failed_online_thumbs: HashSet::new(),
-                online_thumb_req_tx,
-                online_thumb_res_rx,
                 frame_counter: 0,
-                browse_tab: BrowseTab::FeaturedThemes,
-                workshop_items: Vec::new(),
-                workshop_scanned: false,
-                workshop_scanning: false,
-                last_workshop_auto_scan: None,
-                workshop_scan_tx,
-                workshop_scan_rx,
-                workshop_filter_video_only: true,
-                workshop_search: String::new(),
-                custom_steam_path: String::new(),
-                online_items: wallpaper_core::get_curated_video_wallpapers(),
-                online_search_query: String::new(),
-                online_category: "Videos (Free Loops)".to_string(),
-                online_download_status: HashMap::new(),
                 download_tx,
                 download_rx,
-                download_cancellations: HashMap::new(),
-                online_search_tx,
-                online_search_rx,
-                online_search_id: 0,
-                online_is_searching: false,
-                online_search_cache: HashMap::new(),
                 pending_apply_source: None,
                 pending_delete_wallpaper: None,
                 tray_rx,
@@ -671,8 +358,6 @@ mod desktop {
                 #[cfg(not(windows))]
                 autostart_enabled: false,
                 direct_url_input: String::new(),
-                direct_url_status: None,
-                direct_download_id: None,
                 pending_apply_download_id: None,
                 auto_cycle_enabled: false,
                 auto_cycle_interval_secs: 900,
@@ -693,15 +378,6 @@ mod desktop {
                 hotkey_next_char: prefs.hotkey_next_char,
                 hotkey_pause_char: prefs.hotkey_pause_char,
                 hotkey_mute_char: prefs.hotkey_mute_char,
-                steam_workshop_subtab: SteamWorkshopSubtab::LiveWorkshop,
-                steam_online_items: wallpaper_core::get_curated_steam_workshop_items(),
-                steam_online_search: String::new(),
-                steam_online_sort: "Trending".to_string(),
-                steam_online_searching: false,
-                steam_online_search_id: 0,
-                steam_search_tx,
-                steam_search_rx,
-                steam_search_cache: HashMap::new(),
             }
         }
 
@@ -752,21 +428,6 @@ mod desktop {
                 master_muted: self.master_muted,
             };
             prefs.save();
-        }
-
-        pub(crate) fn request_workshop_scan(&mut self) {
-            if self.workshop_scanning {
-                return;
-            }
-            let custom = if !self.custom_steam_path.trim().is_empty() {
-                vec![std::path::PathBuf::from(self.custom_steam_path.trim())]
-            } else {
-                Vec::new()
-            };
-            if self.workshop_scan_tx.send(custom).is_ok() {
-                self.workshop_scanning = true;
-                self.last_workshop_auto_scan = Some(Instant::now());
-            }
         }
 
         fn cycle_next_wallpaper(&mut self, snapshot: &Snapshot) {
@@ -982,43 +643,130 @@ mod desktop {
             None
         }
 
-        pub(crate) fn get_or_load_online_thumbnail(
-            &mut self,
-            url: &str,
-        ) -> Option<egui::TextureId> {
-            if url.trim().is_empty() {
-                return None;
+        fn start_direct_url_download(&mut self, auto_apply: bool) {
+            let raw_url = self.direct_url_input.trim().to_string();
+            if raw_url.is_empty() {
+                return;
+            }
+            if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
+                self.notice = "Error: URL must start with http:// or https://".to_string();
+                return;
             }
 
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(&url, &mut hasher);
-            let hash = std::hash::Hasher::finish(&hasher);
-            let cache_path = self
-                .online_thumb_cache_dir
-                .join(format!("online_{hash:016x}.jpg"));
+            let url = raw_url;
+            let id = format!("url-{}", uuid::Uuid::new_v4());
 
-            self.visible_thumbnails.insert(cache_path.clone());
-
-            if self.known_online_files.contains(&cache_path) {
-                return self.get_or_load_texture(&cache_path);
+            if auto_apply {
+                self.pending_apply_download_id = Some(id.clone());
             }
 
-            if !self.in_flight_online_thumbs.contains(url)
-                && !self.failed_online_thumbs.contains(url)
-                && self.in_flight_online_thumbs.len() < 12
-                && self
-                    .online_thumb_req_tx
-                    .try_send(OnlineThumbRequest {
-                        url: url.to_string(),
-                        cache_path,
-                        frame_requested: self.frame_counter,
-                    })
-                    .is_ok()
-            {
-                self.in_flight_online_thumbs.insert(url.to_string());
-            }
+            self.notice = "Connecting & resolving media…".into();
+            let tx = self.download_tx.clone();
+            let id_clone = id.clone();
+            let cancelled = Arc::new(AtomicBool::new(false));
 
-            None
+            std::thread::spawn(move || {
+                let _ = tx.send(DownloadMessage::Progress {
+                    status: "Resolving media from page…".into(),
+                });
+
+                let resolved = wallpaper_core::resolve_web_media_info(&url);
+                let media_url = resolved.media_url;
+                let display_title = resolved.title.unwrap_or_else(|| {
+                    media_url
+                        .split('?')
+                        .next()
+                        .and_then(|u| u.split('/').rfind(|s| !s.is_empty()))
+                        .map(|s| {
+                            s.rsplit_once('.')
+                                .map(|(base, _)| base)
+                                .unwrap_or(s)
+                                .replace(['_', '-'], " ")
+                        })
+                        .unwrap_or_else(|| "Web Wallpaper".into())
+                });
+
+                let local_app_data = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+                let downloads_dir = std::path::PathBuf::from(local_app_data)
+                    .join("RustWallpaper")
+                    .join("downloads");
+                let _ = std::fs::create_dir_all(&downloads_dir);
+
+                let temp_dest = downloads_dir.join(format!("{id_clone}.download"));
+
+                let _ = tx.send(DownloadMessage::Progress {
+                    status: format!("Downloading '{display_title}'…"),
+                });
+
+                let mut last_reported = 0u64;
+                match wallpaper_core::download_online_file_cancellable(
+                    &media_url,
+                    &temp_dest,
+                    &cancelled,
+                    2 * 1024 * 1024 * 1024,
+                    |received, total| {
+                        if received.saturating_sub(last_reported) >= 1024 * 1024
+                            || total == Some(received)
+                        {
+                            last_reported = received;
+                            let status = total.map_or_else(
+                                || format!("Downloading… {} bytes", received),
+                                |total| format!("Downloading… {} / {} bytes", received, total),
+                            );
+                            let _ = tx.send(DownloadMessage::Progress {
+                                status,
+                            });
+                        }
+                    },
+                ) {
+                    Ok(_) => {
+                        let is_html = if let Ok(mut f) = std::fs::File::open(&temp_dest) {
+                            let mut buf = [0u8; 128];
+                            if let Ok(n) = std::io::Read::read(&mut f, &mut buf) {
+                                let s = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                                s.contains("<!doctype")
+                                    || s.contains("<html")
+                                    || s.contains("<body")
+                                    || s.contains("<head")
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+
+                        if is_html {
+                            let _ = std::fs::remove_file(&temp_dest);
+                            let _ = tx.send(DownloadMessage::Failed {
+                                id: id_clone,
+                                error:
+                                    "Downloaded content is a web page HTML document, not a media file."
+                                        .into(),
+                            });
+                            return;
+                        }
+
+                        let detected_ext =
+                            wallpaper_core::detect_media_extension_from_magic_bytes(&temp_dest)
+                                .unwrap_or("mp4");
+                        let final_dest = downloads_dir.join(format!("{id_clone}.{detected_ext}"));
+                        let _ = std::fs::rename(&temp_dest, &final_dest);
+
+                        let _ = tx.send(DownloadMessage::Complete {
+                            id: id_clone,
+                            path: final_dest,
+                            title: display_title,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&temp_dest);
+                        let _ = tx.send(DownloadMessage::Failed {
+                            id: id_clone,
+                            error: e.to_string(),
+                        });
+                    }
+                }
+            });
         }
     }
 
@@ -1158,40 +906,37 @@ mod desktop {
                 }
             }
 
-            // Drain completed online thumbnail downloads and submit to local decoder pool
-            let mut online_events = false;
-            while let Ok(res) = self.online_thumb_res_rx.try_recv() {
-                online_events = true;
-                match res {
-                    OnlineThumbResult::Saved {
-                        url,
-                        cache_path,
-                        frame_requested,
-                    } => {
-                        self.in_flight_online_thumbs.remove(&url);
-                        self.failed_online_thumbs.remove(&url);
-                        self.known_online_files.insert(cache_path.clone());
-                        if !self.in_flight_thumbnails.contains(&cache_path)
-                            && self
-                                .thumb_req_tx
-                                .try_send(ThumbnailRequest {
-                                    path: cache_path.clone(),
-                                    frame_requested,
-                                })
-                                .is_ok()
-                        {
-                            self.in_flight_thumbnails.insert(cache_path);
-                        }
+            // Drain background direct-URL download progress/completions
+            let mut download_events = false;
+            while let Ok(msg) = self.download_rx.try_recv() {
+                download_events = true;
+                match msg {
+                    DownloadMessage::Progress { status } => {
+                        self.notice = status;
                     }
-                    OnlineThumbResult::Failed { url } => {
-                        self.in_flight_online_thumbs.remove(&url);
-                        if self.failed_online_thumbs.len() < 1024 {
-                            self.failed_online_thumbs.insert(url);
+                    DownloadMessage::Complete { id, path, title } => {
+                        if self.pending_apply_download_id.as_deref() == Some(id.as_str()) {
+                            self.pending_apply_source = Some(path.to_string_lossy().to_string());
+                            self.pending_apply_download_id = None;
                         }
+                        self.send(
+                            Command::ImportWallpaper {
+                                path: path.to_string_lossy().to_string(),
+                                title: Some(title),
+                            },
+                            "Downloaded wallpaper imported to library",
+                        );
+                    }
+                    DownloadMessage::Failed { id, error } => {
+                        if self.pending_apply_download_id.as_deref() == Some(id.as_str()) {
+                            self.pending_apply_download_id = None;
+                            self.pending_apply_source = None;
+                        }
+                        self.notice = format!("Download failed: {error}");
                     }
                 }
             }
-            if online_events {
+            if download_events {
                 ctx.request_repaint();
             }
 
@@ -1350,9 +1095,6 @@ mod desktop {
                         }
                         if self.nav_tab(ui, Page::Library, "Library") {
                             self.page = Page::Library;
-                        }
-                        if self.nav_tab(ui, Page::Browse, "Browse") {
-                            self.page = Page::Browse;
                         }
                         if self.nav_tab(ui, Page::Monitors, "Monitors") {
                             self.page = Page::Monitors;
@@ -1561,7 +1303,7 @@ mod desktop {
                                             {
                                                 self.direct_url_input = trimmed;
                                                 self.query.search.clear();
-                                                self.page = Page::Browse;
+                                                self.page = Page::Library;
                                                 self.start_direct_url_download(true);
                                             } else if !trimmed.is_empty() {
                                                 self.page = Page::Library;
@@ -1576,7 +1318,6 @@ mod desktop {
             egui::CentralPanel::default().show(ctx, |ui| match self.page {
                 Page::Overview => self.render_overview(ui, &snapshot),
                 Page::Library => self.render_library(ui, &snapshot),
-                Page::Browse => self.render_browse(ui, &snapshot),
                 Page::Monitors => self.render_monitors(ui, &snapshot),
                 Page::Widgets => self.render_widgets(ui, &snapshot),
                 Page::Appearance => self.render_appearance(ui),

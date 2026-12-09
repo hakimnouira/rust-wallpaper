@@ -45,8 +45,8 @@ impl DesktopApp {
                         if ui.button("Open library").clicked() {
                             self.page = Page::Library;
                         }
-                        if ui.button("Browse wallpapers").clicked() {
-                            self.page = Page::Browse;
+                        if ui.button("Desktop widgets").clicked() {
+                            self.page = Page::Widgets;
                         }
                         if ui.button("Customize").clicked() {
                             self.page = Page::Appearance;
