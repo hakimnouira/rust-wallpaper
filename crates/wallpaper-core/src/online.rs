@@ -244,27 +244,32 @@ pub struct LiveStream {
     pub location: String,
 }
 
-/// Returns curated 24/7 ambient live streams (ISS space view, Tokyo rain, Lo-Fi study radio).
+/// Returns `true` if `s` is a direct network video/HLS/DASH stream URL (e.g. `.m3u8`, `.mp4`,
+/// `.webm`, `.mpd`) suitable for direct MPV playback rather than an HTML/YouTube web embed.
+pub fn is_network_stream_url(s: &str) -> bool {
+    let trimmed = s.trim().to_ascii_lowercase();
+    let is_net_scheme = trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("rtsp://")
+        || trimmed.starts_with("rtmp://");
+    if !is_net_scheme {
+        return false;
+    }
+    let without_query = trimmed
+        .split('?')
+        .next()
+        .unwrap_or(&trimmed)
+        .split('#')
+        .next()
+        .unwrap_or(&trimmed);
+    [".m3u8", ".mpd", ".mp4", ".webm", ".mkv", ".mov", ".ts"]
+        .iter()
+        .any(|ext| without_query.ends_with(ext))
+}
+
+/// Returns curated 24/7 ambient live streams (YouTube embeds and direct HLS `.m3u8` streams).
 pub fn get_curated_live_streams() -> Vec<LiveStream> {
     vec![
-        LiveStream {
-            id: "stream-iss".to_string(),
-            title: "Live ISS Earth View from Orbit".to_string(),
-            description: "Real-time high-definition camera feed looking down on planet Earth from the International Space Station.".to_string(),
-            stream_url: "https://www.youtube.com/watch?v=P9C25Un7xaM".to_string(),
-            thumbnail_url: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=640&q=80".to_string(),
-            category: "Space & Earth".to_string(),
-            location: "Low Earth Orbit (400 km)".to_string(),
-        },
-        LiveStream {
-            id: "stream-tokyo".to_string(),
-            title: "Tokyo Shibuya Crossing Live 24/7".to_string(),
-            description: "Live camera stream overlooking the famous Shibuya scramble crossing with Tokyo neon lights and rain ambience.".to_string(),
-            stream_url: "https://www.youtube.com/watch?v=HpdO5Kq3o8Y".to_string(),
-            thumbnail_url: "https://images.unsplash.com/photo-1503899036084-c55cdd92da26?w=640&q=80".to_string(),
-            category: "City & Rain".to_string(),
-            location: "Tokyo, Japan".to_string(),
-        },
         LiveStream {
             id: "stream-lofi".to_string(),
             title: "Lofi Girl 24/7 Relaxing Beats".to_string(),
@@ -275,15 +280,64 @@ pub fn get_curated_live_streams() -> Vec<LiveStream> {
             location: "Ambient Lo-Fi Studio".to_string(),
         },
         LiveStream {
-            id: "stream-monterey".to_string(),
-            title: "Monterey Bay Giant Kelp Forest Undersea Cam".to_string(),
-            description: "Peaceful live undersea view from the giant kelp forest with streaming ocean sunbeams and marine life.".to_string(),
-            stream_url: "https://www.youtube.com/watch?v=2e-bU7e4_hI".to_string(),
+            id: "stream-synthwave".to_string(),
+            title: "Lofi Girl Synthwave Radio 24/7".to_string(),
+            description: "24/7 chill synthwave and retrofuturistic neon beats with animated cyberpunk cityscape.".to_string(),
+            stream_url: "https://www.youtube.com/watch?v=4xDzrJKXOOY".to_string(),
+            thumbnail_url: "https://images.unsplash.com/photo-1503899036084-c55cdd92da26?w=640&q=80".to_string(),
+            category: "Music & Beats".to_string(),
+            location: "Neon Synthwave Studio".to_string(),
+        },
+        LiveStream {
+            id: "stream-iss".to_string(),
+            title: "Live ISS Earth View from Orbit".to_string(),
+            description: "Real-time high-definition camera feed looking down on planet Earth from the International Space Station.".to_string(),
+            stream_url: "https://www.youtube.com/watch?v=P9C25Un7xaM".to_string(),
+            thumbnail_url: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=640&q=80".to_string(),
+            category: "Space & Earth".to_string(),
+            location: "Low Earth Orbit (400 km)".to_string(),
+        },
+        LiveStream {
+            id: "stream-hls-nasa".to_string(),
+            title: "NASA TV Public Live (Direct HLS)".to_string(),
+            description: "Direct HLS (.m3u8) live broadcast from NASA Television featuring orbital views and mission coverage.".to_string(),
+            stream_url: "https://ntv1.akamaized.net/hls/live/2014075/NASA-NTV1-HLS/master.m3u8".to_string(),
+            thumbnail_url: "https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?w=640&q=80".to_string(),
+            category: "Space & Earth".to_string(),
+            location: "Direct HLS Stream".to_string(),
+        },
+        LiveStream {
+            id: "stream-hls-mux".to_string(),
+            title: "Big Buck Bunny 4K Ambient (Direct HLS)".to_string(),
+            description: "Reliable direct HLS (.m3u8) adaptive bitrate stream ideal for testing native MPV hardware-accelerated streaming.".to_string(),
+            stream_url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8".to_string(),
             thumbnail_url: "https://images.unsplash.com/photo-1544551763-46a013bb70d5?w=640&q=80".to_string(),
             category: "Ocean & Nature".to_string(),
-            location: "Monterey Bay, California".to_string(),
+            location: "Direct HLS Stream".to_string(),
         },
     ]
+}
+
+fn extract_youtube_video_id(url: &str) -> Option<&str> {
+    if let Some(rest) = url.split("watch?v=").nth(1) {
+        let id = rest.split(['&', '#']).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    if let Some(rest) = url.split("youtu.be/").nth(1) {
+        let id = rest.split(['?', '&', '#']).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    if let Some(rest) = url.split("youtube.com/embed/").nth(1) {
+        let id = rest.split(['?', '&', '#']).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// Creates a self-contained HTML wrapper for embedding a live stream full-screen on desktop.
@@ -298,17 +352,9 @@ pub fn ensure_stream_file(stream: &LiveStream) -> std::io::Result<PathBuf> {
     let path = dir.join(format!("{}.html", stream.id));
 
     // Extract YouTube embed URL if applicable
-    let embed_url = if stream.stream_url.contains("youtube.com/watch?v=") {
-        let id = stream
-            .stream_url
-            .split("watch?v=")
-            .nth(1)
-            .unwrap_or("")
-            .split('&')
-            .next()
-            .unwrap_or("");
+    let embed_url = if let Some(id) = extract_youtube_video_id(&stream.stream_url) {
         format!(
-            "https://www.youtube.com/embed/{id}?autoplay=1&mute=1&controls=0&loop=1&showinfo=0&modestbranding=1"
+            "https://www.youtube.com/embed/{id}?autoplay=1&mute=1&controls=0&loop=1&playlist={id}&modestbranding=1&rel=0"
         )
     } else {
         stream.stream_url.clone()
@@ -328,7 +374,7 @@ pub fn ensure_stream_file(stream: &LiveStream) -> std::io::Result<PathBuf> {
 </style>
 </head>
 <body>
-  <iframe src="{embed_url}" allow="autoplay; encrypted-media"></iframe>
+  <iframe src="{embed_url}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 </body>
 </html>"#,
         title = stream.title,
@@ -2279,5 +2325,41 @@ mod tests {
         // Image pin fallback
         let res3 = resolve_web_media_info("https://www.pinterest.com/pin/582371795587788417/");
         assert!(res3.media_url.contains("i.pinimg.com/originals/"));
+    }
+
+    #[test]
+    fn test_is_network_stream_url() {
+        assert!(is_network_stream_url(
+            "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+        ));
+        assert!(is_network_stream_url(
+            "http://example.com/live/stream.m3u8?token=abc"
+        ));
+        assert!(is_network_stream_url("https://cdn.example.com/video.mp4"));
+        assert!(!is_network_stream_url(
+            "https://www.youtube.com/watch?v=jfKfPfyJRdk"
+        ));
+        assert!(!is_network_stream_url(
+            "http://127.0.0.1:24242/web/streams/stream-lofi.html"
+        ));
+        assert!(!is_network_stream_url(r"C:\Videos\loop.mp4"));
+    }
+
+    #[test]
+    fn test_curated_live_streams_and_html_wrapper() {
+        let streams = get_curated_live_streams();
+        assert!(streams.iter().any(|s| s.stream_url.contains("youtube.com")));
+        assert!(streams.iter().any(|s| is_network_stream_url(&s.stream_url)));
+
+        let yt = streams
+            .iter()
+            .find(|s| s.stream_url.contains("youtube.com"))
+            .unwrap();
+        let path = ensure_stream_file(yt).unwrap();
+        let html = std::fs::read_to_string(&path).unwrap();
+        assert!(html.contains("referrerpolicy=\"strict-origin-when-cross-origin\""));
+        assert!(html.contains("allow=\"autoplay; encrypted-media; picture-in-picture\""));
+        assert!(html.contains("youtube.com/embed/"));
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -470,7 +470,9 @@ const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
 impl MpvPlayer {
     /// Launches an MPV instance embedded in `wid` and establishes IPC control.
     pub fn launch(launch_cfg: MpvLaunchConfig) -> Result<Self, MpvError> {
-        if !launch_cfg.video_path.exists() {
+        let source_str = launch_cfg.video_path.to_string_lossy();
+        let is_network_stream = wallpaper_core::online::is_network_stream_url(&source_str);
+        if !is_network_stream && !launch_cfg.video_path.exists() {
             return Err(MpvError::Player(format!(
                 "Video file not found at path: {}",
                 launch_cfg.video_path.display()
@@ -525,7 +527,11 @@ impl MpvPlayer {
             format!("--input-ipc-server={}", pipe_path),
             "--no-config".to_string(),
             "--no-sub".to_string(),
-            "--no-ytdl".to_string(),
+            if is_network_stream {
+                "--ytdl=no".to_string()
+            } else {
+                "--no-ytdl".to_string()
+            },
             "--load-scripts=no".to_string(),
             "--load-auto-profiles=no".to_string(),
             "--demuxer-donate-buffer=no".to_string(),
@@ -551,6 +557,10 @@ impl MpvPlayer {
             "--input-vo-keyboard=no".to_string(),
             "--cursor-autohide=no".to_string(),
         ];
+
+        if is_network_stream {
+            cmd_args.push("--cache=yes".to_string());
+        }
 
         if let Some(ref lp) = log_path {
             cmd_args.push(format!("--log-file={}", lp.display()));

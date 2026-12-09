@@ -488,11 +488,15 @@ impl WallpaperManager {
             return self.play_video_span(video_path, config);
         }
         // 1. Explicit video-file existence and accessibility validation before modifying window state
-        if let Err(err) = std::fs::File::open(&video_path) {
-            return Err(WallpaperManagerError::VideoFileInaccessible {
-                path: video_path,
-                error: err.to_string(),
-            });
+        let is_network_stream =
+            wallpaper_core::online::is_network_stream_url(&video_path.to_string_lossy());
+        if !is_network_stream {
+            if let Err(err) = std::fs::File::open(&video_path) {
+                return Err(WallpaperManagerError::VideoFileInaccessible {
+                    path: video_path,
+                    error: err.to_string(),
+                });
+            }
         }
 
         {
@@ -542,6 +546,9 @@ impl WallpaperManager {
         }
 
         // 3. Hot-swap on existing compatible MPV instance via Named Pipe IPC (instant, zero flicker)
+        if let Some(mut existing_web) = self.web_players.remove(device) {
+            let _ = existing_web.stop();
+        }
         if self.static_players.remove(device).is_some() {
             if let Some(win) = self.windows.get_mut(device) {
                 win.clear_static_image();
@@ -826,6 +833,7 @@ impl WallpaperManager {
         if let Some(mut existing_web) = self.web_players.remove(device) {
             let _ = existing_web.stop();
         }
+        self.active_sources.remove(device);
 
         let (wid, w, h) = {
             let win = self
@@ -1042,6 +1050,7 @@ impl WallpaperManager {
         self.players
             .get(device)
             .map(|p| p.get_memory_bytes())
+            .or_else(|| self.web_players.get(device).map(|w| w.get_memory_bytes()))
             .unwrap_or(0)
     }
 
@@ -1420,13 +1429,34 @@ impl WallpaperManager {
     }
 }
 
+fn is_web_wallpaper_source(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if wallpaper_core::online::is_network_stream_url(&s) {
+        return false;
+    }
+    if s.starts_with("http://") || s.starts_with("https://") {
+        return true;
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
 impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
     fn start_wallpaper(
         &mut self,
         device: &str,
         assignment: &wallpaper_core::monitors::Assignment,
     ) -> Result<(), wallpaper_core::monitors::StartError> {
-        if !assignment.video_path.is_file() {
+        let source_str = assignment.video_path.to_string_lossy();
+        if is_web_wallpaper_source(&assignment.video_path) {
+            return self
+                .play_web_on_monitor(device, &source_str)
+                .map_err(|error| wallpaper_core::monitors::StartError::Failed(error.to_string()));
+        }
+        if !wallpaper_core::online::is_network_stream_url(&source_str)
+            && !assignment.video_path.is_file()
+        {
             return Err(wallpaper_core::monitors::StartError::Failed(format!(
                 "wallpaper file does not exist: {}",
                 assignment.video_path.display()
@@ -1452,6 +1482,9 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                 win.clear_static_image();
             }
         }
+        if let Some(mut web) = self.web_players.remove(device) {
+            let _ = web.stop();
+        }
         self.active_sources.remove(device);
         self.backoffs.remove(device);
         self.disconnected_failed_players.remove(device);
@@ -1461,7 +1494,9 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
     fn player_reports(&mut self) -> Vec<wallpaper_core::health::PlayerReport> {
         use wallpaper_core::health::{PlayerReport, RecoveryState, Signal};
 
-        let mut reports = Vec::with_capacity(self.players.len() + self.static_players.len());
+        let mut reports = Vec::with_capacity(
+            self.players.len() + self.static_players.len() + self.web_players.len(),
+        );
         for (device, mem_bytes) in &self.static_players {
             reports.push(PlayerReport {
                 device: device.clone(),
@@ -1469,6 +1504,23 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                 uptime: None,
                 memory_bytes: *mem_bytes,
                 process_alive: Signal::from_bool(true),
+                recovery: None,
+            });
+        }
+        for (device, web) in &mut self.web_players {
+            if self.players.contains_key(device) || self.static_players.contains_key(device) {
+                continue;
+            }
+            reports.push(PlayerReport {
+                device: device.clone(),
+                state: if web.is_paused() {
+                    PlaybackState::Paused
+                } else {
+                    PlaybackState::Playing
+                },
+                uptime: Some(web.uptime()),
+                memory_bytes: web.get_memory_bytes(),
+                process_alive: Signal::from_bool(web.is_alive()),
                 recovery: None,
             });
         }

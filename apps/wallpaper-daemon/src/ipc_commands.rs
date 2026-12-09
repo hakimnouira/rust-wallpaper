@@ -327,22 +327,9 @@ fn apply_wallpaper_by_id(
         ));
     }
 
-    if wallpaper.kind == wallpaper_core::WallpaperKind::Web
-        || wallpaper.kind == wallpaper_core::WallpaperKind::Scene
-    {
-        for device in &targets {
-            manager
-                .play_web_on_monitor(device, &wallpaper.metadata.source)
-                .map_err(|e| {
-                    (
-                        ErrorCode::RuntimeFailure,
-                        format!("could not apply web wallpaper to {device}: {e}"),
-                    )
-                })?;
-        }
-        return Ok(());
-    }
-
+    // Route Web, Scene, HLS (.m3u8), Video, and Image wallpapers uniformly through
+    // runtime.assign_user so RuntimeSupervisor::lifecycle tracks the assignment and
+    // reconcile() will not overwrite active web/stream playback.
     let mut play_config = wallpaper.config.clone();
     let (default_fps, default_ram, global_quality) = load_performance_settings(library);
     if play_config.target_fps.is_none() {

@@ -10,11 +10,12 @@
 //! configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. When the daemon terminates,
 //! all web player processes are unconditionally destroyed by the kernel.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::{info, warn};
 
@@ -22,15 +23,24 @@ use tracing::{info, warn};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, RECT};
 #[cfg(windows)]
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 #[cfg(windows)]
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+#[cfg(windows)]
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    PeekMessageW, SetParent, SetWindowPos, ShowWindow, TranslateMessage, HWND_TOP, MSG, PM_REMOVE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    DispatchMessageW, EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindowVisible, PeekMessageW, SetParent, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, GWL_STYLE, HWND_TOP, MSG, PM_REMOVE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WS_CAPTION, WS_CHILD,
+    WS_POPUP, WS_THICKFRAME,
 };
 
 #[derive(Debug, Error)]
@@ -77,6 +87,44 @@ pub fn find_web_browser_executable() -> Option<PathBuf> {
     None
 }
 
+/// Converts a local filesystem path to a valid `file:///` URL, stripping any Windows `\\?\`
+/// extended-length prefix that `std::fs::canonicalize()` adds.
+pub(crate) fn path_to_file_url(path: &Path) -> String {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let raw = canonical.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!("file://{}", unc.replace('\\', "/"))
+    } else {
+        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let normalized = stripped.replace('\\', "/");
+        if normalized.starts_with('/') {
+            format!("file://{normalized}")
+        } else {
+            format!("file:///{normalized}")
+        }
+    }
+}
+
+/// Resolves a web wallpaper source (HTTP/HTTPS URL, `file://` URL, or local path) into a
+/// browser-ready URL. HTTP URLs (such as `http://127.0.0.1:24242/web/...`) are passed through
+/// directly.
+pub(crate) fn resolve_web_url(source: &str) -> String {
+    let trimmed = source.trim();
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("file://")
+    {
+        trimmed.to_string()
+    } else {
+        let path = Path::new(trimmed);
+        if path.exists() {
+            path_to_file_url(path)
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
 /// Supervised web wallpaper instance running an HTML5/WebGL/Shader surface.
 pub struct WebPlayer {
     child: Child,
@@ -105,26 +153,8 @@ impl WebPlayer {
     ) -> Result<Self, WebPlayerError> {
         let browser_exe = find_web_browser_executable().ok_or(WebPlayerError::BrowserNotFound)?;
 
-        // Ensure source is formatted as URL
-        let url = if source.starts_with("http://")
-            || source.starts_with("https://")
-            || source.starts_with("file://")
-        {
-            source.to_string()
-        } else {
-            let path = Path::new(source);
-            if path.exists() {
-                format!(
-                    "file:///{}",
-                    path.canonicalize()
-                        .unwrap_or_else(|_| path.to_path_buf())
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                )
-            } else {
-                source.to_string()
-            }
-        };
+        // Ensure source is formatted as URL (HTTP URLs like http://127.0.0.1:24242/web/... pass through directly)
+        let url = resolve_web_url(source);
 
         // Create dedicated isolated user-data-dir in %TEMP%
         let temp_dir = std::env::temp_dir();
@@ -185,10 +215,15 @@ impl WebPlayer {
                 }
             }
 
-            // Find top-level HWND belonging to spawned PID while keeping messages pumped
-            let found = find_hwnd_for_pid(pid, std::time::Duration::from_millis(3000));
+            // Find top-level Chrome_WidgetWin_1 HWND belonging to any process in the Job Object (or spawned PID)
+            let found = find_chromium_hwnd(pid, stored_job, Duration::from_secs(8));
             let hwnd_opt = if let Some(chwnd) = found {
                 unsafe {
+                    let style = GetWindowLongPtrW(chwnd, GWL_STYLE) as u32;
+                    let child_style =
+                        (style & !(WS_CAPTION.0 | WS_THICKFRAME.0 | WS_POPUP.0)) | WS_CHILD.0;
+                    let _ = SetWindowLongPtrW(chwnd, GWL_STYLE, child_style as isize);
+
                     let parent = HWND(parent_hwnd as _);
                     let _ = SetParent(chwnd, parent);
                     let _ = SetWindowPos(
@@ -198,14 +233,14 @@ impl WebPlayer {
                         0,
                         width as i32,
                         height as i32,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
                     );
                 }
                 Some(chwnd.0 as isize)
             } else {
                 warn!(
                     pid,
-                    "Could not locate top-level HWND for web player in time"
+                    "Could not locate top-level Chrome_WidgetWin_1 HWND for web player within 8s"
                 );
                 None
             };
@@ -283,12 +318,56 @@ impl WebPlayer {
         Ok(())
     }
 
+    pub fn uptime(&self) -> Duration {
+        self.started_at.elapsed()
+    }
+
     pub fn sample_cpu(&self) -> f64 {
         0.5 // Estimated nominal WebGL rendering CPU %
     }
 
     pub fn get_memory_bytes(&self) -> u64 {
-        64 * 1024 * 1024 // Estimated ~64MB memory footprint
+        #[cfg(windows)]
+        {
+            let mut total: u64 = 0;
+            let pids = job_process_ids(self.job_handle);
+            if !pids.is_empty() {
+                for pid in pids {
+                    unsafe {
+                        if let Ok(proc_h) = OpenProcess(
+                            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                            false,
+                            pid,
+                        ) {
+                            let mut counters = PROCESS_MEMORY_COUNTERS {
+                                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                                ..Default::default()
+                            };
+                            if GetProcessMemoryInfo(proc_h, &mut counters, counters.cb).is_ok() {
+                                total = total.saturating_add(counters.WorkingSetSize as u64);
+                            }
+                            let _ = CloseHandle(proc_h);
+                        }
+                    }
+                }
+                if total > 0 {
+                    return total;
+                }
+            }
+
+            use std::os::windows::io::AsRawHandle;
+            unsafe {
+                let proc_h = HANDLE(self.child.as_raw_handle() as _);
+                let mut counters = PROCESS_MEMORY_COUNTERS {
+                    cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                    ..Default::default()
+                };
+                if GetProcessMemoryInfo(proc_h, &mut counters, counters.cb).is_ok() {
+                    return counters.WorkingSetSize as u64;
+                }
+            }
+        }
+        0
     }
 
     pub fn is_alive(&mut self) -> bool {
@@ -306,30 +385,75 @@ impl Drop for WebPlayer {
 }
 
 #[cfg(windows)]
-fn find_hwnd_for_pid(pid: u32, timeout: std::time::Duration) -> Option<HWND> {
+fn job_process_ids(job_handle: Option<isize>) -> HashSet<u32> {
+    let mut pids = HashSet::new();
+    let Some(raw) = job_handle else {
+        return pids;
+    };
+    const MAX_PIDS: usize = 64;
+    let buf_size =
+        std::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() + MAX_PIDS * std::mem::size_of::<usize>();
+    let mut buf = vec![0u8; buf_size];
+    unsafe {
+        if QueryInformationJobObject(
+            HANDLE(raw as _),
+            JobObjectBasicProcessIdList,
+            buf.as_mut_ptr() as *mut _,
+            buf.len() as u32,
+            None,
+        )
+        .is_ok()
+        {
+            let list = &*(buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST);
+            let count = (list.NumberOfProcessIdsInList as usize).min(MAX_PIDS);
+            let ptr = list.ProcessIdList.as_ptr();
+            for i in 0..count {
+                let pid = *ptr.add(i) as u32;
+                if pid != 0 {
+                    pids.insert(pid);
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(windows)]
+fn find_chromium_hwnd(pid: u32, job_handle: Option<isize>, timeout: Duration) -> Option<HWND> {
     let start = Instant::now();
     while start.elapsed() < timeout {
-        struct SearchCtx {
-            target_pid: u32,
+        let mut candidate_pids = job_process_ids(job_handle);
+        candidate_pids.insert(pid);
+
+        struct SearchCtx<'a> {
+            candidate_pids: &'a HashSet<u32>,
             found_hwnd: Option<HWND>,
         }
         let mut ctx = SearchCtx {
-            target_pid: pid,
+            candidate_pids: &candidate_pids,
             found_hwnd: None,
         };
 
         unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx) };
+            let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx<'_>) };
             let mut proc_id = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut proc_id)) };
-            if proc_id == ctx.target_pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                let mut rect = RECT::default();
-                if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
-                    let w = rect.right - rect.left;
-                    let h = rect.bottom - rect.top;
-                    if w > 100 && h > 100 {
-                        ctx.found_hwnd = Some(hwnd);
-                        return BOOL(0); // Stop enumeration
+            if ctx.candidate_pids.contains(&proc_id) && unsafe { IsWindowVisible(hwnd) }.as_bool()
+            {
+                let mut class_buf = [0u16; 128];
+                let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+                if class_len > 0 {
+                    let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+                    if class_name == "Chrome_WidgetWin_1" {
+                        let mut rect = RECT::default();
+                        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                            let w = rect.right - rect.left;
+                            let h = rect.bottom - rect.top;
+                            if w > 100 && h > 100 {
+                                ctx.found_hwnd = Some(hwnd);
+                                return BOOL(0); // Stop enumeration
+                            }
+                        }
                     }
                 }
             }
@@ -352,7 +476,36 @@ fn find_hwnd_for_pid(pid: u32, timeout: std::time::Duration) -> Option<HWND> {
             }
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(25));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_http_and_file_urls_cleanly() {
+        assert_eq!(
+            resolve_web_url("http://127.0.0.1:24242/web/streams/stream-lofi.html"),
+            "http://127.0.0.1:24242/web/streams/stream-lofi.html"
+        );
+        assert_eq!(
+            resolve_web_url("https://example.com/shader.html"),
+            "https://example.com/shader.html"
+        );
+        assert_eq!(
+            resolve_web_url("file:///C:/Users/test/index.html"),
+            "file:///C:/Users/test/index.html"
+        );
+    }
+
+    #[test]
+    fn path_to_file_url_strips_verbatim_prefix() {
+        let verbatim = Path::new(r"\\?\C:\Users\hakim\index.html");
+        let url = path_to_file_url(verbatim);
+        assert!(!url.contains("?"));
+        assert!(url.starts_with("file:///C:/") || url.starts_with("file:///c:/"));
+    }
 }
