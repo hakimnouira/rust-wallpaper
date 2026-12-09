@@ -442,6 +442,55 @@ pub fn extract_wallpaper_from_zip(
         fnv1a_8hex(&zip_path.to_string_lossy())
     ));
 
+    // 0. Wallpaper Engine `scene.pkg` (full 4K layered scene + live scripts + shaders)
+    if let Some(pkg_entry) = safe_entries
+        .iter()
+        .find(|e| entry_basename_lower(&e.name) == "scene.pkg" && e.uncompressed_size > 0)
+    {
+        if let Ok(pkg_bytes) = read_entry_bytes(&mut file, pkg_entry) {
+            let preview_bytes = [
+                "original-preview.jpg",
+                "original-preview.png",
+                "preview.jpg",
+                "thumbnail.jpg",
+            ]
+            .iter()
+            .find_map(|name| {
+                safe_entries
+                    .iter()
+                    .find(|e| entry_basename_lower(&e.name) == *name)
+                    .and_then(|e| read_entry_bytes(&mut file, e).ok())
+            });
+            let scenes_root = if output_root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("downloads"))
+            {
+                output_root.parent().unwrap_or(output_root).join("scenes")
+            } else {
+                output_root.join("scenes")
+            };
+            let scene_dir = scenes_root.join(format!(
+                "scene_{}_{}",
+                safe_folder_stem(zip_path),
+                fnv1a_8hex(&zip_path.to_string_lossy())
+            ));
+            if let Ok(compiled) = crate::scene_pkg::compile_scene_pkg(
+                &pkg_bytes,
+                &scene_dir,
+                Some(&resolved_title),
+                preview_bytes.as_deref(),
+            ) {
+                return Ok(ExtractedZipWallpaper {
+                    media_path: compiled.index_html,
+                    title: compiled.title,
+                    kind: "scene",
+                    entry_name: pkg_entry.name.clone(),
+                });
+            }
+        }
+    }
+
     // 1. Video explicitly referenced by project.json / LivelyInfo.json
     if let Some(ref_file) = manifest_file_ref.as_deref() {
         let ref_lower = ref_file.replace('\\', "/").to_ascii_lowercase();
@@ -781,6 +830,43 @@ mod tests {
 
         let res = extract_wallpaper_from_zip(&zip_path, &out_root, None);
         assert!(matches!(res, Err(ZipExtractError::NoSupportedMedia)));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prefers_valid_scene_pkg_over_preview_mp4() {
+        let root = temp_dir("valid-scene-pkg");
+        let zip_path = root.join("u3KdQZN4zW-porsche-on-sunny-beach-live-wallpaper.zip");
+        let out_root = root.join("downloads");
+
+        // Build minimal valid PKGV0024 scene.pkg
+        let scene_json =
+            br#"{"general":{"orthogonalprojection":{"width":3840,"height":2160}},"objects":[]}"#;
+        let mut pkg = Vec::new();
+        let ver = b"PKGV0024";
+        pkg.extend_from_slice(&(ver.len() as u32).to_le_bytes());
+        pkg.extend_from_slice(ver);
+        pkg.extend_from_slice(&1u32.to_le_bytes());
+        let name = b"scene.json";
+        pkg.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        pkg.extend_from_slice(name);
+        pkg.extend_from_slice(&0u32.to_le_bytes());
+        pkg.extend_from_slice(&(scene_json.len() as u32).to_le_bytes());
+        pkg.extend_from_slice(scene_json);
+
+        let bytes = build_test_zip(&[
+            ("scene.pkg", &pkg, false),
+            ("preview.mp4", b"720ppreview", false),
+        ]);
+        fs::write(&zip_path, bytes).unwrap();
+
+        let extracted = extract_wallpaper_from_zip(&zip_path, &out_root, None).unwrap();
+        assert_eq!(extracted.kind, "scene");
+        assert_eq!(extracted.entry_name, "scene.pkg");
+        assert_eq!(extracted.title, "Porsche On Sunny Beach Live Wallpaper");
+        assert!(extracted.media_path.ends_with("index.html"));
+        assert!(extracted.media_path.is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

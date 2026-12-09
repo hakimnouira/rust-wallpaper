@@ -114,14 +114,25 @@ pub(crate) fn resolve_web_url(source: &str) -> String {
         || trimmed.starts_with("https://")
         || trimmed.starts_with("file://")
     {
-        trimmed.to_string()
-    } else {
-        let path = Path::new(trimmed);
-        if path.exists() {
-            path_to_file_url(path)
-        } else {
-            trimmed.to_string()
+        return trimmed.to_string();
+    }
+
+    let norm = trimmed.replace('\\', "/");
+    for folder in ["scenes", "streams", "widgets"] {
+        let marker = format!("RustWallpaper/{folder}/");
+        if let Some(pos) = norm.find(&marker) {
+            let rel = &norm[pos + marker.len()..];
+            if !rel.is_empty() {
+                return format!("http://127.0.0.1:24242/web/{folder}/{rel}");
+            }
         }
+    }
+
+    let path = Path::new(trimmed);
+    if path.exists() {
+        path_to_file_url(path)
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -497,6 +508,12 @@ mod tests {
         assert_eq!(
             resolve_web_url("file:///C:/Users/test/index.html"),
             "file:///C:/Users/test/index.html"
+        );
+        assert_eq!(
+            resolve_web_url(
+                r"C:\Users\hakim\AppData\Local\RustWallpaper\scenes\scene_1\index.html"
+            ),
+            "http://127.0.0.1:24242/web/scenes/scene_1/index.html"
         );
     }
 

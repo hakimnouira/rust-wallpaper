@@ -7,6 +7,7 @@ pub mod monitors;
 pub mod online;
 pub mod registration;
 pub mod runtime;
+pub mod scene_pkg;
 pub mod supervisor;
 pub mod telemetry;
 pub mod widgets;
@@ -26,6 +27,7 @@ pub use online::{
     resolve_web_media_info_with_policy, search_wallhaven, LiveStream, OnlineError, OnlineWallpaper,
     ResolvedWebMedia,
 };
+pub use scene_pkg::{compile_scene_pkg, is_scene_pkg_file, CompiledScene, ScenePkgError};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;

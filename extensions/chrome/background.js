@@ -776,7 +776,12 @@ async function handleCompletedDownload(downloadId) {
           return;
         }
 
-        const mediaType = resData.media_type === "image" ? "Image" : "Video";
+        const mediaType =
+          resData.media_type === "image"
+            ? "Image"
+            : resData.media_type === "scene"
+            ? "4K Scene"
+            : "Video";
         const resolution = resData.resolution || "Resolution unavailable";
         const resolvedTitle = resData.title || payload.title;
         const applied = resData.applied === true;
@@ -952,7 +957,12 @@ async function sendWallpaperWithRetry(
 
       const resData = await response.json();
       const dimensions = resData.resolution || "Resolution unavailable";
-      const mediaType = resData.media_type === "image" ? "Image" : "Video";
+      const mediaType =
+        resData.media_type === "image"
+          ? "Image"
+          : resData.media_type === "scene"
+          ? "4K Scene"
+          : "Video";
       const resultSummary = `${mediaType} · ${dimensions}`;
       const applied = resData.applied === true;
 

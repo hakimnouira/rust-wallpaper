@@ -4,7 +4,7 @@
 //! userscripts, and local web applications to set online wallpapers, query
 //! active monitors, and control playback.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -305,6 +305,9 @@ async fn handle_connection(
             )
             .await?;
         }
+        ("GET", p) if p.starts_with("/web/scenes/") => {
+            handle_scene_web_asset(&mut stream, &p["/web/scenes/".len()..], allowed_origin).await?;
+        }
         ("POST", "/api/wallpaper") | ("POST", "/api/wallpaper/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
             handle_wallpaper(&mut stream, &tx, &body_str, allowed_origin).await?;
@@ -445,6 +448,108 @@ async fn handle_local_web_asset(
         "HTTP/1.1 200 OK\r\n\
 Content-Type: text/html; charset=utf-8\r\n\
 Referrer-Policy: strict-origin-when-cross-origin\r\n\
+Content-Length: {}\r\n\
+Connection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+fn sanitize_scene_rel_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.split('?').next().unwrap_or(raw).trim_start_matches('/');
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.contains('%')
+        || trimmed.contains('\0')
+    {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg.starts_with('.') {
+            return None;
+        }
+        if !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return None;
+        }
+        rel.push(seg);
+    }
+    if rel.as_os_str().is_empty() {
+        None
+    } else {
+        Some(rel)
+    }
+}
+
+fn content_type_for_scene_asset(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") => "application/javascript; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("otf") => "font/otf",
+        Some("ttf") => "font/ttf",
+        Some("woff2") => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn handle_scene_web_asset(
+    stream: &mut TcpStream,
+    raw_rel: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(rel_path) = sanitize_scene_rel_path(raw_rel) else {
+        let json = serde_json::json!({
+            "error": "Bad Request",
+            "message": "Invalid scene asset path"
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    };
+
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
+    let file_path = local_app_data
+        .join("RustWallpaper")
+        .join("scenes")
+        .join(&rel_path);
+
+    let bytes = match tokio::fs::read(&file_path).await {
+        Ok(b) => b,
+        Err(_) => {
+            let json = serde_json::json!({
+                "error": "Not Found",
+                "message": format!("Scene asset '{}' not found", rel_path.display())
+            });
+            send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    let content_type = content_type_for_scene_asset(&file_path);
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n\
+Content-Type: {content_type}\r\n\
+Cache-Control: no-cache\r\n\
 Content-Length: {}\r\n\
 Connection: close\r\n\r\n",
         bytes.len()
@@ -907,6 +1012,15 @@ async fn import_and_respond(
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp"
     ) {
         media_type = "image";
+    } else if matches!(downloaded_ext.as_str(), "html" | "htm") {
+        if final_dest
+            .parent()
+            .is_some_and(|dir| dir.join("scene_meta.json").is_file())
+        {
+            media_type = "scene";
+        } else {
+            media_type = "web";
+        }
     }
 
     // Metadata extraction is asynchronous in the library. Wait briefly for the actual
@@ -1672,5 +1786,31 @@ mod security_tests {
         assert_eq!(req.apply, Some(true));
         assert_eq!(req.only_if_wallpaper_zip, Some(true));
         assert!(req.title.is_none());
+    }
+
+    #[test]
+    fn sanitize_scene_rel_path_allows_nested_assets_and_blocks_traversal() {
+        assert_eq!(
+            sanitize_scene_rel_path("scene_porsche_1234/index.html"),
+            Some(PathBuf::from("scene_porsche_1234").join("index.html"))
+        );
+        assert_eq!(
+            sanitize_scene_rel_path("scene_porsche_1234/assets/tex_0.png?v=1"),
+            Some(
+                PathBuf::from("scene_porsche_1234")
+                    .join("assets")
+                    .join("tex_0.png")
+            )
+        );
+        for bad in [
+            "",
+            "../secret.txt",
+            "scene/../../secret.txt",
+            "scene/.hidden",
+            "scene\\assets\\tex.png",
+            "scene/%2e%2e/a.png",
+        ] {
+            assert_eq!(sanitize_scene_rel_path(bad), None, "accepted {bad}");
+        }
     }
 }

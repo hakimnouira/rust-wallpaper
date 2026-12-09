@@ -216,7 +216,12 @@
 
   function formatAppliedMedia(data) {
     if (!data) return "resolution unknown";
-    const kind = data.media_type === "image" ? "Image" : "Video";
+    const kind =
+      data.media_type === "image"
+        ? "Image"
+        : data.media_type === "scene"
+        ? "4K Scene"
+        : "Video";
     return `${kind} ${data.resolution || "resolution unknown"}`;
   }
 

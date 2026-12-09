@@ -511,7 +511,14 @@ impl WallpaperLibrary {
 
         let source = path_ref.to_string_lossy().to_string();
         let kind = if is_web {
-            WallpaperKind::Web
+            if path_ref
+                .parent()
+                .is_some_and(|dir| dir.join("scene_meta.json").is_file())
+            {
+                WallpaperKind::Scene
+            } else {
+                WallpaperKind::Web
+            }
         } else {
             WallpaperKind::Video
         };

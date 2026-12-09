@@ -212,22 +212,67 @@ pub fn extract_video_metadata_and_thumbnail(
         .to_lowercase();
     let is_web = matches!(ext.as_str(), "html" | "htm");
     if is_web {
-        let mut img = image::RgbImage::new(480, 270);
-        for (x, y, pixel) in img.enumerate_pixels_mut() {
-            let r = (18.0 + (x as f32 / 480.0) * 15.0) as u8;
-            let g = (22.0 + (y as f32 / 270.0) * 20.0) as u8;
-            let b = (36.0 + ((x + y) as f32 / 750.0) * 35.0) as u8;
-            *pixel = image::Rgb([r, g, b]);
+        let mut scene_w = 1920u32;
+        let mut scene_h = 1080u32;
+        let mut scene_codec = "html5".to_string();
+        let mut wrote_scene_thumb = false;
+
+        if let Some(parent) = source_path.parent() {
+            let meta_path = parent.join("scene_meta.json");
+            if let Ok(meta_text) = std::fs::read_to_string(&meta_path) {
+                if let Ok(meta_json) = serde_json::from_str::<serde_json::Value>(&meta_text) {
+                    if let Some(w) = meta_json.get("width").and_then(|v| v.as_u64()) {
+                        scene_w = (w as u32).max(1);
+                    }
+                    if let Some(h) = meta_json.get("height").and_then(|v| v.as_u64()) {
+                        scene_h = (h as u32).max(1);
+                    }
+                    scene_codec = "scene-webgl2".to_string();
+                    if let Some(preview_rel) = meta_json.get("preview").and_then(|v| v.as_str()) {
+                        let preview_path = parent.join(preview_rel);
+                        if let Ok(img) = image::ImageReader::open(&preview_path)
+                            .and_then(|r| Ok(r.with_guessed_format()))
+                        {
+                            if let Ok(r) = img {
+                                if let Ok(decoded) = r.decode() {
+                                    let thumb = decoded.resize_to_fill(
+                                        480,
+                                        270,
+                                        image::imageops::FilterType::Triangle,
+                                    );
+                                    if thumb
+                                        .save_with_format(thumbnail_path, image::ImageFormat::Jpeg)
+                                        .is_ok()
+                                    {
+                                        wrote_scene_thumb = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let _ = img.save_with_format(thumbnail_path, image::ImageFormat::Jpeg);
+
+        if !wrote_scene_thumb {
+            let mut img = image::RgbImage::new(480, 270);
+            for (x, y, pixel) in img.enumerate_pixels_mut() {
+                let r = (18.0 + (x as f32 / 480.0) * 15.0) as u8;
+                let g = (22.0 + (y as f32 / 270.0) * 20.0) as u8;
+                let b = (36.0 + ((x + y) as f32 / 750.0) * 35.0) as u8;
+                *pixel = image::Rgb([r, g, b]);
+            }
+            let _ = img.save_with_format(thumbnail_path, image::ImageFormat::Jpeg);
+        }
+
         return Ok(ExtractedMetadata {
             duration_secs: None,
-            width: Some(1920),
-            height: Some(1080),
-            aspect_ratio: Some(16.0 / 9.0),
+            width: Some(scene_w),
+            height: Some(scene_h),
+            aspect_ratio: Some(scene_w as f64 / scene_h.max(1) as f64),
             fps: Some(60.0),
-            codec: Some("html5".into()),
-            resolution_category: Some("1080p".into()),
+            codec: Some(scene_codec),
+            resolution_category: Some(categorize_resolution(scene_w, scene_h).to_string()),
             thumbnail_path: thumbnail_path.to_string_lossy().to_string(),
             file_size: Some(file_size),
             source_mtime,
