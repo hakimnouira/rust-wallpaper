@@ -742,13 +742,22 @@ impl DesktopApp {
     }
 
     /// Tab 3: ⚡ Interactive HTML5 / Canvas / Audio Reactive Live Wallpapers
-    pub(super) fn render_interactive_widgets(&mut self, ui: &mut egui::Ui, _snapshot: &Snapshot) {
+    pub(super) fn render_interactive_widgets(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         egui::Frame::group(ui.style())
             .fill(egui::Color32::from_rgb(22, 30, 42))
             .inner_margin(10.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("⚡ Built-In Interactive Live Wallpapers (HTML5 / WebGL / Canvas)").strong().size(15.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("🧩 Open Floating Overlay Widgets")
+                            .on_hover_text("Configure Rainmeter-style transparent desktop widget overlays")
+                            .clicked()
+                        {
+                            self.page = Page::Widgets;
+                        }
+                    });
                 });
                 ui.label("100% self-contained offline apps. Auto-pauses with zero CPU usage when covered by windows. Responsive to system time and audio spectrum.");
             });
@@ -825,11 +834,17 @@ impl DesktopApp {
                                                 .clicked()
                                             {
                                                 if let Ok(path) = wallpaper_core::ensure_widget_file(widget) {
-                                                    let path_str = path.to_string_lossy().to_string();
-                                                    self.pending_apply_source = Some(path_str.clone());
+                                                    let source = if snapshot.connected {
+                                                        path.file_name()
+                                                            .map(|n| format!("http://127.0.0.1:24242/web/widgets/{}", n.to_string_lossy()))
+                                                            .unwrap_or_else(|| path.to_string_lossy().to_string())
+                                                    } else {
+                                                        path.to_string_lossy().to_string()
+                                                    };
+                                                    self.pending_apply_source = Some(source.clone());
                                                     self.send(
                                                         Command::ImportWallpaper {
-                                                            path: path_str,
+                                                            path: source,
                                                             title: Some(widget.title.clone()),
                                                         },
                                                         &format!("Importing & applying '{}'…", widget.title),
@@ -843,8 +858,14 @@ impl DesktopApp {
                                                 .clicked()
                                             {
                                                 if let Ok(path) = wallpaper_core::ensure_widget_file(widget) {
-                                                    let path_str = path.to_string_lossy().to_string();
-                                                    open_browser_url(&format!("file:///{}", path_str.replace('\\', "/")));
+                                                    let url = if snapshot.connected {
+                                                        path.file_name()
+                                                            .map(|n| format!("http://127.0.0.1:24242/web/widgets/{}", n.to_string_lossy()))
+                                                            .unwrap_or_else(|| format!("file:///{}", path.to_string_lossy().replace('\\', "/")))
+                                                    } else {
+                                                        format!("file:///{}", path.to_string_lossy().replace('\\', "/"))
+                                                    };
+                                                    open_browser_url(&url);
                                                 }
                                             }
                                         });
@@ -859,7 +880,7 @@ impl DesktopApp {
     }
 
     /// Tab 4: 🛰 24/7 Live Ambient Streams & Webcams
-    pub(super) fn render_live_streams(&mut self, ui: &mut egui::Ui, _snapshot: &Snapshot) {
+    pub(super) fn render_live_streams(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         egui::Frame::group(ui.style())
             .fill(egui::Color32::from_rgb(26, 24, 38))
             .inner_margin(10.0)
@@ -950,12 +971,28 @@ impl DesktopApp {
                                                 .on_hover_text("Embed this live 24/7 camera stream directly onto desktop background")
                                                 .clicked()
                                             {
-                                                if let Ok(path) = wallpaper_core::ensure_stream_file(stream) {
-                                                    let path_str = path.to_string_lossy().to_string();
-                                                    self.pending_apply_source = Some(path_str.clone());
+                                                if wallpaper_core::is_network_stream_url(&stream.stream_url) {
+                                                    let source = stream.stream_url.clone();
+                                                    self.pending_apply_source = Some(source.clone());
                                                     self.send(
                                                         Command::ImportWallpaper {
-                                                            path: path_str,
+                                                            path: source,
+                                                            title: Some(stream.title.clone()),
+                                                        },
+                                                        &format!("Setting live stream '{}'…", stream.title),
+                                                    );
+                                                } else if let Ok(path) = wallpaper_core::ensure_stream_file(stream) {
+                                                    let source = if snapshot.connected {
+                                                        path.file_name()
+                                                            .map(|n| format!("http://127.0.0.1:24242/web/streams/{}", n.to_string_lossy()))
+                                                            .unwrap_or_else(|| path.to_string_lossy().to_string())
+                                                    } else {
+                                                        path.to_string_lossy().to_string()
+                                                    };
+                                                    self.pending_apply_source = Some(source.clone());
+                                                    self.send(
+                                                        Command::ImportWallpaper {
+                                                            path: source,
                                                             title: Some(stream.title.clone()),
                                                         },
                                                         &format!("Setting live stream '{}'…", stream.title),
@@ -1644,6 +1681,26 @@ impl DesktopApp {
                             }
                         }
                     }
+                    if ui
+                        .button("📥 Import Folder…")
+                        .on_hover_text("Pick any local Workshop or wallpaper folder to import and apply in 1 click")
+                        .clicked()
+                    {
+                        #[cfg(windows)]
+                        {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                match wallpaper_core::import_workshop_folder(&folder) {
+                                    Ok(item) => {
+                                        let path_str = item.file_path.to_string_lossy().to_string();
+                                        import_req = Some((path_str, item.title, true));
+                                    }
+                                    Err(err) => {
+                                        self.notice = format!("Import folder failed: {err}");
+                                    }
+                                }
+                            }
+                        }
+                    }
                 });
 
                 ui.add_space(6.0);
@@ -1730,6 +1787,13 @@ impl DesktopApp {
                                                     );
                                                     title_resp.on_hover_text(&item.title);
 
+                                                    let is_importable = item.is_compatible_video
+                                                        || matches!(
+                                                            item.item_type
+                                                                .to_ascii_lowercase()
+                                                                .as_str(),
+                                                            "video" | "image" | "web"
+                                                        );
                                                     ui.add_space(2.0);
                                                     ui.horizontal(|ui| {
                                                         if item.is_compatible_video {
@@ -1738,6 +1802,13 @@ impl DesktopApp {
                                                                     80, 200, 120,
                                                                 ),
                                                                 "✔ Video",
+                                                            );
+                                                        } else if is_importable {
+                                                            ui.colored_label(
+                                                                egui::Color32::from_rgb(
+                                                                    100, 180, 255,
+                                                                ),
+                                                                format!("✔ {}", item.item_type),
                                                             );
                                                         } else {
                                                             ui.colored_label(
@@ -1773,7 +1844,7 @@ impl DesktopApp {
                                                                 apply_req = Some(wp.id);
                                                             }
                                                         });
-                                                    } else if item.is_compatible_video {
+                                                    } else if is_importable {
                                                         ui.horizontal(|ui| {
                                                             if ui.button("⬇ Import").clicked() {
                                                                 import_req = Some((

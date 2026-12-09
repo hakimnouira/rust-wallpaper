@@ -140,15 +140,7 @@ impl PixelBuffer {
         }
     }
 
-    pub fn draw_line(
-        &mut self,
-        x0: f32,
-        y0: f32,
-        x1: f32,
-        y1: f32,
-        thickness: f32,
-        rgba: [u8; 4],
-    ) {
+    pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, rgba: [u8; 4]) {
         let min_x = (x0.min(x1) - thickness - 1.0).floor() as i32;
         let min_y = (y0.min(y1) - thickness - 1.0).floor() as i32;
         let max_x = (x0.max(x1) + thickness + 1.0).ceil() as i32;
@@ -285,7 +277,14 @@ fn draw_fallback_text(
     let mut cx = x;
     for ch in text.chars() {
         if !ch.is_whitespace() {
-            buf.fill_rounded_rect(cx, y_top + size_px * 0.2, cell * 0.72, size_px * 0.65, 1.5, rgba);
+            buf.fill_rounded_rect(
+                cx,
+                y_top + size_px * 0.2,
+                cell * 0.72,
+                size_px * 0.65,
+                1.5,
+                rgba,
+            );
         }
         cx += cell;
     }
@@ -306,7 +305,9 @@ pub fn parse_hex_rgb(hex: &str) -> [u8; 3] {
 }
 
 fn scale_alpha(a: u8, opacity: f32) -> u8 {
-    ((a as f32) * opacity.clamp(0.15, 1.0)).round().clamp(0.0, 255.0) as u8
+    ((a as f32) * opacity.clamp(0.15, 1.0))
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 /// Renders a single floating desktop widget card into a premultiplied BGRA `PixelBuffer`.
@@ -345,7 +346,14 @@ pub fn render_widget_buffer(
 
     let pad = 16.0 * s;
     let radius = 16.0 * s;
-    buf.fill_rounded_rect(1.0, 1.0, width as f32 - 2.0, height as f32 - 2.0, radius, bg);
+    buf.fill_rounded_rect(
+        1.0,
+        1.0,
+        width as f32 - 2.0,
+        height as f32 - 2.0,
+        radius,
+        bg,
+    );
     buf.stroke_rounded_rect(
         1.0,
         1.0,
@@ -368,8 +376,13 @@ pub fn render_widget_buffer(
                 let r = 74.0 * s;
                 buf.draw_circle_outline(cx, cy, r, 2.0 * s, [148, 163, 184, scale_alpha(120, op)]);
                 for tick in 0..12 {
-                    let ang = (tick as f32) * std::f32::consts::TAU / 12.0 - std::f32::consts::FRAC_PI_2;
-                    let r_in = if tick % 3 == 0 { r - 10.0 * s } else { r - 5.0 * s };
+                    let ang =
+                        (tick as f32) * std::f32::consts::TAU / 12.0 - std::f32::consts::FRAC_PI_2;
+                    let r_in = if tick % 3 == 0 {
+                        r - 10.0 * s
+                    } else {
+                        r - 5.0 * s
+                    };
                     buf.draw_line(
                         cx + ang.cos() * r_in,
                         cy + ang.sin() * r_in,
@@ -388,12 +401,41 @@ pub fn render_widget_buffer(
                 let m_ang = min * std::f32::consts::TAU / 60.0 - std::f32::consts::FRAC_PI_2;
                 let s_ang = sec * std::f32::consts::TAU / 60.0 - std::f32::consts::FRAC_PI_2;
 
-                buf.draw_line(cx, cy, cx + h_ang.cos() * (r * 0.52), cy + h_ang.sin() * (r * 0.52), 3.4 * s, text_col);
-                buf.draw_line(cx, cy, cx + m_ang.cos() * (r * 0.74), cy + m_ang.sin() * (r * 0.74), 2.4 * s, text_col);
-                buf.draw_line(cx, cy, cx + s_ang.cos() * (r * 0.82), cy + s_ang.sin() * (r * 0.82), 1.4 * s, accent);
+                buf.draw_line(
+                    cx,
+                    cy,
+                    cx + h_ang.cos() * (r * 0.52),
+                    cy + h_ang.sin() * (r * 0.52),
+                    3.4 * s,
+                    text_col,
+                );
+                buf.draw_line(
+                    cx,
+                    cy,
+                    cx + m_ang.cos() * (r * 0.74),
+                    cy + m_ang.sin() * (r * 0.74),
+                    2.4 * s,
+                    text_col,
+                );
+                buf.draw_line(
+                    cx,
+                    cy,
+                    cx + s_ang.cos() * (r * 0.82),
+                    cy + s_ang.sin() * (r * 0.82),
+                    1.4 * s,
+                    accent,
+                );
 
                 let date_str = now.format("%a, %b %d").to_string();
-                draw_text(&mut buf, regular, &date_str, cx - 38.0 * s, height as f32 - 28.0 * s, 13.0 * s, muted_col);
+                draw_text(
+                    &mut buf,
+                    regular,
+                    &date_str,
+                    cx - 38.0 * s,
+                    height as f32 - 28.0 * s,
+                    13.0 * s,
+                    muted_col,
+                );
             } else {
                 draw_text(&mut buf, bold, "CLOCK", pad, pad, 11.0 * s, title_col);
                 let time_str = if cfg.use_24h {
@@ -402,62 +444,198 @@ pub fn render_widget_buffer(
                     now.format("%I:%M:%S %p").to_string()
                 };
                 let date_str = now.format("%A, %b %d, %Y").to_string();
-                draw_text(&mut buf, bold, &time_str, pad, pad + 20.0 * s, 38.0 * s, text_col);
-                draw_text(&mut buf, regular, &date_str, pad, pad + 72.0 * s, 14.0 * s, muted_col);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &time_str,
+                    pad,
+                    pad + 20.0 * s,
+                    38.0 * s,
+                    text_col,
+                );
+                draw_text(
+                    &mut buf,
+                    regular,
+                    &date_str,
+                    pad,
+                    pad + 72.0 * s,
+                    14.0 * s,
+                    muted_col,
+                );
             }
         }
         DesktopWidgetKind::SystemMonitor => {
-            draw_text(&mut buf, bold, "SYSTEM MONITOR", pad, pad, 11.0 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                "SYSTEM MONITOR",
+                pad,
+                pad,
+                11.0 * s,
+                title_col,
+            );
             let bar_w = width as f32 - pad * 2.0;
 
             let cpu_line = format!("CPU  {:.0}%", stats.cpu_usage_pct);
-            draw_text(&mut buf, bold, &cpu_line, pad, pad + 24.0 * s, 15.0 * s, text_col);
-            buf.draw_progress_bar(pad, pad + 46.0 * s, bar_w, 6.0 * s, stats.cpu_usage_pct, accent, op);
+            draw_text(
+                &mut buf,
+                bold,
+                &cpu_line,
+                pad,
+                pad + 24.0 * s,
+                15.0 * s,
+                text_col,
+            );
+            buf.draw_progress_bar(
+                pad,
+                pad + 46.0 * s,
+                bar_w,
+                6.0 * s,
+                stats.cpu_usage_pct,
+                accent,
+                op,
+            );
 
             let ram_line = format!(
                 "RAM  {:.1} / {:.1} GB ({:.0}%)",
                 stats.ram_used_gb, stats.ram_total_gb, stats.ram_pct
             );
-            draw_text(&mut buf, bold, &ram_line, pad, pad + 64.0 * s, 15.0 * s, text_col);
-            buf.draw_progress_bar(pad, pad + 86.0 * s, bar_w, 6.0 * s, stats.ram_pct, accent, op);
+            draw_text(
+                &mut buf,
+                bold,
+                &ram_line,
+                pad,
+                pad + 64.0 * s,
+                15.0 * s,
+                text_col,
+            );
+            buf.draw_progress_bar(
+                pad,
+                pad + 86.0 * s,
+                bar_w,
+                6.0 * s,
+                stats.ram_pct,
+                accent,
+                op,
+            );
 
             let gpu_pct = stats.gpu_usage_pct.unwrap_or(0.0);
             let gpu_line = match stats.gpu_usage_pct {
                 Some(g) => format!("GPU  {:.0}%", g),
                 None => "GPU  N/A".to_string(),
             };
-            draw_text(&mut buf, bold, &gpu_line, pad, pad + 104.0 * s, 15.0 * s, text_col);
+            draw_text(
+                &mut buf,
+                bold,
+                &gpu_line,
+                pad,
+                pad + 104.0 * s,
+                15.0 * s,
+                text_col,
+            );
             buf.draw_progress_bar(pad, pad + 126.0 * s, bar_w, 6.0 * s, gpu_pct, accent, op);
 
             let net_line = format!(
                 "NET  ↓ {:.0} KB/s   ↑ {:.0} KB/s",
                 stats.net_down_kbps, stats.net_up_kbps
             );
-            draw_text(&mut buf, regular, &net_line, pad, pad + 148.0 * s, 13.0 * s, muted_col);
+            draw_text(
+                &mut buf,
+                regular,
+                &net_line,
+                pad,
+                pad + 148.0 * s,
+                13.0 * s,
+                muted_col,
+            );
             let disk_line = format!(
                 "DISK {:.0}/{:.0} GB ({:.0}%)",
                 stats.disk_used_gb, stats.disk_total_gb, stats.disk_pct
             );
-            draw_text(&mut buf, regular, &disk_line, pad, pad + 168.0 * s, 13.0 * s, muted_col);
+            draw_text(
+                &mut buf,
+                regular,
+                &disk_line,
+                pad,
+                pad + 168.0 * s,
+                13.0 * s,
+                muted_col,
+            );
         }
         DesktopWidgetKind::Weather => {
             draw_text(&mut buf, bold, "WEATHER", pad, pad, 11.0 * s, title_col);
             if let Some(w) = &stats.weather {
                 let temp = format!("{:.1}°C", w.temp_c);
-                draw_text(&mut buf, bold, &temp, pad, pad + 20.0 * s, 36.0 * s, text_col);
-                draw_text(&mut buf, bold, &w.condition, pad, pad + 68.0 * s, 15.0 * s, text_col);
-                draw_text(&mut buf, regular, &w.city, pad, pad + 90.0 * s, 13.0 * s, muted_col);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &temp,
+                    pad,
+                    pad + 20.0 * s,
+                    36.0 * s,
+                    text_col,
+                );
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &w.condition,
+                    pad,
+                    pad + 68.0 * s,
+                    15.0 * s,
+                    text_col,
+                );
+                draw_text(
+                    &mut buf,
+                    regular,
+                    &w.city,
+                    pad,
+                    pad + 90.0 * s,
+                    13.0 * s,
+                    muted_col,
+                );
             } else {
-                draw_text(&mut buf, bold, "--.-°C", pad, pad + 20.0 * s, 36.0 * s, text_col);
-                draw_text(&mut buf, regular, "Fetching forecast…", pad, pad + 72.0 * s, 14.0 * s, muted_col);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    "--.-°C",
+                    pad,
+                    pad + 20.0 * s,
+                    36.0 * s,
+                    text_col,
+                );
+                draw_text(
+                    &mut buf,
+                    regular,
+                    "Fetching forecast…",
+                    pad,
+                    pad + 72.0 * s,
+                    14.0 * s,
+                    muted_col,
+                );
             }
         }
         DesktopWidgetKind::UptimeBattery => {
-            draw_text(&mut buf, bold, "UPTIME & POWER", pad, pad, 11.0 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                "UPTIME & POWER",
+                pad,
+                pad,
+                11.0 * s,
+                title_col,
+            );
             let hrs = stats.uptime_secs / 3600;
             let mins = (stats.uptime_secs % 3600) / 60;
             let uptime = format!("{}h {:02}m", hrs, mins);
-            draw_text(&mut buf, bold, &uptime, pad, pad + 22.0 * s, 30.0 * s, text_col);
+            draw_text(
+                &mut buf,
+                bold,
+                &uptime,
+                pad,
+                pad + 22.0 * s,
+                30.0 * s,
+                text_col,
+            );
 
             let power = match (stats.battery_pct, stats.on_battery) {
                 (Some(pct), Some(true)) => format!("Battery {}% · Discharging", pct),
@@ -465,9 +643,29 @@ pub fn render_widget_buffer(
                 (Some(pct), None) => format!("Battery {}%", pct),
                 _ => "Desktop · AC Power".to_string(),
             };
-            draw_text(&mut buf, regular, &power, pad, pad + 68.0 * s, 14.0 * s, muted_col);
-            let lock_hint = if cfg.locked { "Locked (click-through)" } else { "Drag to reposition" };
-            draw_text(&mut buf, regular, lock_hint, pad, pad + 90.0 * s, 12.0 * s, muted_col);
+            draw_text(
+                &mut buf,
+                regular,
+                &power,
+                pad,
+                pad + 68.0 * s,
+                14.0 * s,
+                muted_col,
+            );
+            let lock_hint = if cfg.locked {
+                "Locked (click-through)"
+            } else {
+                "Drag to reposition"
+            };
+            draw_text(
+                &mut buf,
+                regular,
+                lock_hint,
+                pad,
+                pad + 90.0 * s,
+                12.0 * s,
+                muted_col,
+            );
         }
     }
 
@@ -492,9 +690,9 @@ mod platform {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
         GetWindowRect, LoadCursorW, PeekMessageW, RegisterClassExW, SendMessageW,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
-        CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GWLP_USERDATA, HTCAPTION, HWND_BOTTOM, IDC_ARROW,
-        MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
-        ULW_ALPHA, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NCDESTROY, WNDCLASSEXW,
+        CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, IDC_ARROW, MSG,
+        PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+        WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_NCDESTROY, WM_NCLBUTTONDOWN, WNDCLASSEXW,
         WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
@@ -761,13 +959,14 @@ mod platform {
             };
 
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let hbitmap: HBITMAP = match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(bmp) => bmp,
-                Err(_) => {
-                    let _ = DeleteDC(mem_dc);
-                    return;
-                }
-            };
+            let hbitmap: HBITMAP =
+                match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                    Ok(bmp) => bmp,
+                    Err(_) => {
+                        let _ = DeleteDC(mem_dc);
+                        return;
+                    }
+                };
 
             if !bits.is_null() {
                 std::ptr::copy_nonoverlapping(buf.data.as_ptr(), bits as *mut u8, buf.data.len());
@@ -816,7 +1015,12 @@ mod platform {
             WM_LBUTTONDOWN => {
                 if !ptr.is_null() && !(*ptr).locked {
                     let _ = ReleaseCapture();
-                    let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                    let _ = SendMessageW(
+                        hwnd,
+                        WM_NCLBUTTONDOWN,
+                        WPARAM(HTCAPTION as usize),
+                        LPARAM(0),
+                    );
                     return LRESULT(0);
                 }
             }
@@ -910,12 +1114,19 @@ mod tests {
             let buf = render_widget_buffer(&cfg, &stats, &fonts);
             assert!(buf.width >= 200);
             assert!(buf.height >= 120);
-            assert_eq!(buf.data.len(), (buf.width as usize) * (buf.height as usize) * 4);
+            assert_eq!(
+                buf.data.len(),
+                (buf.width as usize) * (buf.height as usize) * 4
+            );
             // Center pixel must be non-transparent (glassmorphic background).
             let cx = (buf.width / 2) as usize;
             let cy = (buf.height / 2) as usize;
             let alpha = buf.data[(cy * buf.width as usize + cx) * 4 + 3];
-            assert!(alpha > 100, "expected opaque-ish center alpha for {:?}", kind);
+            assert!(
+                alpha > 100,
+                "expected opaque-ish center alpha for {:?}",
+                kind
+            );
         }
     }
 

@@ -103,9 +103,7 @@ impl TelemetrySampler {
 
     /// Sets the preferred city for weather lookup (`None` or empty uses IP geolocation).
     pub fn set_weather_city(&mut self, city: Option<String>) {
-        let normalized = city
-            .map(|c| c.trim().to_string())
-            .filter(|c| !c.is_empty());
+        let normalized = city.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
         if self.preferred_city != normalized {
             self.preferred_city = normalized;
             if let Ok(mut cache) = self.weather_cache.lock() {
@@ -169,11 +167,7 @@ impl TelemetrySampler {
         let gpu_usage_pct = self.gpu_usage.lock().ok().and_then(|g| *g);
 
         self.maybe_trigger_weather_fetch(now);
-        let weather = self
-            .weather_cache
-            .lock()
-            .ok()
-            .and_then(|c| c.stats.clone());
+        let weather = self.weather_cache.lock().ok().and_then(|c| c.stats.clone());
 
         SystemStats {
             cpu_usage_pct,
@@ -351,7 +345,11 @@ fn probe_gpu_utilization() -> Option<f32> {
 
     // Fallback: Windows PDH counter via typeperf (works for Intel/AMD/NVIDIA on Win10/11)
     if let Ok(output) = std::process::Command::new("typeperf")
-        .args([r"\GPU Engine(*engtype_3D)\Utilization Percentage", "-sc", "1"])
+        .args([
+            r"\GPU Engine(*engtype_3D)\Utilization Percentage",
+            "-sc",
+            "1",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
@@ -441,12 +439,16 @@ fn resolve_city_coords(agent: &ureq::Agent, city: &str) -> Option<(f64, f64, Str
 }
 
 fn parse_geojs_response(val: &serde_json::Value) -> Option<(f64, f64, String)> {
-    let lat = val
-        .get("latitude")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))?;
-    let lon = val
-        .get("longitude")
-        .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))?;
+    let lat = val.get("latitude").and_then(|v| {
+        v.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| v.as_f64())
+    })?;
+    let lon = val.get("longitude").and_then(|v| {
+        v.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| v.as_f64())
+    })?;
     let city = val
         .get("city")
         .and_then(|v| v.as_str())
@@ -472,7 +474,10 @@ fn parse_open_meteo_geocoding(val: &serde_json::Value) -> Option<(f64, f64, Stri
 fn parse_open_meteo_forecast(val: &serde_json::Value, city: &str) -> Option<WeatherStats> {
     let current = val.get("current")?;
     let temp_c = current.get("temperature_2m")?.as_f64()? as f32;
-    let code = current.get("weather_code").and_then(|v| v.as_u64()).unwrap_or(0);
+    let code = current
+        .get("weather_code")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let is_day = current.get("is_day").and_then(|v| v.as_u64()).unwrap_or(1) != 0;
 
     Some(WeatherStats {

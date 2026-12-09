@@ -19,6 +19,7 @@ mod desktop {
     mod overview;
     mod settings;
     mod theme;
+    mod widgets;
     use eframe::egui;
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +53,8 @@ mod desktop {
         auto_cycle_enabled: bool,
         auto_cycle_interval_secs: u64,
         auto_cycle_shuffle: bool,
+        widgets_config: wallpaper_core::WidgetOverlaySettings,
+        system_stats: wallpaper_core::SystemStats,
         last_updated: Option<Instant>,
     }
 
@@ -80,6 +83,7 @@ mod desktop {
         Library,
         Browse,
         Monitors,
+        Widgets,
         Appearance,
         Extension,
         Settings,
@@ -1353,6 +1357,9 @@ mod desktop {
                         if self.nav_tab(ui, Page::Monitors, "Monitors") {
                             self.page = Page::Monitors;
                         }
+                        if self.nav_tab(ui, Page::Widgets, "Widgets") {
+                            self.page = Page::Widgets;
+                        }
                         if self.nav_tab(ui, Page::Extension, "Extension") {
                             self.page = Page::Extension;
                         }
@@ -1571,6 +1578,7 @@ mod desktop {
                 Page::Library => self.render_library(ui, &snapshot),
                 Page::Browse => self.render_browse(ui, &snapshot),
                 Page::Monitors => self.render_monitors(ui, &snapshot),
+                Page::Widgets => self.render_widgets(ui, &snapshot),
                 Page::Appearance => self.render_appearance(ui),
                 Page::Extension => self.render_extension(ui, &snapshot),
                 Page::Settings => self.render_settings(ui, &snapshot),
@@ -1854,6 +1862,8 @@ mod desktop {
                                             auto_cycle_enabled: dash.auto_cycle_enabled,
                                             auto_cycle_interval_secs: dash.auto_cycle_interval_secs,
                                             auto_cycle_shuffle: dash.auto_cycle_shuffle,
+                                            widgets_config: dash.widgets_config,
+                                            system_stats: dash.system_stats,
                                             last_updated: Some(Instant::now()),
                                         };
                                         if let Ok(mut state) = snapshot.lock() {

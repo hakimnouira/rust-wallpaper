@@ -8,6 +8,7 @@ pub mod online;
 pub mod registration;
 pub mod runtime;
 pub mod supervisor;
+pub mod telemetry;
 pub mod widgets;
 pub mod workshop;
 
@@ -19,21 +20,26 @@ pub use library::{LibraryError, WallpaperLibrary};
 pub use online::{
     detect_media_extension_from_magic_bytes, download_online_file,
     download_online_file_cancellable, ensure_stream_file, fetch_thumbnail_bytes,
-    get_curated_live_streams, get_curated_video_wallpapers, resolve_direct_video_url,
-    resolve_web_media_info, resolve_web_media_info_with_cancel, resolve_web_media_info_with_policy,
-    search_wallhaven, LiveStream, OnlineError, OnlineWallpaper, ResolvedWebMedia,
+    get_curated_live_streams, get_curated_video_wallpapers, is_network_stream_url,
+    resolve_direct_video_url, resolve_web_media_info, resolve_web_media_info_with_cancel,
+    resolve_web_media_info_with_policy, search_wallhaven, LiveStream, OnlineError, OnlineWallpaper,
+    ResolvedWebMedia,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
+pub use telemetry::{SystemStats, TelemetrySampler, WeatherStats};
 use thiserror::Error;
 use uuid::Uuid;
-pub use widgets::{ensure_widget_file, get_builtin_widgets, InteractiveWidget};
+pub use widgets::{
+    ensure_widget_file, get_builtin_widgets, DesktopWidgetConfig, DesktopWidgetKind,
+    InteractiveWidget, WidgetOverlaySettings,
+};
 pub use workshop::{
     detect_steam_and_wallpaper_engine, fetch_steam_workshop_items, find_steam_installations,
-    find_steam_library_folders, get_curated_steam_workshop_items, parse_workshop_directory,
-    scan_wallpaper_engine_items, SteamEngineStatus, SteamWorkshopOnlineItem, WorkshopItem,
-    WALLPAPER_ENGINE_APP_ID,
+    find_steam_library_folders, get_curated_steam_workshop_items, import_workshop_folder,
+    parse_workshop_directory, scan_wallpaper_engine_items, SteamEngineStatus,
+    SteamWorkshopOnlineItem, WorkshopItem, WALLPAPER_ENGINE_APP_ID,
 };
 
 /// Stable identifier for an imported wallpaper.

@@ -18,7 +18,7 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// Maximum encoded envelope size (excluding the trailing newline).
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestEnvelope {
     pub protocol_version: u16,
     pub request_id: Uuid,
@@ -46,7 +46,7 @@ impl RequestEnvelope {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", content = "payload", rename_all = "snake_case")]
 pub enum Command {
     Ping,
@@ -150,6 +150,12 @@ pub enum Command {
         interval_secs: u64,
         shuffle: bool,
     },
+    /// Query persistent floating desktop widget overlay settings.
+    GetWidgetsConfig,
+    /// Update and persist floating desktop widget overlay settings.
+    SetWidgetsConfig(wallpaper_core::WidgetOverlaySettings),
+    /// Query the latest live system telemetry snapshot.
+    GetSystemStats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +210,10 @@ pub struct DashboardSnapshot {
     pub auto_cycle_interval_secs: u64,
     #[serde(default)]
     pub auto_cycle_shuffle: bool,
+    #[serde(default)]
+    pub widgets_config: wallpaper_core::WidgetOverlaySettings,
+    #[serde(default)]
+    pub system_stats: wallpaper_core::SystemStats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +296,8 @@ pub enum Response {
         version: String,
     },
     DashboardSnapshot(Box<DashboardSnapshot>),
+    WidgetsConfig(wallpaper_core::WidgetOverlaySettings),
+    SystemStats(wallpaper_core::SystemStats),
     Accepted,
     Error {
         code: ErrorCode,
@@ -520,6 +532,8 @@ mod tests {
             auto_cycle_enabled: false,
             auto_cycle_interval_secs: 900,
             auto_cycle_shuffle: true,
+            widgets_config: wallpaper_core::WidgetOverlaySettings::default(),
+            system_stats: wallpaper_core::SystemStats::default(),
         };
         let resp =
             ResponseEnvelope::new(Uuid::new_v4(), Response::DashboardSnapshot(Box::new(snap)));

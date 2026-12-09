@@ -217,6 +217,21 @@ impl DesktopApp {
                         }
                     }
                 }
+
+                if ui
+                    .button("Open Unpacked Folder")
+                    .on_hover_text("Opens the unpacked extension folder (use 'Load unpacked' in chrome://extensions if Chrome blocks external extensions)")
+                    .clicked()
+                {
+                    let unpacked_dir = wallpaper_windows::copy_extension_path_hint();
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(&unpacked_dir)
+                        .spawn();
+                    self.notice = format!(
+                        "Unpacked extension folder: {} (In chrome://extensions, enable Developer Mode and click 'Load unpacked')",
+                        unpacked_dir.display()
+                    );
+                }
             });
         });
 

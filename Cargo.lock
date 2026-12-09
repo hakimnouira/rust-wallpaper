@@ -2812,6 +2812,7 @@ name = "wallpaper-windows"
 version = "0.2.0"
 dependencies = [
  "ab_glyph",
+ "chrono",
  "image",
  "serde",
  "serde_json",

@@ -491,6 +491,10 @@ pub(super) fn dispatch_ipc(
     now: Instant,
     active_benchmark: &mut Option<ActiveBenchmark>,
     cache: &mut DaemonCache,
+    widgets_config: &mut wallpaper_core::WidgetOverlaySettings,
+    widget_overlay: &mut wallpaper_windows::WidgetOverlayManager,
+    system_stats: &std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
+    telemetry_sampler: &mut wallpaper_core::TelemetrySampler,
 ) -> wallpaper_protocol::ResponseEnvelope {
     use wallpaper_protocol::{
         BrowserInfo, Command, DashboardSnapshot, ErrorCode, Response, ResponseEnvelope,
@@ -949,6 +953,7 @@ pub(super) fn dispatch_ipc(
             let auto_cycle_interval_secs = cache.auto_cycle_interval_secs;
             let auto_cycle_shuffle = cache.auto_cycle_shuffle;
             let ext = cache.extension_status_cached();
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
 
             Response::DashboardSnapshot(Box::new(DashboardSnapshot {
                 monitors,
@@ -979,6 +984,8 @@ pub(super) fn dispatch_ipc(
                 auto_cycle_enabled,
                 auto_cycle_interval_secs,
                 auto_cycle_shuffle,
+                widgets_config: widgets_config.clone(),
+                system_stats: stats_snapshot,
             }))
         }
         Command::SetFavorite {
@@ -1021,6 +1028,27 @@ pub(super) fn dispatch_ipc(
             let _ = library.set_setting(ROTATION_AUTO_INTERVAL_KEY, &clamped_interval.to_string());
             let _ = library.set_setting(ROTATION_AUTO_SHUFFLE_KEY, if shuffle { "1" } else { "0" });
             Response::Accepted
+        }
+        Command::GetWidgetsConfig => Response::WidgetsConfig(widgets_config.clone()),
+        Command::SetWidgetsConfig(cfg) => {
+            if let Err(err) = cfg.save() {
+                warn!(%err, "Failed to persist widget overlay settings");
+            }
+            *widgets_config = cfg;
+            let city = widgets_config
+                .widgets
+                .iter()
+                .find(|w| w.kind == wallpaper_core::DesktopWidgetKind::Weather)
+                .map(|w| w.weather_city.trim().to_string())
+                .filter(|s| !s.is_empty());
+            telemetry_sampler.set_weather_city(city);
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            widget_overlay.sync(widgets_config, &stats_snapshot);
+            Response::WidgetsConfig(widgets_config.clone())
+        }
+        Command::GetSystemStats => {
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            Response::SystemStats(stats_snapshot)
         }
     };
 

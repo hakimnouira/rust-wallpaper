@@ -391,8 +391,8 @@ fn job_process_ids(job_handle: Option<isize>) -> HashSet<u32> {
         return pids;
     };
     const MAX_PIDS: usize = 64;
-    let buf_size =
-        std::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() + MAX_PIDS * std::mem::size_of::<usize>();
+    let buf_size = std::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()
+        + MAX_PIDS * std::mem::size_of::<usize>();
     let mut buf = vec![0u8; buf_size];
     unsafe {
         if QueryInformationJobObject(
@@ -438,8 +438,7 @@ fn find_chromium_hwnd(pid: u32, job_handle: Option<isize>, timeout: Duration) ->
             let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx<'_>) };
             let mut proc_id = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut proc_id)) };
-            if ctx.candidate_pids.contains(&proc_id) && unsafe { IsWindowVisible(hwnd) }.as_bool()
-            {
+            if ctx.candidate_pids.contains(&proc_id) && unsafe { IsWindowVisible(hwnd) }.as_bool() {
                 let mut class_buf = [0u16; 128];
                 let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
                 if class_len > 0 {

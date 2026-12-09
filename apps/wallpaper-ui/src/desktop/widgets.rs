@@ -61,33 +61,65 @@ fn open_preview_url(url: &str) {
 }
 
 impl DesktopApp {
-    pub(super) fn render_widgets(&mut self, ui: &mut egui::Ui, _snapshot: &Snapshot) {
+    pub(super) fn render_widgets(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
 
         let Ok(mut state) = tab_state().lock() else {
             ui.label("Unable to lock widget telemetry state.");
             return;
         };
-        state.refresh_if_due();
+        if !snapshot.connected {
+            state.refresh_if_due();
+        } else {
+            for remote in &snapshot.widgets_config.widgets {
+                if let Some(local) = state
+                    .settings
+                    .widgets
+                    .iter_mut()
+                    .find(|w| w.kind == remote.kind)
+                {
+                    local.x = remote.x;
+                    local.y = remote.y;
+                }
+            }
+        }
 
         let accent = accent_color(&self.theme);
-        let stats = state.stats.clone();
+        let stats = if snapshot.connected && snapshot.system_stats.cpu_cores > 0 {
+            snapshot.system_stats.clone()
+        } else {
+            state.stats.clone()
+        };
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.heading("Desktop Widgets & Live Telemetry");
-                ui.small("Minimalist Rainmeter-style transparent overlays & interactive HTML5 HUDs.");
+                ui.small(
+                    "Minimalist Rainmeter-style transparent overlays & interactive HTML5 HUDs.",
+                );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Reset Positions").clicked() {
                     state.settings.reset_positions();
                     let _ = state.settings.save();
+                    if snapshot.connected {
+                        self.send(
+                            Command::SetWidgetsConfig(state.settings.clone()),
+                            "Resetting widget overlay positions…",
+                        );
+                    }
                     self.notice = "Widget positions reset to defaults.".to_string();
                 }
                 if ui.button("Reset All Defaults").clicked() {
                     state.settings.reset_defaults();
                     state.sampler.set_weather_city(None);
                     let _ = state.settings.save();
+                    if snapshot.connected {
+                        self.send(
+                            Command::SetWidgetsConfig(state.settings.clone()),
+                            "Resetting widget overlay settings…",
+                        );
+                    }
                     self.notice = "Widget settings reset to defaults.".to_string();
                 }
             });
@@ -117,7 +149,10 @@ impl DesktopApp {
                             .strong()
                             .color(accent),
                     );
-                    ui.small(format!("{:.1} / {:.1} GB", stats.ram_used_gb, stats.ram_total_gb));
+                    ui.small(format!(
+                        "{:.1} / {:.1} GB",
+                        stats.ram_used_gb, stats.ram_total_gb
+                    ));
                 });
                 card_frame(&self.theme).show(&mut cols[2], |ui| {
                     ui.small("GPU & DISK");
@@ -125,7 +160,12 @@ impl DesktopApp {
                         .gpu_usage_pct
                         .map(|g| format!("{:.1}%", g))
                         .unwrap_or_else(|| "N/A".to_string());
-                    ui.label(egui::RichText::new(gpu_text).size(20.0).strong().color(accent));
+                    ui.label(
+                        egui::RichText::new(gpu_text)
+                            .size(20.0)
+                            .strong()
+                            .color(accent),
+                    );
                     ui.small(format!("Disk {:.0}% used", stats.disk_pct));
                 });
                 card_frame(&self.theme).show(&mut cols[3], |ui| {
@@ -137,7 +177,9 @@ impl DesktopApp {
                             .color(accent),
                     );
                     let power = match (stats.battery_pct, stats.on_battery) {
-                        (Some(pct), Some(true)) => format!("↑ {:.0} KB/s · {}% Bat", stats.net_up_kbps, pct),
+                        (Some(pct), Some(true)) => {
+                            format!("↑ {:.0} KB/s · {}% Bat", stats.net_up_kbps, pct)
+                        }
                         (Some(pct), _) => format!("↑ {:.0} KB/s · {}% AC", stats.net_up_kbps, pct),
                         _ => format!("↑ {:.0} KB/s · AC", stats.net_up_kbps),
                     };
@@ -163,7 +205,9 @@ impl DesktopApp {
 
             // --- Floating Desktop Overlays (4 widgets) ---
             ui.label(egui::RichText::new("Floating Desktop Overlays").strong());
-            ui.small("Transparent, always-on-desktop cards. Unlock to drag anywhere on your screen.");
+            ui.small(
+                "Transparent, always-on-desktop cards. Unlock to drag anywhere on your screen.",
+            );
             ui.add_space(6.0);
 
             let mut changed = false;
@@ -173,10 +217,15 @@ impl DesktopApp {
                 card_frame(&self.theme).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         changed |= ui
-                            .checkbox(&mut widget.enabled, egui::RichText::new(widget.kind.label()).strong())
+                            .checkbox(
+                                &mut widget.enabled,
+                                egui::RichText::new(widget.kind.label()).strong(),
+                            )
                             .changed();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            changed |= ui.checkbox(&mut widget.locked, "Lock Click-Through").changed();
+                            changed |= ui
+                                .checkbox(&mut widget.locked, "Lock Click-Through")
+                                .changed();
                             ui.small(format!("Pos ({}, {})", widget.x, widget.y));
                         });
                     });
@@ -197,8 +246,11 @@ impl DesktopApp {
                     match widget.kind {
                         DesktopWidgetKind::Clock => {
                             ui.horizontal(|ui| {
-                                changed |= ui.checkbox(&mut widget.use_24h, "24-Hour Format").changed();
-                                changed |= ui.checkbox(&mut widget.analog_clock, "Analog Clock").changed();
+                                changed |=
+                                    ui.checkbox(&mut widget.use_24h, "24-Hour Format").changed();
+                                changed |= ui
+                                    .checkbox(&mut widget.analog_clock, "Analog Clock")
+                                    .changed();
                             });
                         }
                         DesktopWidgetKind::Weather => {
@@ -222,6 +274,12 @@ impl DesktopApp {
             }
             if changed {
                 let _ = state.settings.save();
+                if snapshot.connected {
+                    self.send(
+                        Command::SetWidgetsConfig(state.settings.clone()),
+                        "Updating widget overlays…",
+                    );
+                }
             }
 
             ui.add_space(10.0);
@@ -230,7 +288,9 @@ impl DesktopApp {
 
             // --- Standalone HTML5 Interactive Wallpapers ---
             ui.label(egui::RichText::new("Standalone HTML5 Interactive Widgets").strong());
-            ui.small("Full-screen interactive Web/Canvas wallpapers rendered behind your desktop icons.");
+            ui.small(
+                "Full-screen interactive Web/Canvas wallpapers rendered behind your desktop icons.",
+            );
             ui.add_space(6.0);
 
             for html_widget in get_builtin_widgets() {
@@ -247,18 +307,30 @@ impl DesktopApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("Apply Wallpaper").color(egui::Color32::WHITE),
+                                        egui::RichText::new("Apply Wallpaper")
+                                            .color(egui::Color32::WHITE),
                                     )
                                     .fill(accent),
                                 )
                                 .clicked()
                             {
                                 if let Ok(path) = ensure_widget_file(&html_widget) {
-                                    let path_str = path.to_string_lossy().to_string();
-                                    self.pending_apply_source = Some(path_str.clone());
+                                    let source = if snapshot.connected {
+                                        path.file_name()
+                                            .map(|n| {
+                                                format!(
+                                                    "http://127.0.0.1:24242/web/widgets/{}",
+                                                    n.to_string_lossy()
+                                                )
+                                            })
+                                            .unwrap_or_else(|| path.to_string_lossy().to_string())
+                                    } else {
+                                        path.to_string_lossy().to_string()
+                                    };
+                                    self.pending_apply_source = Some(source.clone());
                                     self.send(
                                         Command::ImportWallpaper {
-                                            path: path_str,
+                                            path: source,
                                             title: Some(html_widget.title.clone()),
                                         },
                                         &format!("Applying '{}'…", html_widget.title),
@@ -267,7 +339,26 @@ impl DesktopApp {
                             }
                             if ui.button("Preview").clicked() {
                                 if let Ok(path) = ensure_widget_file(&html_widget) {
-                                    let url = format!("file:///{}", path.to_string_lossy().replace('\\', "/"));
+                                    let url = if snapshot.connected {
+                                        path.file_name()
+                                            .map(|n| {
+                                                format!(
+                                                    "http://127.0.0.1:24242/web/widgets/{}",
+                                                    n.to_string_lossy()
+                                                )
+                                            })
+                                            .unwrap_or_else(|| {
+                                                format!(
+                                                    "file:///{}",
+                                                    path.to_string_lossy().replace('\\', "/")
+                                                )
+                                            })
+                                    } else {
+                                        format!(
+                                            "file:///{}",
+                                            path.to_string_lossy().replace('\\', "/")
+                                        )
+                                    };
                                     open_preview_url(&url);
                                 }
                             }

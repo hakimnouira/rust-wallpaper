@@ -35,7 +35,11 @@ pub fn get_or_create_api_token() -> String {
 }
 
 /// Starts the embedded Web API HTTP server in a background thread.
-pub fn start(tx: SyncSender<PendingRequest>, port: u16) {
+pub fn start(
+    tx: SyncSender<PendingRequest>,
+    port: u16,
+    stats: std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
+) {
     std::thread::Builder::new()
         .name("wallpaper-web-api".into())
         .spawn(move || {
@@ -49,12 +53,16 @@ pub fn start(tx: SyncSender<PendingRequest>, port: u16) {
                     return;
                 }
             };
-            runtime.block_on(server_loop(tx, port));
+            runtime.block_on(server_loop(tx, port, stats));
         })
         .expect("failed to spawn Web API thread");
 }
 
-async fn server_loop(tx: SyncSender<PendingRequest>, port: u16) {
+async fn server_loop(
+    tx: SyncSender<PendingRequest>,
+    port: u16,
+    stats: std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
+) {
     let addr = format!("127.0.0.1:{port}");
     let listener = match TcpListener::bind(&addr).await {
         Ok(l) => {
@@ -71,8 +79,9 @@ async fn server_loop(tx: SyncSender<PendingRequest>, port: u16) {
         match listener.accept().await {
             Ok((stream, client_addr)) => {
                 let tx = tx.clone();
+                let stats = stats.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = handle_connection(stream, tx).await {
+                    if let Err(e) = handle_connection(stream, tx, stats).await {
                         tracing::debug!(%e, %client_addr, "Web API connection closed with error");
                     }
                 });
@@ -88,6 +97,7 @@ async fn server_loop(tx: SyncSender<PendingRequest>, port: u16) {
 async fn handle_connection(
     mut stream: TcpStream,
     tx: SyncSender<PendingRequest>,
+    stats: std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut buffer = Vec::with_capacity(4096);
     let mut temp = [0u8; 2048];
@@ -248,7 +258,7 @@ async fn handle_connection(
             handle_status(&mut stream, &tx).await?;
         }
         ("GET", "/api/system-stats") | ("GET", "/api/system-stats/") => {
-            handle_system_stats(&mut stream).await?;
+            handle_system_stats(&mut stream, &stats).await?;
         }
         ("GET", p) if p.starts_with("/web/streams/") => {
             handle_local_web_asset(&mut stream, "streams", &p["/web/streams/".len()..]).await?;
@@ -320,16 +330,10 @@ async fn handle_status(
 
 async fn handle_system_stats(
     stream: &mut TcpStream,
+    stats: &std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // Local fallback payload; integrator hooks live wallpaper_core::telemetry here.
-    let payload = serde_json::json!({
-        "cpu_percent": 0.0,
-        "memory_used_mb": 0,
-        "memory_total_mb": 0,
-        "gpu_percent": serde_json::Value::Null,
-        "active_wallpapers": 0,
-        "source": "fallback"
-    });
+    let snapshot = stats.read().map(|s| s.clone()).unwrap_or_default();
+    let payload = serde_json::to_value(&snapshot).unwrap_or_default();
     send_json_response(stream, 200, "OK", &payload).await
 }
 

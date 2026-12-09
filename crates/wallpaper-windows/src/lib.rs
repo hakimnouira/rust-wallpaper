@@ -13,17 +13,19 @@ pub mod mpv;
 pub mod policy;
 pub mod single_instance;
 pub mod web_player;
+pub mod widget_overlay;
 pub mod window;
 
 pub use autostart::{
     get_autostart_command, is_autostart_enabled, set_autostart, set_autostart_for,
 };
 pub use browser_extension::{
-    disable_extension, enable_browser_shortcut_integration, enable_extension, ensure_canonical_crx,
-    ensure_canonical_unpacked, find_crx_candidate, find_installed_browser, find_unpacked_candidate,
-    get_extension_status, is_browser_extension_registered, launch_browser_with_extension,
-    register_browser_extension, register_browser_extension_elevated, unregister_browser_extension,
-    BrowserDetection, ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION, UPDATE_URL,
+    copy_extension_path_hint, disable_extension, enable_browser_shortcut_integration,
+    enable_extension, ensure_canonical_crx, ensure_canonical_unpacked, find_crx_candidate,
+    find_installed_browser, find_unpacked_candidate, get_extension_status,
+    is_browser_extension_registered, launch_browser_with_extension, register_browser_extension,
+    register_browser_extension_elevated, unregister_browser_extension, BrowserDetection,
+    ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION, UPDATE_URL,
 };
 
 pub use desktop_host::{ensure_desktop_host, DesktopHost, DesktopHostDiagnostics, DesktopHostKind};
@@ -42,6 +44,7 @@ pub use single_instance::{
     focus_existing_ui_window, SingleInstanceGuard, SingleInstanceRole, UI_WINDOW_TITLE,
 };
 pub use web_player::{find_web_browser_executable, WebPlayer, WebPlayerError};
+pub use widget_overlay::WidgetOverlayManager;
 pub use window::WallpaperWindow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

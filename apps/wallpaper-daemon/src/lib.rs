@@ -265,8 +265,22 @@ pub fn run_daemon_with_options(
         let mut next_listener_attempt = Instant::now() + LISTENER_RETRY;
         let mut tracker = FullscreenTracker::new();
         let control_rx = spawn_control_reader();
+        let mut widgets_config = wallpaper_core::WidgetOverlaySettings::load();
+        let mut telemetry_sampler = wallpaper_core::TelemetrySampler::new();
+        let initial_city = widgets_config
+            .widgets
+            .iter()
+            .find(|w| w.kind == wallpaper_core::DesktopWidgetKind::Weather)
+            .map(|w| w.weather_city.trim().to_string())
+            .filter(|s| !s.is_empty());
+        telemetry_sampler.set_weather_city(initial_city);
+        let initial_stats = telemetry_sampler.sample();
+        let shared_stats = std::sync::Arc::new(std::sync::RwLock::new(initial_stats.clone()));
+        let mut widget_overlay = wallpaper_windows::WidgetOverlayManager::new();
+        widget_overlay.sync(&widgets_config, &initial_stats);
+
         let (ipc_tx, ipc_rx) = ipc::start();
-        web_api::start(ipc_tx.clone(), web_api::DEFAULT_PORT);
+        web_api::start(ipc_tx.clone(), web_api::DEFAULT_PORT, shared_stats.clone());
         // Keep startup responsive: scan disk and queue stale thumbnail work only after IPC is serving.
         pipeline::ExtractionPipeline::start_recovery(
             library.clone(),
@@ -299,6 +313,7 @@ pub fn run_daemon_with_options(
         let mut last_health = Instant::now();
         let mut last_refresh = Instant::now();
         let mut last_telemetry = Instant::now();
+        let mut last_widget_tick = Instant::now();
         let mut last_reconcile = Instant::now();
         let mut last_rotation = Instant::now();
         let mut active_benchmark: Option<ipc_commands::ActiveBenchmark> = None;
@@ -311,6 +326,19 @@ pub fn run_daemon_with_options(
         {
             if !manager.pump_messages() {
                 break;
+            }
+            widget_overlay.pump_messages();
+            let moved_widgets = widget_overlay.take_moved_positions();
+            if !moved_widgets.is_empty() {
+                for (kind, x, y) in moved_widgets {
+                    if let Some(w) = widgets_config.widgets.iter_mut().find(|w| w.kind == kind) {
+                        w.x = x;
+                        w.y = y;
+                    }
+                }
+                if let Err(err) = widgets_config.save() {
+                    warn!(%err, "Failed to save dragged widget positions");
+                }
             }
             let now = Instant::now();
 
@@ -337,6 +365,10 @@ pub fn run_daemon_with_options(
                     now,
                     &mut active_benchmark,
                     &mut daemon_cache,
+                    &mut widgets_config,
+                    &mut widget_overlay,
+                    &shared_stats,
+                    &mut telemetry_sampler,
                 );
                 let _ = pending.reply.send(response);
             }
@@ -508,6 +540,15 @@ pub fn run_daemon_with_options(
                 );
             }
 
+            if now.saturating_duration_since(last_widget_tick) >= Duration::from_secs(1) {
+                last_widget_tick = now;
+                let stats = telemetry_sampler.sample();
+                if let Ok(mut guard) = shared_stats.write() {
+                    *guard = stats.clone();
+                }
+                widget_overlay.sync(&widgets_config, &stats);
+            }
+
             if now.saturating_duration_since(last_telemetry) >= Duration::from_secs(10) {
                 last_telemetry = now;
                 // Keep the daemon loop non-blocking: detailed MPV telemetry performs several
@@ -541,6 +582,7 @@ pub fn run_daemon_with_options(
         }
 
         info!("Shutting down daemon");
+        widget_overlay.destroy_all();
         drop(listener);
         drop(manager);
         info!("Clean shutdown complete");
