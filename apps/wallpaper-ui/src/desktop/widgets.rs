@@ -3,7 +3,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wallpaper_core::telemetry::{SystemStats, TelemetrySampler};
 use wallpaper_core::widgets::{
-    ensure_widget_file, get_builtin_widgets, DesktopWidgetKind, WidgetOverlaySettings,
+    ensure_widget_file, get_builtin_widgets, DesktopWidgetKind, TodoItem, WidgetOverlaySettings,
+    WidgetThemePreset,
 };
 
 struct WidgetsTabState {
@@ -11,6 +12,7 @@ struct WidgetsTabState {
     stats: SystemStats,
     last_sample: Instant,
     settings: WidgetOverlaySettings,
+    new_todo_text: String,
 }
 
 impl WidgetsTabState {
@@ -28,6 +30,7 @@ impl WidgetsTabState {
             stats,
             last_sample: Instant::now(),
             settings,
+            new_todo_text: String::new(),
         }
     }
 
@@ -80,8 +83,14 @@ impl DesktopApp {
                 {
                     local.x = remote.x;
                     local.y = remote.y;
+                    local.locked = remote.locked;
                 }
             }
+            state.settings.auto_hide_clock_on_scene_clock =
+                snapshot.widgets_config.auto_hide_clock_on_scene_clock;
+            state.settings.theme_preset = snapshot.widgets_config.theme_preset;
+            state.settings.light_mode = snapshot.widgets_config.light_mode;
+            state.settings.snap_to_grid = snapshot.widgets_config.snap_to_grid;
         }
 
         let accent = accent_color(&self.theme);
@@ -122,7 +131,88 @@ impl DesktopApp {
                     }
                     self.notice = "Widget settings reset to defaults.".to_string();
                 }
+                let all_locked = state.settings.widgets.iter().all(|w| w.locked);
+                let lock_label = if all_locked {
+                    "🔓 Unlock All"
+                } else {
+                    "🔒 Lock All"
+                };
+                if ui.button(lock_label).clicked() {
+                    let target = !all_locked;
+                    for w in &mut state.settings.widgets {
+                        w.locked = target;
+                    }
+                    let _ = state.settings.save();
+                    if snapshot.connected {
+                        self.send(
+                            Command::SetWidgetsConfig(state.settings.clone()),
+                            if target {
+                                "Locking all desktop widgets…"
+                            } else {
+                                "Unlocking all desktop widgets…"
+                            },
+                        );
+                    }
+                    self.notice = if target {
+                        "All desktop widgets locked.".to_string()
+                    } else {
+                        "All desktop widgets unlocked — drag them on your desktop to reposition."
+                            .to_string()
+                    };
+                }
             });
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut global_changed = false;
+            ui.label("Style:");
+            for preset in WidgetThemePreset::ALL {
+                if ui
+                    .selectable_label(state.settings.theme_preset == preset, preset.label())
+                    .clicked()
+                {
+                    state.settings.theme_preset = preset;
+                    global_changed = true;
+                }
+            }
+            ui.separator();
+            global_changed |= ui
+                .checkbox(&mut state.settings.light_mode, "Light Mode")
+                .changed();
+            global_changed |= ui
+                .checkbox(&mut state.settings.snap_to_grid, "Snap to Grid (16px)")
+                .changed();
+            global_changed |= ui
+                .checkbox(
+                    &mut state.settings.auto_hide_clock_on_scene_clock,
+                    "Auto-hide Clock on 4K Scene",
+                )
+                .changed();
+            if global_changed {
+                let _ = state.settings.save();
+                if snapshot.connected {
+                    self.send(
+                        Command::SetWidgetsConfig(state.settings.clone()),
+                        "Updating widget theme & layout…",
+                    );
+                }
+            }
+            ui.separator();
+            let icons_btn_lbl = if snapshot.desktop_icons_hidden {
+                "👁 Show Desktop Icons"
+            } else {
+                "🙈 Hide Desktop Icons"
+            };
+            if ui.button(icons_btn_lbl).clicked() {
+                let next = !snapshot.desktop_icons_hidden;
+                self.send(
+                    Command::SetDesktopIconsHidden { hidden: next },
+                    if next {
+                        "Hiding desktop icons…"
+                    } else {
+                        "Showing desktop icons…"
+                    },
+                );
+            }
         });
         ui.add_space(10.0);
 
@@ -212,6 +302,7 @@ impl DesktopApp {
 
             let mut changed = false;
             let mut city_changed: Option<String> = None;
+            let mut new_todo_text = std::mem::take(&mut state.new_todo_text);
 
             for widget in &mut state.settings.widgets {
                 card_frame(&self.theme).show(ui, |ui| {
@@ -263,11 +354,139 @@ impl DesktopApp {
                                 }
                             });
                         }
-                        DesktopWidgetKind::SystemMonitor | DesktopWidgetKind::UptimeBattery => {}
+                        DesktopWidgetKind::SystemMonitor
+                        | DesktopWidgetKind::UptimeBattery
+                        | DesktopWidgetKind::StorageNetwork => {}
+                        DesktopWidgetKind::MediaPlayer => {
+                            ui.horizontal(|ui| {
+                                ui.small("Transport:");
+                                if ui.button("⏮ Prev").clicked() {
+                                    self.send(
+                                        Command::MediaControl {
+                                            action: "prev".into(),
+                                        },
+                                        "Previous track",
+                                    );
+                                }
+                                if ui.button("⏯ Play/Pause").clicked() {
+                                    self.send(
+                                        Command::MediaControl {
+                                            action: "play_pause".into(),
+                                        },
+                                        "Toggled media playback",
+                                    );
+                                }
+                                if ui.button("⏭ Next").clicked() {
+                                    self.send(
+                                        Command::MediaControl {
+                                            action: "next".into(),
+                                        },
+                                        "Next track",
+                                    );
+                                }
+                            });
+                        }
+                        DesktopWidgetKind::AudioVisualizer => {
+                            changed |= ui
+                                .checkbox(
+                                    &mut widget.visualizer_circular,
+                                    "Circular Radial Equalizer (uncheck for 24-Bar Spectrum)",
+                                )
+                                .changed();
+                        }
+                        DesktopWidgetKind::MiniCalendar => {
+                            changed |= ui
+                                .checkbox(&mut widget.week_starts_monday, "Week Starts on Monday")
+                                .changed();
+                        }
+                        DesktopWidgetKind::QuickNotes => {
+                            ui.label("Pinned Note:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut widget.notes_text)
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.add_space(4.0);
+                            let mut remove_idx: Option<usize> = None;
+                            for (idx, todo) in widget.todos.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    changed |= ui.checkbox(&mut todo.done, &todo.text).changed();
+                                    if ui.small_button("✕").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
+                            }
+                            if let Some(idx) = remove_idx {
+                                widget.todos.remove(idx);
+                                changed = true;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut new_todo_text)
+                                        .hint_text("New to-do item…")
+                                        .desired_width(180.0),
+                                );
+                                if ui.button("+ Add").clicked() && !new_todo_text.trim().is_empty()
+                                {
+                                    widget.todos.push(TodoItem {
+                                        text: new_todo_text.trim().to_string(),
+                                        done: false,
+                                    });
+                                    new_todo_text.clear();
+                                    changed = true;
+                                }
+                            });
+                        }
+                        DesktopWidgetKind::PomodoroTimer => {
+                            ui.horizontal(|ui| {
+                                ui.label("Focus (m):");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut widget.pomodoro_work_mins)
+                                            .range(1..=120),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                ui.label("Break (m):");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut widget.pomodoro_break_mins)
+                                            .range(1..=60),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                let tog_lbl = if widget.pomodoro_running {
+                                    "⏸ Pause"
+                                } else {
+                                    "▶ Start"
+                                };
+                                if ui.button(tog_lbl).clicked() {
+                                    widget.pomodoro_running = !widget.pomodoro_running;
+                                    changed = true;
+                                }
+                                if ui.button("↺ Reset").clicked() {
+                                    widget.pomodoro_running = false;
+                                    widget.pomodoro_is_break = false;
+                                    widget.pomodoro_remaining_secs =
+                                        widget.pomodoro_work_mins.max(1) * 60;
+                                    changed = true;
+                                }
+                            });
+                        }
                     }
                 });
                 ui.add_space(6.0);
             }
+            state.new_todo_text = new_todo_text;
 
             if let Some(city) = city_changed {
                 state.sampler.set_weather_city(Some(city));

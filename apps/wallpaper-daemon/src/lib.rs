@@ -289,7 +289,26 @@ pub fn run_daemon_with_options(
         let mut next_listener_attempt = Instant::now() + LISTENER_RETRY;
         let mut tracker = FullscreenTracker::new();
         let control_rx = spawn_control_reader();
+        wallpaper_windows::web_player::cleanup_stale_web_profiles();
         let mut widgets_config = wallpaper_core::WidgetOverlaySettings::load();
+        let media_monitor = wallpaper_windows::MediaSessionMonitor::new();
+        let audio_capture = wallpaper_windows::AudioVisualizerCapture::new();
+        media_monitor.set_enabled(
+            widgets_config
+                .get(wallpaper_core::DesktopWidgetKind::MediaPlayer)
+                .is_some_and(|w| w.enabled),
+        );
+        audio_capture.set_enabled(
+            widgets_config
+                .get(wallpaper_core::DesktopWidgetKind::AudioVisualizer)
+                .is_some_and(|w| w.enabled),
+        );
+        let mut icon_policy = ipc_commands::DesktopIconPolicy::load(&library);
+        if icon_policy.auto_hide_when_active && !manager.player_statuses().is_empty() {
+            if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
+                icon_policy.daemon_hid_icons = true;
+            }
+        }
         let mut telemetry_sampler = wallpaper_core::TelemetrySampler::new();
         let initial_city = widgets_config
             .widgets
@@ -301,7 +320,12 @@ pub fn run_daemon_with_options(
         let initial_stats = telemetry_sampler.sample();
         let shared_stats = std::sync::Arc::new(std::sync::RwLock::new(initial_stats.clone()));
         let mut widget_overlay = wallpaper_windows::WidgetOverlayManager::new();
-        widget_overlay.sync(&widgets_config, &initial_stats);
+        ipc_commands::sync_widgets_with_scene_clock(
+            &widgets_config,
+            manager.active_scene_has_clock(),
+            &mut widget_overlay,
+            &initial_stats,
+        );
 
         let (ipc_tx, ipc_rx) = ipc::start();
         web_api::start(ipc_tx.clone(), web_api::DEFAULT_PORT, shared_stats.clone());
@@ -338,6 +362,7 @@ pub fn run_daemon_with_options(
         let mut last_refresh = Instant::now();
         let mut last_telemetry = Instant::now();
         let mut last_widget_tick = Instant::now();
+        let mut last_viz_tick = Instant::now();
         let mut last_reconcile = Instant::now();
         let mut last_rotation = Instant::now();
         let mut active_benchmark: Option<ipc_commands::ActiveBenchmark> = None;
@@ -362,6 +387,63 @@ pub fn run_daemon_with_options(
                 }
                 if let Err(err) = widgets_config.save() {
                     warn!(%err, "Failed to save dragged widget positions");
+                }
+            }
+            let interactions = widget_overlay.poll_interactions();
+            if !interactions.is_empty() {
+                let mut cfg_dirty = false;
+                for act in interactions {
+                    match act {
+                        wallpaper_windows::widget_overlay::WidgetInteraction::MediaPrev => {
+                            media_monitor.send_command("prev");
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::MediaPlayPause => {
+                            media_monitor.send_command("play_pause");
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::MediaNext => {
+                            media_monitor.send_command("next");
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::PomodoroToggle => {
+                            if let Some(p) = widgets_config
+                                .get_mut(wallpaper_core::DesktopWidgetKind::PomodoroTimer)
+                            {
+                                p.pomodoro_running = !p.pomodoro_running;
+                                cfg_dirty = true;
+                            }
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::PomodoroReset => {
+                            if let Some(p) = widgets_config
+                                .get_mut(wallpaper_core::DesktopWidgetKind::PomodoroTimer)
+                            {
+                                p.pomodoro_running = false;
+                                p.pomodoro_is_break = false;
+                                p.pomodoro_remaining_secs = p.pomodoro_work_mins.max(1) * 60;
+                                cfg_dirty = true;
+                            }
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::TodoToggle(idx) => {
+                            if let Some(q) = widgets_config
+                                .get_mut(wallpaper_core::DesktopWidgetKind::QuickNotes)
+                            {
+                                if let Some(item) = q.todos.get_mut(idx) {
+                                    item.done = !item.done;
+                                    cfg_dirty = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if cfg_dirty {
+                    let _ = widgets_config.save();
+                    let stats = shared_stats.read().map(|s| s.clone()).unwrap_or_default();
+                    let media_snap = media_monitor.snapshot();
+                    ipc_commands::sync_widgets_with_scene_clock_media(
+                        &widgets_config,
+                        manager.active_scene_has_clock(),
+                        &mut widget_overlay,
+                        &stats,
+                        media_snap.art_rgba.as_ref(),
+                    );
                 }
             }
             let now = Instant::now();
@@ -393,6 +475,9 @@ pub fn run_daemon_with_options(
                     &mut widget_overlay,
                     &shared_stats,
                     &mut telemetry_sampler,
+                    &media_monitor,
+                    &audio_capture,
+                    &mut icon_policy,
                 );
                 let _ = pending.reply.send(response);
             }
@@ -566,11 +651,61 @@ pub fn run_daemon_with_options(
 
             if now.saturating_duration_since(last_widget_tick) >= Duration::from_secs(1) {
                 last_widget_tick = now;
-                let stats = telemetry_sampler.sample();
+                if let Some(p) =
+                    widgets_config.get_mut(wallpaper_core::DesktopWidgetKind::PomodoroTimer)
+                {
+                    if p.enabled && p.pomodoro_running {
+                        if p.pomodoro_remaining_secs > 1 {
+                            p.pomodoro_remaining_secs -= 1;
+                        } else {
+                            p.pomodoro_is_break = !p.pomodoro_is_break;
+                            p.pomodoro_remaining_secs = if p.pomodoro_is_break {
+                                p.pomodoro_break_mins.max(1) * 60
+                            } else {
+                                p.pomodoro_work_mins.max(1) * 60
+                            };
+                        }
+                        if p.pomodoro_remaining_secs % 15 == 0 {
+                            let _ = widgets_config.save();
+                        }
+                    }
+                }
+                let mut stats = telemetry_sampler.sample();
+                let media_snap = if widgets_config
+                    .get(wallpaper_core::DesktopWidgetKind::MediaPlayer)
+                    .is_some_and(|w| w.enabled)
+                {
+                    media_monitor.snapshot()
+                } else {
+                    Default::default()
+                };
+                stats.media = media_snap.info;
+                if audio_capture.is_enabled() {
+                    stats.audio_bars = audio_capture.bars();
+                }
                 if let Ok(mut guard) = shared_stats.write() {
                     *guard = stats.clone();
                 }
-                widget_overlay.sync(&widgets_config, &stats);
+                ipc_commands::sync_widgets_with_scene_clock_media(
+                    &widgets_config,
+                    manager.active_scene_has_clock(),
+                    &mut widget_overlay,
+                    &stats,
+                    media_snap.art_rgba.as_ref(),
+                );
+            } else if audio_capture.is_enabled()
+                && now.saturating_duration_since(last_viz_tick) >= Duration::from_millis(33)
+            {
+                last_viz_tick = now;
+                let bars = audio_capture.bars();
+                if let Ok(mut guard) = shared_stats.write() {
+                    guard.audio_bars = bars;
+                    widget_overlay.update_single_widget(
+                        &widgets_config,
+                        wallpaper_core::DesktopWidgetKind::AudioVisualizer,
+                        &guard,
+                    );
+                }
             }
 
             if now.saturating_duration_since(last_telemetry) >= Duration::from_secs(10) {
@@ -600,15 +735,20 @@ pub fn run_daemon_with_options(
                 info!("Scheduled run duration reached; shutting down");
                 break;
             }
-            // Most work is event-driven; a 50 ms idle wait keeps command latency responsive
-            // while avoiding roughly 60 wakeups per second when the desktop is quiet.
-            std::thread::sleep(Duration::from_millis(50));
+            // Most work is event-driven; use 25 ms when Audio Visualizer is active (~30 fps),
+            // otherwise 50 ms idle wait to minimize wakeups when the desktop is quiet.
+            let sleep_ms = if audio_capture.is_enabled() { 25 } else { 50 };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
         }
 
         info!("Shutting down daemon");
         widget_overlay.destroy_all();
+        if icon_policy.restore_on_exit && icon_policy.daemon_hid_icons {
+            let _ = wallpaper_windows::set_desktop_icons_hidden(false);
+        }
         drop(listener);
         drop(manager);
+        wallpaper_windows::web_player::cleanup_stale_web_profiles();
         info!("Clean shutdown complete");
     }
 

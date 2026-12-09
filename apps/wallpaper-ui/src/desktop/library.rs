@@ -1,5 +1,14 @@
 use super::*;
 
+fn scene_settings_cache() -> &'static std::sync::Mutex<
+    std::collections::HashMap<WallpaperId, wallpaper_core::SceneUserSettings>,
+> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<WallpaperId, wallpaper_core::SceneUserSettings>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn wallpaper_playing_monitors<'a>(snapshot: &'a Snapshot, source: &str) -> Vec<&'a str> {
     let target_path = std::path::Path::new(source);
     snapshot
@@ -896,6 +905,113 @@ impl DesktopApp {
 
                             ui.add_space(8.0);
                             ui.separator();
+
+                            let scene_dir_opt = std::path::Path::new(wp.source())
+                                .parent()
+                                .filter(|p| p.join("scene_bundle.json").is_file())
+                                .map(std::path::Path::to_path_buf);
+                            if let Some(scene_dir) = scene_dir_opt {
+                                ui.strong("🎨 4K Scene Settings (Native OpenGL 3.3)");
+                                ui.add_space(4.0);
+                                let mut scene_cfg = scene_settings_cache()
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut map| {
+                                        Some(
+                                            map.entry(wp.id)
+                                                .or_insert_with(|| {
+                                                    wallpaper_core::SceneUserSettings::load_from_scene_dir(&scene_dir)
+                                                })
+                                                .clone(),
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                let mut scene_changed = false;
+
+                                if ui
+                                    .checkbox(&mut scene_cfg.hour_format_12h, "12-hour Clock Format (AM/PM)")
+                                    .changed()
+                                {
+                                    scene_changed = true;
+                                }
+                                if ui
+                                    .checkbox(&mut scene_cfg.parallax_enabled, "Cursor Parallax")
+                                    .changed()
+                                {
+                                    scene_changed = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut scene_cfg.effect_speed, 0.25..=2.5)
+                                            .text("Effect Speed"),
+                                    )
+                                    .changed()
+                                {
+                                    scene_changed = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut scene_cfg.effect_intensity, 0.0..=2.0)
+                                            .text("Effect Intensity"),
+                                    )
+                                    .changed()
+                                {
+                                    scene_changed = true;
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.small("FPS Cap:");
+                                    for (lbl, val) in [
+                                        ("Auto", None),
+                                        ("30 fps", Some(30)),
+                                        ("60 fps", Some(60)),
+                                        ("120 fps", Some(120)),
+                                    ] {
+                                        if ui.selectable_label(scene_cfg.fps_cap == val, lbl).clicked() {
+                                            scene_cfg.fps_cap = val;
+                                            scene_changed = true;
+                                        }
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.small("Render Scale:");
+                                    for (lbl, sc) in [
+                                        ("75% (Eco)", 0.75f32),
+                                        ("85%", 0.85f32),
+                                        ("100% (4K)", 1.0f32),
+                                    ] {
+                                        let active = (scene_cfg.render_scale - sc).abs() < 0.03;
+                                        if ui.selectable_label(active, lbl).clicked() {
+                                            scene_cfg.render_scale = sc;
+                                            scene_changed = true;
+                                        }
+                                    }
+                                });
+                                if ui
+                                    .checkbox(
+                                        &mut scene_cfg.use_browser_fallback,
+                                        "Use Browser Fallback (Chromium Kiosk)",
+                                    )
+                                    .changed()
+                                {
+                                    scene_changed = true;
+                                }
+                                if scene_changed {
+                                    if let Ok(mut map) = scene_settings_cache().lock() {
+                                        map.insert(wp.id, scene_cfg.clone());
+                                    }
+                                    let _ = scene_cfg.save_to_scene_dir(&scene_dir);
+                                    self.send(
+                                        Command::SetSceneSettings {
+                                            wallpaper_id: wp.id,
+                                            settings: scene_cfg,
+                                        },
+                                        "Updating 4K scene settings…",
+                                    );
+                                }
+
+                                ui.add_space(8.0);
+                                ui.separator();
+                            }
 
                             // Resource Usage & 10s Benchmark
                             ui.strong("⚡ Resource Usage (10s Benchmark)");

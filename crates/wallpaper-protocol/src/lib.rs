@@ -156,6 +156,30 @@ pub enum Command {
     SetWidgetsConfig(wallpaper_core::WidgetOverlaySettings),
     /// Query the latest live system telemetry snapshot.
     GetSystemStats,
+    /// Query per-scene live settings (`scene_settings.json`) for a 4K Scene wallpaper.
+    GetSceneSettings {
+        wallpaper_id: WallpaperId,
+    },
+    /// Update and persist per-scene live settings (`scene_settings.json`) for a 4K Scene wallpaper.
+    SetSceneSettings {
+        wallpaper_id: WallpaperId,
+        settings: wallpaper_core::SceneUserSettings,
+    },
+    /// Show or hide Windows desktop icons (`SHELLDLL_DefView` / `SysListView32`).
+    SetDesktopIconsHidden {
+        hidden: bool,
+    },
+    /// Query current desktop icons visibility and policy.
+    GetDesktopIconsState,
+    /// Configure desktop icon auto-hide & exit-restore policy.
+    SetDesktopIconsPolicy {
+        auto_hide_when_active: bool,
+        restore_on_exit: bool,
+    },
+    /// Send a media transport command (`play_pause`, `next`, `prev`) via Windows GSMTC.
+    MediaControl {
+        action: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +238,12 @@ pub struct DashboardSnapshot {
     pub widgets_config: wallpaper_core::WidgetOverlaySettings,
     #[serde(default)]
     pub system_stats: wallpaper_core::SystemStats,
+    #[serde(default)]
+    pub desktop_icons_hidden: bool,
+    #[serde(default)]
+    pub desktop_icons_auto_hide: bool,
+    #[serde(default)]
+    pub desktop_icons_restore_on_exit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +328,12 @@ pub enum Response {
     DashboardSnapshot(Box<DashboardSnapshot>),
     WidgetsConfig(wallpaper_core::WidgetOverlaySettings),
     SystemStats(wallpaper_core::SystemStats),
+    SceneSettings(wallpaper_core::SceneUserSettings),
+    DesktopIconsState {
+        hidden: bool,
+        auto_hide_when_active: bool,
+        restore_on_exit: bool,
+    },
     Accepted,
     Error {
         code: ErrorCode,
@@ -534,11 +570,26 @@ mod tests {
             auto_cycle_shuffle: true,
             widgets_config: wallpaper_core::WidgetOverlaySettings::default(),
             system_stats: wallpaper_core::SystemStats::default(),
+            desktop_icons_hidden: false,
+            desktop_icons_auto_hide: false,
+            desktop_icons_restore_on_exit: true,
         };
         let resp =
             ResponseEnvelope::new(Uuid::new_v4(), Response::DashboardSnapshot(Box::new(snap)));
         let encoded = serde_json::to_vec(&resp).unwrap();
         let decoded: ResponseEnvelope = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(decoded, resp);
+
+        let scene_req = RequestEnvelope::new(Command::SetSceneSettings {
+            wallpaper_id: WallpaperId::new(),
+            settings: wallpaper_core::SceneUserSettings {
+                fps_cap: Some(30),
+                render_scale: 0.75,
+                ..Default::default()
+            },
+        });
+        let s_enc = serde_json::to_vec(&scene_req).unwrap();
+        let s_dec: RequestEnvelope = serde_json::from_slice(&s_enc).unwrap();
+        assert_eq!(s_dec, scene_req);
     }
 }

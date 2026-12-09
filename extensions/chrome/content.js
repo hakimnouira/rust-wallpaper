@@ -1098,6 +1098,32 @@
       }
     }
 
+    // 3c. MoeWalls / MyLiveWallpapers / MotionBGs / Wallhaven
+    const hostLower = window.location.hostname.toLowerCase();
+    if (
+      hostLower.includes("moewalls.com") ||
+      hostLower.includes("mylivewallpapers.com") ||
+      hostLower.includes("motionbgs.com")
+    ) {
+      const dlLinks = document.querySelectorAll(
+        "a[href*='.mp4'], a[href*='.zip'], a[href*='download'], a.download-button, a.btn-download"
+      );
+      dlLinks.forEach((a) => {
+        if (a.href && /^https?:\/\//i.test(a.href)) {
+          const h1 = document.querySelector("h1") || document.querySelector(".entry-title");
+          const title = (h1 && h1.textContent && h1.textContent.trim()) || document.title;
+          const kind = a.href.toLowerCase().includes(".zip") ? "zip" : "video";
+          addItem(a.href, title, kind, hostLower);
+        }
+      });
+    } else if (hostLower.includes("wallhaven.cc")) {
+      const fullImg = document.querySelector("img#wallpaper");
+      if (fullImg && fullImg.src && /^https?:\/\//i.test(fullImg.src)) {
+        const title = fullImg.alt || document.title || "Wallhaven Wallpaper";
+        addItem(fullImg.src, title, "image", "wallhaven");
+      }
+    }
+
     // 4. OpenGraph / Twitter / JSON-LD media
     const ogVideo = document.querySelectorAll(
       'meta[property="og:video"], meta[property="og:video:secure_url"], meta[name="twitter:player:stream"]'
@@ -1242,6 +1268,72 @@
     parent.parentElement.insertBefore(rwBtn, parent.nextSibling);
   }
 
+  function scanWallpaperSites() {
+    const host = window.location.hostname.toLowerCase();
+    if (document.getElementById("RustWallpaperSiteActionBtn")) return;
+
+    let targetUrl = null;
+    let anchor = null;
+    let defaultTitle = "Live Wallpaper";
+
+    if (
+      host.includes("moewalls.com") ||
+      host.includes("mylivewallpapers.com") ||
+      host.includes("motionbgs.com")
+    ) {
+      const dl =
+        document.querySelector("a[href*='.mp4']") ||
+        document.querySelector("a[href*='.zip']") ||
+        document.querySelector("a.download-button, a.btn-download, a[download]");
+      const vid = document.querySelector("video source, video");
+      targetUrl = (dl && dl.href) || (vid && (vid.currentSrc || vid.src)) || null;
+      anchor = dl || document.querySelector("main h1, h1, .entry-title");
+      const h1 = document.querySelector("h1, .entry-title");
+      defaultTitle = (h1 && h1.textContent && h1.textContent.trim()) || document.title;
+    } else if (host.includes("wallhaven.cc")) {
+      const fullImg = document.querySelector("img#wallpaper");
+      if (fullImg && fullImg.src && /^https?:\/\//i.test(fullImg.src)) {
+        targetUrl = fullImg.src;
+        anchor = document.querySelector(".sidebar-section, #wallpaper-info, aside");
+        defaultTitle = fullImg.alt || document.title || "Wallhaven 4K Wallpaper";
+      }
+    }
+
+    if (!targetUrl || !anchor || !anchor.parentElement) return;
+    const btn = createActionLinkButton(
+      "button",
+      "RustWallpaperSiteActionBtn",
+      "rust-wp-desktophut-action-btn",
+      "Set in RustWallpaper"
+    );
+    btn.dataset.defaultLabel = "Set in RustWallpaper";
+    btn.title = "Send directly to RustWallpaper";
+    btn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showStatus(btn, "Sending...", null);
+      try {
+        const response = await chrome.runtime.sendMessage({
+          action: "SET_WALLPAPER",
+          url: targetUrl,
+          title: defaultTitle,
+          fromPage: true,
+        });
+        if (response && response.success) {
+          showStatus(btn, successLabel(response.data), true);
+        } else if (response && response.daemonOffline) {
+          showStatus(btn, "App Offline", false);
+          daemonOnline = false;
+        } else {
+          showStatus(btn, failureLabel(response), false);
+        }
+      } catch (_) {
+        showStatus(btn, "Offline", false);
+      }
+    });
+    anchor.parentElement.insertBefore(btn, anchor.nextSibling);
+  }
+
   // --- Main Batched Scan ---
 
   async function scanAll() {
@@ -1260,6 +1352,7 @@
       await processInBatches(images, attachBadgeToImage);
 
       scanDesktopHut();
+      scanWallpaperSites();
       await scanSteamWorkshop();
       await scanPinterest();
       await scanTikTok();

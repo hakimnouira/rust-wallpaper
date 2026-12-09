@@ -95,6 +95,7 @@ pub struct WallpaperManager {
     players: HashMap<String, MpvPlayer>,
     static_players: HashMap<String, u64>,
     web_players: HashMap<String, crate::web_player::WebPlayer>,
+    scene_players: HashMap<String, crate::scene_player::NativeScenePlayer>,
     active_sources: HashMap<String, (PathBuf, PlaybackConfig)>,
     backoffs: HashMap<String, ProcessBackoff>,
     disconnected_failed_players: HashSet<String>,
@@ -116,6 +117,7 @@ impl WallpaperManager {
             players: HashMap::new(),
             static_players: HashMap::new(),
             web_players: HashMap::new(),
+            scene_players: HashMap::new(),
             active_sources: HashMap::new(),
             backoffs: HashMap::new(),
             disconnected_failed_players: HashSet::new(),
@@ -325,6 +327,9 @@ impl WallpaperManager {
                     {
                         info!(device = %dev, "Updating monitor geometry");
                         existing.update_geometry(client_x, client_y, monitor.width, monitor.height);
+                        if let Some(scene) = self.scene_players.get(&dev) {
+                            scene.resize(monitor.width, monitor.height);
+                        }
                     }
                 } else {
                     // Window missing (e.g. initial attach, reconnected monitor, or recreated host)
@@ -531,6 +536,9 @@ impl WallpaperManager {
             if let Some(mut existing_web) = self.web_players.remove(device) {
                 let _ = existing_web.stop();
             }
+            if let Some(mut existing_scene) = self.scene_players.remove(device) {
+                existing_scene.stop();
+            }
 
             let win = self
                 .windows
@@ -692,6 +700,9 @@ impl WallpaperManager {
         for player in self.web_players.values_mut() {
             player.pause();
         }
+        for scene in self.scene_players.values() {
+            scene.pause();
+        }
         for (dev, player) in &self.players {
             if let Err(err) = player.queue_state_command(
                 &[
@@ -712,6 +723,9 @@ impl WallpaperManager {
             if let Some(win) = self.windows.get(dev) {
                 player.resume(win.width, win.height);
             }
+        }
+        for scene in self.scene_players.values() {
+            scene.resume();
         }
         for (dev, player) in &self.players {
             if let Err(err) = player.queue_state_command(
@@ -779,6 +793,9 @@ impl WallpaperManager {
         }
         for (_, mut wp) in self.web_players.drain() {
             let _ = wp.stop();
+        }
+        for (_, mut sp) in self.scene_players.drain() {
+            sp.stop();
         }
         for (dev, win) in &self.windows {
             if dev != SPAN_DEVICE_NAME {
@@ -861,6 +878,9 @@ impl WallpaperManager {
         if let Some(mut existing_web) = self.web_players.remove(device) {
             let _ = existing_web.stop();
         }
+        if let Some(mut existing_scene) = self.scene_players.remove(device) {
+            existing_scene.stop();
+        }
         self.active_sources.remove(device);
 
         let (wid, w, h) = {
@@ -876,6 +896,127 @@ impl WallpaperManager {
         self.web_players.insert(device.to_string(), player);
         info!(device = %device, source = %source, "Interactive web wallpaper player attached to display");
         Ok(())
+    }
+
+    /// Plays a compiled 4K `scene.pkg` wallpaper natively using OpenGL 3.3 (`NativeScenePlayer`).
+    pub fn play_scene_on_monitor(
+        &mut self,
+        device: &str,
+        scene_dir: &Path,
+        config: &PlaybackConfig,
+    ) -> Result<(), WallpaperManagerError> {
+        {
+            let win = self
+                .windows
+                .get(device)
+                .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            win.show();
+        }
+
+        if let Some(mut existing) = self.players.remove(device) {
+            let _ = existing.stop();
+        }
+        if self.static_players.remove(device).is_some() {
+            if let Some(win) = self.windows.get_mut(device) {
+                win.clear_static_image();
+            }
+        }
+        if let Some(mut existing_web) = self.web_players.remove(device) {
+            let _ = existing_web.stop();
+        }
+        if let Some(mut existing_scene) = self.scene_players.remove(device) {
+            existing_scene.stop();
+        }
+
+        let (wid, w, h) = {
+            let win = self
+                .windows
+                .get(device)
+                .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            (win.hwnd.0 as isize, win.width, win.height)
+        };
+
+        let render_scale = Self::scale_for_quality(config.quality);
+        let player = crate::scene_player::NativeScenePlayer::launch(
+            wid,
+            w,
+            h,
+            scene_dir,
+            config.mute,
+            (config.volume as f32) / 100.0,
+            config.target_fps,
+            render_scale,
+        )
+        .map_err(|e| WallpaperManagerError::Player(MpvError::Player(e)))?;
+
+        self.active_sources.insert(
+            device.to_string(),
+            (scene_dir.join("index.html"), config.clone()),
+        );
+        self.scene_players.insert(device.to_string(), player);
+        info!(
+            device = %device,
+            scene_dir = %scene_dir.display(),
+            "Native OpenGL 3.3 4K scene renderer attached to display"
+        );
+        Ok(())
+    }
+
+    /// Returns `true` if any active native 4K scene on any monitor has a built-in live clock.
+    pub fn active_scene_has_clock(&self) -> bool {
+        self.scene_players.values().any(|s| s.has_clock())
+    }
+
+    /// Maps a global `VideoQuality` preset to a native 4K scene FBO render scale.
+    pub fn scale_for_quality(quality: wallpaper_core::VideoQuality) -> f32 {
+        match quality {
+            wallpaper_core::VideoQuality::Fast => 0.75,
+            wallpaper_core::VideoQuality::Balanced => 0.85,
+            wallpaper_core::VideoQuality::High => 1.0,
+        }
+    }
+
+    /// Live-updates scene performance caps across all active native 4K scene renderers.
+    pub fn apply_scene_performance(&mut self, fps_cap: Option<u32>, render_scale: f32) {
+        let clamped = render_scale.clamp(0.5, 1.0);
+        for scene in self.scene_players.values() {
+            scene.update_performance(fps_cap, clamped);
+        }
+    }
+
+    /// Live-updates per-scene settings on any active monitor running `scene_dir`.
+    pub fn update_scene_settings_for_dir(
+        &mut self,
+        scene_dir: &Path,
+        settings: &wallpaper_core::SceneUserSettings,
+    ) {
+        let index_path = scene_dir.join("index.html");
+        let matching_devices: Vec<String> = self
+            .active_sources
+            .iter()
+            .filter_map(|(dev, (p, _))| {
+                if p == &index_path {
+                    Some(dev.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for dev in matching_devices {
+            if settings.use_browser_fallback {
+                if self.scene_players.contains_key(&dev) {
+                    let url = index_path.to_string_lossy().to_string();
+                    let _ = self.play_web_on_monitor(&dev, &url);
+                }
+            } else if let Some(scene) = self.scene_players.get(&dev) {
+                scene.update_scene_settings(settings.clone());
+            } else if self.web_players.contains_key(&dev) {
+                if let Some((_, cfg)) = self.active_sources.get(&dev).cloned() {
+                    let _ = self.play_scene_on_monitor(&dev, scene_dir, &cfg);
+                }
+            }
+        }
     }
 
     /// Pauses a specific video or web wallpaper player.
@@ -894,6 +1035,9 @@ impl WallpaperManager {
         }
         if let Some(web) = self.web_players.get_mut(device) {
             web.pause();
+        }
+        if let Some(scene) = self.scene_players.get(device) {
+            scene.pause();
         }
     }
 
@@ -918,10 +1062,17 @@ impl WallpaperManager {
         {
             web.resume(win.width, win.height);
         }
+        if let Some(scene) = self.scene_players.get(device) {
+            scene.resume();
+        }
     }
 
     /// Queues volume changes for all players without waiting on their IPC pipes.
     pub fn set_volume_all(&mut self, volume: u32) {
+        let vol_f = (volume.min(100) as f32) / 100.0;
+        for scene in self.scene_players.values() {
+            scene.set_volume(vol_f);
+        }
         for (dev, player) in &self.players {
             if let Err(err) =
                 player.queue_property_command("volume", serde_json::json!(volume.min(100)))
@@ -933,6 +1084,9 @@ impl WallpaperManager {
 
     /// Queues mute changes for all players without waiting on their IPC pipes.
     pub fn set_mute_all(&mut self, muted: bool) {
+        for scene in self.scene_players.values() {
+            scene.set_muted(muted);
+        }
         for (dev, player) in &self.players {
             if let Err(err) = player.queue_property_command("mute", serde_json::json!(muted)) {
                 warn!(device = %dev, %err, "Failed to queue mute update");
@@ -947,6 +1101,10 @@ impl WallpaperManager {
         if self.static_players.contains_key(device) {
             return Ok(());
         }
+        if let Some(scene) = self.scene_players.get(device) {
+            scene.set_volume((volume.min(100) as f32) / 100.0);
+            return Ok(());
+        }
         self.players
             .get(device)
             .ok_or_else(|| format!("no active player on {device}"))?
@@ -959,6 +1117,13 @@ impl WallpaperManager {
             if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
                 cfg.mute = muted;
             }
+            return Ok(());
+        }
+        if let Some(scene) = self.scene_players.get(device) {
+            if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
+                cfg.mute = muted;
+            }
+            scene.set_muted(muted);
             return Ok(());
         }
         let needs_relaunch = !muted && self.players.get(device).is_some_and(|p| p.audio_disabled());
@@ -1015,6 +1180,10 @@ impl WallpaperManager {
             let _ = web.stop();
         }
         self.web_players.clear();
+        for scene in self.scene_players.values_mut() {
+            scene.stop();
+        }
+        self.scene_players.clear();
 
         let failed_ids: Vec<&str> = summary.failed.iter().map(|(d, _)| d.as_str()).collect();
         if summary.failed.is_empty() {
@@ -1070,6 +1239,23 @@ impl WallpaperManager {
                 ));
             }
         }
+        let scene_count = self.scene_players.len().max(1) as u64;
+        for (device, scene) in &self.scene_players {
+            if !self.players.contains_key(device) {
+                list.push((
+                    device.clone(),
+                    "rust-gl-scene".to_string(),
+                    if scene.is_paused() {
+                        PlaybackState::Paused
+                    } else if scene.is_alive() {
+                        PlaybackState::Playing
+                    } else {
+                        PlaybackState::Stopped
+                    },
+                    scene.memory_bytes() / scene_count,
+                ));
+            }
+        }
         list
     }
 
@@ -1078,6 +1264,7 @@ impl WallpaperManager {
         self.players
             .get(device)
             .map(|p| p.get_memory_bytes())
+            .or_else(|| self.scene_players.get(device).map(|s| s.memory_bytes()))
             .or_else(|| self.web_players.get(device).map(|w| w.get_memory_bytes()))
             .unwrap_or(0)
     }
@@ -1173,7 +1360,11 @@ impl WallpaperManager {
             }
 
             // Only check/recover if there is an active configured source for this device
-            if !self.active_sources.contains_key(&dev) || self.static_players.contains_key(&dev) {
+            if !self.active_sources.contains_key(&dev)
+                || self.static_players.contains_key(&dev)
+                || self.scene_players.contains_key(&dev)
+                || self.web_players.contains_key(&dev)
+            {
                 continue;
             }
 
@@ -1457,6 +1648,15 @@ impl WallpaperManager {
     }
 }
 
+fn is_compiled_scene_source(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("index.html"))
+        && path
+            .parent()
+            .is_some_and(|p| p.join("scene_bundle.json").is_file())
+}
+
 fn is_web_wallpaper_source(path: &Path) -> bool {
     let s = path.to_string_lossy();
     if wallpaper_core::online::is_network_stream_url(&s) {
@@ -1477,6 +1677,23 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
         assignment: &wallpaper_core::monitors::Assignment,
     ) -> Result<(), wallpaper_core::monitors::StartError> {
         let source_str = assignment.video_path.to_string_lossy();
+        if is_compiled_scene_source(&assignment.video_path) {
+            if let Some(scene_dir) = assignment.video_path.parent() {
+                let settings = wallpaper_core::SceneUserSettings::load_from_scene_dir(scene_dir);
+                if !settings.use_browser_fallback {
+                    match self.play_scene_on_monitor(device, scene_dir, &assignment.config) {
+                        Ok(()) => return Ok(()),
+                        Err(err) => {
+                            warn!(
+                                device = %device,
+                                %err,
+                                "Native OpenGL 3.3 scene renderer failed; falling back to WebPlayer"
+                            );
+                        }
+                    }
+                }
+            }
+        }
         if is_web_wallpaper_source(&assignment.video_path) {
             return self
                 .play_web_on_monitor(device, &source_str)
@@ -1513,6 +1730,9 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
         if let Some(mut web) = self.web_players.remove(device) {
             let _ = web.stop();
         }
+        if let Some(mut scene) = self.scene_players.remove(device) {
+            scene.stop();
+        }
         self.active_sources.remove(device);
         self.backoffs.remove(device);
         self.disconnected_failed_players.remove(device);
@@ -1532,6 +1752,26 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                 uptime: None,
                 memory_bytes: *mem_bytes,
                 process_alive: Signal::from_bool(true),
+                recovery: None,
+            });
+        }
+        let scene_count = self.scene_players.len().max(1) as u64;
+        for (device, scene) in &self.scene_players {
+            if self.players.contains_key(device) || self.static_players.contains_key(device) {
+                continue;
+            }
+            reports.push(PlayerReport {
+                device: device.clone(),
+                state: if scene.is_paused() {
+                    PlaybackState::Paused
+                } else if scene.is_alive() {
+                    PlaybackState::Playing
+                } else {
+                    PlaybackState::Stopped
+                },
+                uptime: None,
+                memory_bytes: scene.memory_bytes() / scene_count,
+                process_alive: Signal::from_bool(scene.is_alive()),
                 recovery: None,
             });
         }

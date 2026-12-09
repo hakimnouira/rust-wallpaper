@@ -54,6 +54,9 @@ mod desktop {
         auto_cycle_shuffle: bool,
         widgets_config: wallpaper_core::WidgetOverlaySettings,
         system_stats: wallpaper_core::SystemStats,
+        desktop_icons_hidden: bool,
+        desktop_icons_auto_hide: bool,
+        desktop_icons_restore_on_exit: bool,
         last_updated: Option<Instant>,
     }
 
@@ -207,12 +210,13 @@ mod desktop {
         pending_delete_wallpaper: Option<(WallpaperId, String)>,
         tray_rx: crate::tray::TrayReceiver,
         tray_icon: Option<crate::tray::TrayIcon>,
-        last_tray_state: Option<(bool, bool, PerformanceProfile)>,
+        last_tray_state: Option<(bool, bool, PerformanceProfile, bool, bool)>,
         quitting: bool,
         quit_after: Option<Instant>,
         window_visible: bool,
         visibility_flag: Arc<AtomicBool>,
         autostart_enabled: bool,
+        autostart_delay_secs: u32,
         direct_url_input: String,
         pending_apply_download_id: Option<String>,
         auto_cycle_enabled: bool,
@@ -234,6 +238,7 @@ mod desktop {
         pub(crate) hotkey_next_char: String,
         pub(crate) hotkey_pause_char: String,
         pub(crate) hotkey_mute_char: String,
+        pub(crate) hotkey_icons_char: String,
     }
 
     impl DesktopApp {
@@ -357,6 +362,10 @@ mod desktop {
                 autostart_enabled: wallpaper_windows::is_autostart_enabled(),
                 #[cfg(not(windows))]
                 autostart_enabled: false,
+                #[cfg(windows)]
+                autostart_delay_secs: wallpaper_windows::get_autostart_delay_secs(),
+                #[cfg(not(windows))]
+                autostart_delay_secs: 0,
                 direct_url_input: String::new(),
                 pending_apply_download_id: None,
                 auto_cycle_enabled: false,
@@ -378,6 +387,7 @@ mod desktop {
                 hotkey_next_char: prefs.hotkey_next_char,
                 hotkey_pause_char: prefs.hotkey_pause_char,
                 hotkey_mute_char: prefs.hotkey_mute_char,
+                hotkey_icons_char: prefs.hotkey_icons_char,
             }
         }
 
@@ -418,6 +428,7 @@ mod desktop {
                 hotkey_next_char: self.hotkey_next_char.clone(),
                 hotkey_pause_char: self.hotkey_pause_char.clone(),
                 hotkey_mute_char: self.hotkey_mute_char.clone(),
+                hotkey_icons_char: self.hotkey_icons_char.clone(),
                 view_mode_list: self.view_mode == ViewMode::List,
                 thumb_scale: match self.thumb_scale {
                     ThumbnailScale::Small => 0,
@@ -810,10 +821,22 @@ mod desktop {
 
             // Keep tray menu labels & profile checkmarks in sync with runtime state
             let any_paused = snapshot.players.iter().any(|p| p.suspended);
-            let cur_tray_state = (any_paused, self.master_muted, snapshot.profile);
+            let cur_tray_state = (
+                any_paused,
+                self.master_muted,
+                snapshot.profile,
+                snapshot.desktop_icons_hidden,
+                self.autostart_enabled,
+            );
             if self.last_tray_state != Some(cur_tray_state) {
                 if let Some(ref tray) = self.tray_icon {
-                    tray.update_state(cur_tray_state.0, cur_tray_state.1, cur_tray_state.2);
+                    tray.update_state(
+                        cur_tray_state.0,
+                        cur_tray_state.1,
+                        cur_tray_state.2,
+                        cur_tray_state.3,
+                        cur_tray_state.4,
+                    );
                 }
                 self.last_tray_state = Some(cur_tray_state);
             }
@@ -852,6 +875,33 @@ mod desktop {
                                 "Unmuted all audio…"
                             },
                         );
+                    }
+                    crate::tray::TrayAction::ToggleDesktopIcons => {
+                        let next = !snapshot.desktop_icons_hidden;
+                        self.send(
+                            Command::SetDesktopIconsHidden { hidden: next },
+                            if next {
+                                "Hiding desktop icons…"
+                            } else {
+                                "Showing desktop icons…"
+                            },
+                        );
+                    }
+                    crate::tray::TrayAction::ToggleAutostart => {
+                        let next = !self.autostart_enabled;
+                        self.autostart_enabled = next;
+                        #[cfg(windows)]
+                        {
+                            let _ = wallpaper_windows::set_autostart_with_options(
+                                next,
+                                self.autostart_delay_secs,
+                            );
+                        }
+                        self.notice = if next {
+                            "Start on Windows Boot enabled.".into()
+                        } else {
+                            "Start on Windows Boot disabled.".into()
+                        };
                     }
                     crate::tray::TrayAction::SetProfile(profile) => {
                         self.send(
@@ -1138,6 +1188,73 @@ mod desktop {
                                 self.window_visible = false;
                                 self.visibility_flag.store(false, Ordering::SeqCst);
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                            }
+
+                            // Quick Toggle: Start on Boot
+                            let boot_lbl = if self.autostart_enabled {
+                                "🚀 Boot: On"
+                            } else {
+                                "🚀 Boot: Off"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(boot_lbl).size(11.5))
+                                        .fill(if self.autostart_enabled {
+                                            egui::Color32::from_rgb(20, 48, 36)
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        })
+                                        .rounding(egui::Rounding::same(7.0))
+                                        .min_size(egui::vec2(0.0, 28.0)),
+                                )
+                                .on_hover_text("Toggle Start on Windows Boot (--tray)")
+                                .clicked()
+                            {
+                                let next = !self.autostart_enabled;
+                                self.autostart_enabled = next;
+                                #[cfg(windows)]
+                                {
+                                    let _ = wallpaper_windows::set_autostart_with_options(
+                                        next,
+                                        self.autostart_delay_secs,
+                                    );
+                                }
+                                self.notice = if next {
+                                    "Start on Windows Boot enabled.".into()
+                                } else {
+                                    "Start on Windows Boot disabled.".into()
+                                };
+                            }
+
+                            // Quick Toggle: Hide/Show Desktop Icons
+                            let icons_lbl = if snapshot.desktop_icons_hidden {
+                                "👁 Show Icons"
+                            } else {
+                                "🙈 Hide Icons"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(icons_lbl).size(11.5))
+                                        .fill(if snapshot.desktop_icons_hidden {
+                                            egui::Color32::from_rgb(35, 30, 58)
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        })
+                                        .rounding(egui::Rounding::same(7.0))
+                                        .min_size(egui::vec2(0.0, 28.0)),
+                                )
+                                .on_hover_text("Toggle Windows Desktop Icons (Alt+H)")
+                                .clicked()
+                            {
+                                let next = !snapshot.desktop_icons_hidden;
+                                self.send(
+                                    Command::SetDesktopIconsHidden { hidden: next },
+                                    if next {
+                                        "Hiding desktop icons…"
+                                    } else {
+                                        "Showing desktop icons…"
+                                    },
+                                );
                             }
 
                             // Live Status Pill
@@ -1603,6 +1720,10 @@ mod desktop {
                                             auto_cycle_shuffle: dash.auto_cycle_shuffle,
                                             widgets_config: dash.widgets_config,
                                             system_stats: dash.system_stats,
+                                            desktop_icons_hidden: dash.desktop_icons_hidden,
+                                            desktop_icons_auto_hide: dash.desktop_icons_auto_hide,
+                                            desktop_icons_restore_on_exit: dash
+                                                .desktop_icons_restore_on_exit,
                                             last_updated: Some(Instant::now()),
                                         };
                                         if let Ok(mut state) = snapshot.lock() {
@@ -1734,6 +1855,7 @@ mod desktop {
                     &prefs.hotkey_next_char,
                     &prefs.hotkey_pause_char,
                     &prefs.hotkey_mute_char,
+                    &prefs.hotkey_icons_char,
                 )
                 .map_err(|error| {
                     tracing::warn!(%error, "Could not create notification-area icon");
@@ -1821,6 +1943,14 @@ fn main() -> eframe::Result<()> {
     let start_hidden = args
         .iter()
         .any(|arg| arg == "--tray" || arg == "--minimized");
+    if let Some(pos) = args.iter().position(|arg| arg == "--startup-delay") {
+        if let Some(secs) = args.get(pos + 1).and_then(|s| s.parse::<u64>().ok()) {
+            let clamped = secs.min(30);
+            if clamped > 0 {
+                std::thread::sleep(std::time::Duration::from_secs(clamped));
+            }
+        }
+    }
     desktop::run(start_hidden)
 }
 

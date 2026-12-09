@@ -76,9 +76,9 @@
             When you click <strong>Set as Wallpaper</strong>, <strong>Apply</strong>, <strong>Save</strong>, or use the
             playback controls (Pause, Resume, Mute, Next), the extension sends the selected media URL or command strictly
             to the local loopback address <code>http://127.0.0.1:24242</code> on your own machine. When a wallpaper
-            <code>.zip</code> download completes (for example from DesktopHut), the extension reads the local downloaded
+            <code>.zip</code> download completes (for example from DesktopHut, MoeWalls, MyLiveWallpapers, or MotionBGs), the extension reads the local downloaded
             file path only and passes it to <code>http://127.0.0.1:24242</code> so the desktop app can extract and apply
-            the wallpaper locally. Loopback traffic never leaves your computer or crosses the internet.
+            the wallpaper locally. If you enable the optional <strong>Delete .zip after auto-import</strong> toggle, the extension removes the downloaded archive from disk once RustWallpaper confirms import. Loopback traffic never leaves your computer or crosses the internet.
           </p>
         </article>
 

@@ -89,7 +89,13 @@ pub fn get_autostart_command() -> Option<String> {
 }
 
 /// Chooses the installed UI executable so autostart includes the tray icon.
-fn autostart_command() -> Result<String, std::io::Error> {
+fn autostart_command_with_delay(delay_secs: u32) -> Result<String, std::io::Error> {
+    let delay = delay_secs.min(30);
+    let delay_suffix = if delay > 0 {
+        format!(" --startup-delay {delay}")
+    } else {
+        String::new()
+    };
     let current_exe = std::env::current_exe()?;
     let directory = current_exe
         .parent()
@@ -97,14 +103,53 @@ fn autostart_command() -> Result<String, std::io::Error> {
     for name in ["RustWallpaper.exe", "wallpaper-ui.exe"] {
         let candidate = directory.join(name);
         if candidate.is_file() {
-            return Ok(format!("\"{}\" --tray", candidate.display()));
+            return Ok(format!("\"{}\" --tray{delay_suffix}", candidate.display()));
         }
     }
     let daemon = directory.join("wallpaper-daemon.exe");
     if daemon.is_file() {
         return Ok(format!("\"{}\"", daemon.display()));
     }
-    Ok(format!("\"{}\" --tray", current_exe.display()))
+    Ok(format!(
+        "\"{}\" --tray{delay_suffix}",
+        current_exe.display()
+    ))
+}
+
+fn autostart_command() -> Result<String, std::io::Error> {
+    autostart_command_with_delay(0)
+}
+
+/// Enables or disables Windows startup with an optional `--startup-delay <N>` (0..=30s).
+#[cfg(windows)]
+pub fn set_autostart_with_options(enabled: bool, delay_secs: u32) -> Result<(), std::io::Error> {
+    if enabled {
+        let cmd = autostart_command_with_delay(delay_secs)?;
+        set_autostart_command(true, Some(&cmd))
+    } else {
+        set_autostart_command(false, None)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_autostart_with_options(_enabled: bool, _delay_secs: u32) -> Result<(), std::io::Error> {
+    Ok(())
+}
+
+/// Parses `--startup-delay <N>` from the registered HKCU Run command, returning `0` if unset.
+pub fn get_autostart_delay_secs() -> u32 {
+    let Some(cmd) = get_autostart_command() else {
+        return 0;
+    };
+    let mut parts = cmd.split_whitespace();
+    while let Some(tok) = parts.next() {
+        if tok == "--startup-delay" {
+            if let Some(val) = parts.next().and_then(|s| s.parse::<u32>().ok()) {
+                return val.min(30);
+            }
+        }
+    }
+    0
 }
 
 /// Writes an explicit command to the current user's startup registration.

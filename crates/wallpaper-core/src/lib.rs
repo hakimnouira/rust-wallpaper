@@ -27,16 +27,20 @@ pub use online::{
     resolve_web_media_info_with_policy, search_wallhaven, LiveStream, OnlineError, OnlineWallpaper,
     ResolvedWebMedia,
 };
-pub use scene_pkg::{compile_scene_pkg, is_scene_pkg_file, CompiledScene, ScenePkgError};
+pub use scene_pkg::{
+    classify_text_binding, compile_scene_pkg, is_scene_pkg_file, CompiledAudio, CompiledEffect,
+    CompiledFont, CompiledObject, CompiledParticle, CompiledScene, CompiledSceneBundle,
+    ScenePkgError, SceneUserSettings,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
-pub use telemetry::{SystemStats, TelemetrySampler, WeatherStats};
+pub use telemetry::{DriveUsage, MediaNowPlaying, SystemStats, TelemetrySampler, WeatherStats};
 use thiserror::Error;
 use uuid::Uuid;
 pub use widgets::{
     ensure_widget_file, get_builtin_widgets, DesktopWidgetConfig, DesktopWidgetKind,
-    InteractiveWidget, WidgetOverlaySettings,
+    InteractiveWidget, TodoItem, WidgetOverlaySettings, WidgetThemePreset,
 };
 pub use workshop::{
     detect_steam_and_wallpaper_engine, fetch_steam_workshop_items, find_steam_installations,

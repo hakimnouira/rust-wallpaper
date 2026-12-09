@@ -34,6 +34,7 @@ const WM_RELOAD_HOTKEYS: u32 = WM_APP + 2;
 const HOTKEY_NEXT_ID: i32 = 101;
 const HOTKEY_PAUSE_ID: i32 = 102;
 const HOTKEY_MUTE_ID: i32 = 103;
+const HOTKEY_ICONS_ID: i32 = 104;
 const MENU_SHOW: usize = 1;
 const MENU_QUIT: usize = 2;
 const MENU_NEXT: usize = 3;
@@ -42,6 +43,8 @@ const MENU_TOGGLE_MUTE: usize = 5;
 const MENU_PROFILE_ECO: usize = 6;
 const MENU_PROFILE_BALANCED: usize = 7;
 const MENU_PROFILE_PERFORMANCE: usize = 8;
+const MENU_TOGGLE_ICONS: usize = 9;
+const MENU_TOGGLE_AUTOSTART: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -50,6 +53,8 @@ pub enum TrayAction {
     NextWallpaper,
     TogglePause,
     ToggleMute,
+    ToggleDesktopIcons,
+    ToggleAutostart,
     SetProfile(PerformanceProfile),
 }
 
@@ -57,10 +62,13 @@ pub enum TrayAction {
 struct TraySharedStatus {
     paused: bool,
     muted: bool,
+    icons_hidden: bool,
+    autostart: bool,
     profile: PerformanceProfile,
     vk_next: u32,
     vk_pause: u32,
     vk_mute: u32,
+    vk_icons: u32,
 }
 
 impl Default for TraySharedStatus {
@@ -68,10 +76,13 @@ impl Default for TraySharedStatus {
         Self {
             paused: false,
             muted: false,
+            icons_hidden: false,
+            autostart: false,
             profile: PerformanceProfile::Balanced,
             vk_next: b'N' as u32,
             vk_pause: b'W' as u32,
             vk_mute: b'M' as u32,
+            vk_icons: b'H' as u32,
         }
     }
 }
@@ -110,11 +121,13 @@ impl TrayIcon {
         hotkey_next: &str,
         hotkey_pause: &str,
         hotkey_mute: &str,
+        hotkey_icons: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let shared = Arc::new(Mutex::new(TraySharedStatus {
             vk_next: char_to_vk(hotkey_next, b'N'),
             vk_pause: char_to_vk(hotkey_pause, b'W'),
             vk_mute: char_to_vk(hotkey_mute, b'M'),
+            vk_icons: char_to_vk(hotkey_icons, b'H'),
             ..Default::default()
         }));
 
@@ -152,24 +165,39 @@ impl TrayIcon {
         })
     }
 
-    pub fn update_state(&self, paused: bool, muted: bool, profile: PerformanceProfile) {
+    pub fn update_state(
+        &self,
+        paused: bool,
+        muted: bool,
+        profile: PerformanceProfile,
+        icons_hidden: bool,
+        autostart: bool,
+    ) {
         if let Ok(mut guard) = self.shared.lock() {
             guard.paused = paused;
             guard.muted = muted;
             guard.profile = profile;
+            guard.icons_hidden = icons_hidden;
+            guard.autostart = autostart;
         }
     }
 
-    pub fn update_hotkeys(&self, next: &str, pause: &str, mute: &str) {
+    pub fn update_hotkeys(&self, next: &str, pause: &str, mute: &str, icons: &str) {
         let mut changed = false;
         if let Ok(mut guard) = self.shared.lock() {
             let vk_n = char_to_vk(next, b'N');
             let vk_p = char_to_vk(pause, b'W');
             let vk_m = char_to_vk(mute, b'M');
-            if guard.vk_next != vk_n || guard.vk_pause != vk_p || guard.vk_mute != vk_m {
+            let vk_i = char_to_vk(icons, b'H');
+            if guard.vk_next != vk_n
+                || guard.vk_pause != vk_p
+                || guard.vk_mute != vk_m
+                || guard.vk_icons != vk_i
+            {
                 guard.vk_next = vk_n;
                 guard.vk_pause = vk_p;
                 guard.vk_mute = vk_m;
+                guard.vk_icons = vk_i;
                 changed = true;
             }
         }
@@ -253,12 +281,14 @@ unsafe fn register_hotkeys(hwnd: HWND) {
     let _ = RegisterHotKey(hwnd, HOTKEY_NEXT_ID, mods, status.vk_next);
     let _ = RegisterHotKey(hwnd, HOTKEY_PAUSE_ID, mods, status.vk_pause);
     let _ = RegisterHotKey(hwnd, HOTKEY_MUTE_ID, mods, status.vk_mute);
+    let _ = RegisterHotKey(hwnd, HOTKEY_ICONS_ID, mods, status.vk_icons);
 }
 
 unsafe fn unregister_hotkeys(hwnd: HWND) {
     let _ = UnregisterHotKey(hwnd, HOTKEY_NEXT_ID);
     let _ = UnregisterHotKey(hwnd, HOTKEY_PAUSE_ID);
     let _ = UnregisterHotKey(hwnd, HOTKEY_MUTE_ID);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_ICONS_ID);
 }
 
 unsafe extern "system" fn tray_window_proc(
@@ -287,6 +317,7 @@ unsafe extern "system" fn tray_window_proc(
                 HOTKEY_NEXT_ID => notify(TrayAction::NextWallpaper),
                 HOTKEY_PAUSE_ID => notify(TrayAction::TogglePause),
                 HOTKEY_MUTE_ID => notify(TrayAction::ToggleMute),
+                HOTKEY_ICONS_ID => notify(TrayAction::ToggleDesktopIcons),
                 _ => {}
             }
             LRESULT(0)
@@ -334,6 +365,28 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let _ = AppendMenuW(menu, MF_STRING, MENU_NEXT, w!("⏭ Next Wallpaper"));
     let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_PAUSE, pause_label);
     let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_MUTE, mute_label);
+    let icons_flags = if status.icons_hidden {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    let _ = AppendMenuW(
+        menu,
+        icons_flags,
+        MENU_TOGGLE_ICONS,
+        w!("🙈 Hide Desktop Icons"),
+    );
+    let boot_flags = if status.autostart {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    let _ = AppendMenuW(
+        menu,
+        boot_flags,
+        MENU_TOGGLE_AUTOSTART,
+        w!("🚀 Start on Windows Boot"),
+    );
 
     let profile_menu = CreatePopupMenu().ok();
     if let Some(sub) = profile_menu {
@@ -408,6 +461,8 @@ unsafe fn show_context_menu(hwnd: HWND) {
         MENU_NEXT => notify(TrayAction::NextWallpaper),
         MENU_TOGGLE_PAUSE => notify(TrayAction::TogglePause),
         MENU_TOGGLE_MUTE => notify(TrayAction::ToggleMute),
+        MENU_TOGGLE_ICONS => notify(TrayAction::ToggleDesktopIcons),
+        MENU_TOGGLE_AUTOSTART => notify(TrayAction::ToggleAutostart),
         MENU_PROFILE_ECO => notify(TrayAction::SetProfile(PerformanceProfile::Eco)),
         MENU_PROFILE_BALANCED => notify(TrayAction::SetProfile(PerformanceProfile::Balanced)),
         MENU_PROFILE_PERFORMANCE => notify(TrayAction::SetProfile(PerformanceProfile::Performance)),

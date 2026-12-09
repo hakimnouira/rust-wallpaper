@@ -26,6 +26,24 @@ pub struct WeatherStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DriveUsage {
+    pub mount: String,
+    pub label: String,
+    pub used_gb: f32,
+    pub total_gb: f32,
+    pub pct: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct MediaNowPlaying {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub is_playing: bool,
+    pub app_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SystemStats {
     pub cpu_usage_pct: f32,
     pub cpu_brand: String,
@@ -43,6 +61,16 @@ pub struct SystemStats {
     pub battery_pct: Option<u8>,
     pub on_battery: Option<bool>,
     pub weather: Option<WeatherStats>,
+    #[serde(default)]
+    pub drives: Vec<DriveUsage>,
+    #[serde(default)]
+    pub net_down_history: Vec<f32>,
+    #[serde(default)]
+    pub net_up_history: Vec<f32>,
+    #[serde(default)]
+    pub media: Option<MediaNowPlaying>,
+    #[serde(default)]
+    pub audio_bars: Vec<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +93,8 @@ pub struct TelemetrySampler {
     weather_cache: Arc<Mutex<WeatherCache>>,
     weather_fetching: Arc<AtomicBool>,
     preferred_city: Option<String>,
+    net_down_history: Vec<f32>,
+    net_up_history: Vec<f32>,
 }
 
 impl Default for TelemetrySampler {
@@ -98,6 +128,8 @@ impl TelemetrySampler {
             weather_cache: Arc::new(Mutex::new(WeatherCache::default())),
             weather_fetching: Arc::new(AtomicBool::new(false)),
             preferred_city: None,
+            net_down_history: Vec::with_capacity(24),
+            net_up_history: Vec::with_capacity(24),
         }
     }
 
@@ -159,9 +191,18 @@ impl TelemetrySampler {
             0.0
         };
 
-        let (disk_used_gb, disk_total_gb, disk_pct) = summarize_disks(&self.disks);
+        let (disk_used_gb, disk_total_gb, disk_pct, drives) = summarize_disks(&self.disks);
         let uptime_secs = System::uptime();
         let (battery_pct, on_battery) = query_battery_status();
+
+        if self.net_down_history.len() >= 24 {
+            self.net_down_history.remove(0);
+        }
+        self.net_down_history.push(net_down_kbps);
+        if self.net_up_history.len() >= 24 {
+            self.net_up_history.remove(0);
+        }
+        self.net_up_history.push(net_up_kbps);
 
         self.maybe_trigger_gpu_poll(now);
         let gpu_usage_pct = self.gpu_usage.lock().ok().and_then(|g| *g);
@@ -186,6 +227,11 @@ impl TelemetrySampler {
             battery_pct,
             on_battery,
             weather,
+            drives,
+            net_down_history: self.net_down_history.clone(),
+            net_up_history: self.net_up_history.clone(),
+            media: None,
+            audio_bars: Vec::new(),
         }
     }
 
@@ -262,23 +308,37 @@ impl TelemetrySampler {
     }
 }
 
-fn summarize_disks(disks: &Disks) -> (f32, f32, f32) {
+fn summarize_disks(disks: &Disks) -> (f32, f32, f32, Vec<DriveUsage>) {
     let mut seen_mounts = HashSet::new();
     let mut total: u64 = 0;
     let mut available: u64 = 0;
+    let mut drives = Vec::new();
 
     for disk in disks {
         let mount = disk.mount_point().to_string_lossy().to_string();
-        if !seen_mounts.insert(mount) {
+        if !seen_mounts.insert(mount.clone()) {
             continue;
         }
         let disk_total = disk.total_space();
         if disk_total == 0 {
             continue;
         }
+        let disk_avail = disk.available_space().min(disk_total);
+        let disk_used = disk_total.saturating_sub(disk_avail);
         total = total.saturating_add(disk_total);
-        available = available.saturating_add(disk.available_space().min(disk_total));
+        available = available.saturating_add(disk_avail);
+        let label = disk.name().to_string_lossy().trim().to_string();
+        drives.push(DriveUsage {
+            mount,
+            label,
+            used_gb: (disk_used as f64 / BYTES_PER_GIB) as f32,
+            total_gb: (disk_total as f64 / BYTES_PER_GIB) as f32,
+            pct: ((disk_used as f64 / disk_total as f64) * 100.0) as f32,
+        });
     }
+
+    drives.sort_by(|a, b| a.mount.cmp(&b.mount));
+    drives.truncate(4);
 
     let used = total.saturating_sub(available);
     let total_gb = (total as f64 / BYTES_PER_GIB) as f32;
@@ -288,7 +348,7 @@ fn summarize_disks(disks: &Disks) -> (f32, f32, f32) {
     } else {
         0.0
     };
-    (used_gb, total_gb, pct)
+    (used_gb, total_gb, pct, drives)
 }
 
 #[cfg(windows)]
@@ -533,6 +593,7 @@ mod tests {
                 city: "London".to_string(),
                 is_day: true,
             }),
+            ..Default::default()
         };
 
         let json = serde_json::to_string(&stats).expect("serialize");

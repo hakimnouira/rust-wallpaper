@@ -105,6 +105,7 @@ https://hakimnouira.github.io/rust-wallpaper/privacy.html
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.3.0 | 2026-12-09 | Added 1-click buttons & scanner support for MoeWalls, MyLiveWallpapers, MotionBGs, and Wallhaven, plus optional "Delete .zip after auto-import" toggle. | Ready |
 | 1.2.0 | 2026-12-09 | Automatic wallpaper `.zip` download detection & extraction (DesktopHut & scene archives), `Set in RustWallpaper` DesktopHut button, ZIP import toggle | Draft |
 | 1.1.0 | 2026-12-09 | Page Media Scanner, quick playback controls, per-site hover toggle, MV3 alarms/session storage overhaul, Option 3 UI | Draft |
 
@@ -112,8 +113,8 @@ https://hakimnouira.github.io/rust-wallpaper/privacy.html
 
 > Note: Once published to the Chrome Web Store, **Brave, Microsoft Edge, Opera, and Vivaldi** can all install the extension directly from the Chrome Web Store listing without separate store submissions.
 
-1. **Build the clean CWS ZIP**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\build-production.ps1` (or `python .\scripts\package-extension.py --cws-zip dist\RustWallpaper-ChromeWebStore-v1.2.0.zip`). Verify `manifest.json` inside the ZIP has no `"key"` field.
+1. **Build the clean CWS ZIP**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\build-production.ps1` (or `python .\scripts\package-extension.py --cws-zip dist\RustWallpaper-ChromeWebStore-v1.3.0.zip`). Verify `manifest.json` inside the ZIP has no `"key"` field.
 2. **Open the Developer Dashboard**: Sign in at [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole) and click **New Item**.
-3. **Upload & Fill Store Listing**: Upload `RustWallpaper-ChromeWebStore-v1.2.0.zip`, then copy **Extension Name**, **Short Description**, **Detailed Description**, **Category** (`Photos`), and **Primary Language** (`English`) from this file.
+3. **Upload & Fill Store Listing**: Upload `RustWallpaper-ChromeWebStore-v1.3.0.zip`, then copy **Extension Name**, **Short Description**, **Detailed Description**, **Category** (`Photos`), and **Primary Language** (`English`) from this file.
 4. **Upload Graphics**: Upload `extensions/chrome/icons/icon-128.png` (128×128), the three `1280×800` screenshots, and `extensions/store-assets/promo-small-440x280.png` (440×280).
 5. **Complete Privacy & Permissions**: Paste each justification from the **Permissions Justification** table, select **No** for off-device data collection, check all 3 Data Use certifications, enter `https://hakimnouira.github.io/rust-wallpaper/privacy.html` as the Privacy Policy URL, enter your monitored Contact Email, and click **Submit for Review**.

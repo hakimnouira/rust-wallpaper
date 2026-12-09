@@ -53,6 +53,22 @@ pub enum WebPlayerError {
     EmbeddingFailed(String),
 }
 
+/// Removes any leftover `%TEMP%\rust_wallpaper_web_*` Chromium/Brave kiosk profiles
+/// from previous sessions or crashes.
+pub fn cleanup_stale_web_profiles() {
+    let temp = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with("rust_wallpaper_web_") && entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Discovers a compatible Chromium-based browser capable of running `--app` kiosk mode.
 pub fn find_web_browser_executable() -> Option<PathBuf> {
     let candidates = [

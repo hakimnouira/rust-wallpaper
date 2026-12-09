@@ -18,6 +18,7 @@ const DEFAULT_SETTINGS = {
   targetMonitor: "all",
   autoImportZipDownloads: true,
   autoApplyZipDownloads: true,
+  deleteZipAfterImport: false,
 };
 
 const RESTRICTED_URL_RE = /^(chrome|brave|edge|opera|vivaldi|about|chrome-extension|devtools|view-source):/i;
@@ -702,12 +703,17 @@ async function handleCompletedDownload(downloadId) {
     const stored = await chrome.storage.local.get([
       "autoImportZipDownloads",
       "autoApplyZipDownloads",
+      "deleteZipAfterImport",
       "targetMonitor",
     ]);
     const autoImport =
       stored.autoImportZipDownloads !== undefined
         ? Boolean(stored.autoImportZipDownloads)
         : DEFAULT_SETTINGS.autoImportZipDownloads;
+    const deleteZipAfterImport =
+      stored.deleteZipAfterImport !== undefined
+        ? Boolean(stored.deleteZipAfterImport)
+        : DEFAULT_SETTINGS.deleteZipAfterImport;
     if (!autoImport) return;
 
     const { processedDownloadIds = [] } = await getSessionState(["processedDownloadIds"]);
@@ -813,6 +819,14 @@ async function handleCompletedDownload(downloadId) {
           height: resData.height || null,
           timestamp: Date.now(),
         });
+        if (deleteZipAfterImport && chrome.downloads) {
+          try {
+            await chrome.downloads.removeFile(downloadId);
+          } catch (_) {}
+          try {
+            await chrome.downloads.erase({ id: downloadId });
+          } catch (_) {}
+        }
         return;
       } finally {
         clearTimeout(timeoutId);

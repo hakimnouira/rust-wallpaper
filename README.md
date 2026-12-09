@@ -49,15 +49,18 @@
 - Preserves full icon interactivity, desktop selection rectangles, context menus, and multi-monitor coordinates.
 - Automatic recovery when Windows Explorer restarts or monitor resolutions change.
 
-### 🕒 Floating Desktop Widgets & Lean 7-Tab UI
-- **Lean 7-Tab Control Panel:** Cleanly organized into `Overview`, `Library`, `Widgets`, `Monitors`, `Extension`, `Appearance`, and `Settings`.
-- **Default Desktop Widgets:** Launches with **Clock & Date** and **PC Performance (System Monitor)** floating glassmorphic widgets enabled by default right on your desktop (with optional **Weather** and **Uptime & Battery** overlays in the `Widgets` tab).
-- **Click-Through & Drag-to-Position:** Drag unlocked widgets anywhere on screen or lock them for click-through transparency, rendered via `UpdateLayeredWindow` at `HWND_BOTTOM`.
+### 🕒 10-Widget Native Desktop Suite & 3 Theme Presets
+- **10 Native Floating Widgets:** `Clock & Date`, `System Monitor`, `Weather`, `Uptime & Battery`, `Media Now Playing` (Windows GSMTC + album art + interactive transport), `Audio Visualizer` (WASAPI loopback + 256-pt FFT in 24-bar or circular radial mode), `Mini Calendar` (with Day progress bar), `Quick Notes & To-Do`, `Pomodoro Focus Timer`, and `Drives & Network Sparkline`.
+- **3 Switchable Aesthetics & Snap-to-Grid:** Choose between **Frosted Glass**, **Editorial Minimal** (Mond-style frameless typography), and **Neon HUD**, with global **Light/Dark** mode, **16px Snap-to-Grid**, **Lock All / Unlock All**, and **Smart Clock Auto-Hide** when a 4K Scene already has its own clock.
 
-### ⚡ Blazing Fast & Ultra-Low Resource Usage
-- **Pure Rust backend:** Zero garbage collection pauses, instant startup (~40ms), and lean memory footprint.
+### ⚡ Native OpenGL 3.3 4K Scene Engine & Ultra-Low Resource Usage
+- **Zero-Browser 4K Scene Renderer (`rust-gl-scene`):** Compiled `scene.pkg` 4K wallpapers run directly inside an in-process pure-Rust OpenGL 3.3 (`glow` + Win32 `wgl`) engine — cutting multi-monitor wallpaper renderer RAM from **913 MB** (2× Chromium kiosk processes) down to **230.5 MB** (**74.8% reduction**) with **0** background browser processes and **~0.17% CPU** when paused (`Condvar` sleep).
 - **Hardware Acceleration (DXVA2 / D3D11VA):** Offloads 100% of video decoding to your GPU, keeping CPU usage near 0%.
-- Supports all modern formats: **MP4, WebM, MKV, AVI, MOV, and animated GIFs**.
+- Supports all modern formats: **4K `.pkg` Scenes, MP4, WebM, MKV, AVI, MOV, and animated GIFs**.
+
+### 🙈 Hide Desktop Icons & 🚀 Start on Windows Boot
+- **Hide Icons on Desktop (`Alt + H`):** 1-click toggle in the top bar, Widgets tab, Settings, and System Tray — with optional **Auto-hide when wallpaper is active** and **Safe auto-restore on exit**.
+- **Complete Start on Boot:** Launches silently in the Windows System Tray (`--tray`) with configurable **Startup Delay (`0–30s`)** and a built-in checkbox in `RustWallpaper-Setup.exe`.
 
 ### 🎛️ Wallpaper Engine-Style Performance Controls
 - **Framerate Limiter:** Cap rendering at `15 FPS (Battery Saver)`, `24 FPS (Cinematic)`, `30 FPS (Balanced)`, `45 FPS`, `60 FPS (Ultra)`, or `Uncapped (Native)`.
@@ -66,9 +69,9 @@
 - **Intelligent Fullscreen Automation:** Auto-pauses video playback when 3D games or full-screen applications are focused, freeing up 100% GPU/CPU power.
 - **System Event Awareness:** Automatically pauses on Windows Lock (`Win+L`), display sleep, or system suspend.
 
-### 🌐 Browser Companion Extension v1.2.0 (Chrome, Edge, Brave)
-- **Automatic Wallpaper ZIP Import:** When you download a live wallpaper `.zip` (such as DesktopHut scenes), the extension automatically detects the finished download and extracts & applies the wallpaper inside via the local daemon.
-- **Page Media Scanner & Hover Badges:** Detects videos, animated GIFs, `.zip` wallpaper downloads, and HD images across **DesktopHut, Pinterest, TikTok, Instagram, Reddit, YouTube, and Wallhaven**, with floating **"Set as Wallpaper"** badges and per-site toggles.
+### 🌐 Browser Companion Extension v1.3.0 (Chrome, Edge, Brave)
+- **Automatic Wallpaper ZIP Import + Optional Cleanup:** When you download a live wallpaper `.zip` (DesktopHut, MoeWalls, MyLiveWallpapers, MotionBGs), the extension automatically detects the finished download, extracts & compiles 4K `scene.pkg` / video wallpapers locally, and optionally deletes the source `.zip` after import.
+- **Page Media Scanner & 1-Click Buttons:** Detects videos, animated GIFs, `.zip` wallpaper downloads, and HD images across **DesktopHut, MoeWalls, MyLiveWallpapers, MotionBGs, Wallhaven, Pinterest, TikTok, Instagram, Reddit, and YouTube**.
 - **Toolbar Playback Controls:** Pause/Resume, Mute/Unmute, Next Wallpaper, and target monitor selection (`All` / `Primary`) directly from the extension popup.
 - **Localhost Loopback & Privacy:** Communicates strictly on-device with `127.0.0.1:24242` ([Privacy Policy](https://hakimnouira.github.io/rust-wallpaper/privacy.html)) and ships with a ready-to-submit [Chrome Web Store kit](CHROMEWEBSTORE.md).
 

@@ -22,6 +22,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const globalOverlayToggle = document.getElementById("globalOverlayToggle");
   const siteOverlayToggle = document.getElementById("siteOverlayToggle");
   const autoImportZipToggle = document.getElementById("autoImportZipToggle");
+  const deleteZipAfterImportToggle = document.getElementById("deleteZipAfterImportToggle");
   const siteHostLabel = document.getElementById("siteHostLabel");
   const historyList = document.getElementById("historyList");
   const clearHistoryBtn = document.getElementById("clearHistoryBtn");
@@ -32,6 +33,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     disabledHosts: [],
     targetMonitor: "all",
     autoImportZipDownloads: true,
+    deleteZipAfterImport: false,
   };
 
   function setFeedback(text, type = "") {
@@ -76,6 +78,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         currentSettings.autoImportZipDownloads !== undefined
           ? Boolean(currentSettings.autoImportZipDownloads)
           : true;
+    }
+    if (deleteZipAfterImportToggle) {
+      deleteZipAfterImportToggle.checked = Boolean(currentSettings.deleteZipAfterImport);
     }
     if (currentSettings.targetMonitor) {
       monitorSelect.value = currentSettings.targetMonitor;
@@ -130,6 +135,23 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   }
 
+  if (deleteZipAfterImportToggle) {
+    deleteZipAfterImportToggle.addEventListener("change", async () => {
+      const enabled = deleteZipAfterImportToggle.checked;
+      try {
+        const res = await chrome.runtime.sendMessage({
+          action: "UPDATE_SETTINGS",
+          settings: { deleteZipAfterImport: enabled },
+        });
+        if (res && res.success && res.settings) {
+          currentSettings = res.settings;
+        } else {
+          currentSettings.deleteZipAfterImport = enabled;
+        }
+      } catch (_) {}
+    });
+  }
+
   siteOverlayToggle.addEventListener("change", async () => {
     if (!activeHostname) return;
     const enabled = siteOverlayToggle.checked;
@@ -166,6 +188,23 @@ document.addEventListener("DOMContentLoaded", async () => {
           currentSettings = res.settings;
         } else {
           currentSettings.autoImportZipDownloads = enabled;
+        }
+      } catch (_) {}
+    });
+  }
+
+  if (deleteZipAfterImportToggle) {
+    deleteZipAfterImportToggle.addEventListener("change", async () => {
+      const enabled = deleteZipAfterImportToggle.checked;
+      try {
+        const res = await chrome.runtime.sendMessage({
+          action: "UPDATE_SETTINGS",
+          settings: { deleteZipAfterImport: enabled },
+        });
+        if (res && res.success && res.settings) {
+          currentSettings = res.settings;
+        } else {
+          currentSettings.deleteZipAfterImport = enabled;
         }
       } catch (_) {}
     });

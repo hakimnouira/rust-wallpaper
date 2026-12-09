@@ -653,57 +653,195 @@ fn find_tex_entry<'a>(entries: &'a [PkgEntry<'a>], tex_ref: &str) -> Option<&'a 
     None
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CompiledFont {
-    family: String,
-    url: String,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneUserSettings {
+    pub use_browser_fallback: bool,
+    pub hour_format_12h: bool,
+    pub effect_speed: f32,
+    pub effect_intensity: f32,
+    pub parallax_enabled: bool,
+    pub fps_cap: Option<u32>,
+    pub render_scale: f32,
+}
+
+impl Default for SceneUserSettings {
+    fn default() -> Self {
+        Self {
+            use_browser_fallback: false,
+            hour_format_12h: false,
+            effect_speed: 1.0,
+            effect_intensity: 1.0,
+            parallax_enabled: true,
+            fps_cap: None,
+            render_scale: 1.0,
+        }
+    }
+}
+
+impl SceneUserSettings {
+    pub fn settings_path(scene_dir: &Path) -> PathBuf {
+        scene_dir.join("scene_settings.json")
+    }
+
+    pub fn load_from_scene_dir(scene_dir: &Path) -> Self {
+        let Ok(bytes) = fs::read(Self::settings_path(scene_dir)) else {
+            return Self::default();
+        };
+        let mut s: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        s.effect_speed = s.effect_speed.clamp(0.1, 3.0);
+        s.effect_intensity = s.effect_intensity.clamp(0.0, 2.5);
+        s.render_scale = s.render_scale.clamp(0.5, 1.0);
+        s
+    }
+
+    pub fn save_to_scene_dir(&self, scene_dir: &Path) -> std::io::Result<()> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        fs::write(Self::settings_path(scene_dir), json)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct CompiledEffect {
-    kind: String,
-    textures: Vec<Option<String>>,
-    params: HashMap<String, Value>,
-    combos: HashMap<String, i64>,
+pub struct CompiledFont {
+    pub family: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct CompiledObject {
-    id: i64,
-    parent: Option<i64>,
-    kind: String,
-    name: String,
-    visible: bool,
-    origin: [f32; 3],
-    size: Option<[f32; 2]>,
-    scale: [f32; 3],
-    angles: [f32; 3],
-    alpha: f32,
-    color: [f32; 3],
-    blending: String,
-    texture: Option<String>,
-    texture_size: Option<[u32; 2]>,
-    font_family: Option<String>,
-    pointsize: f32,
-    horizontalalign: String,
-    verticalalign: String,
-    padding: [f32; 2],
-    spacing: [f32; 2],
-    text_value: Option<String>,
-    text_script: Option<String>,
-    text_script_props: Value,
-    effects: Vec<CompiledEffect>,
+pub struct CompiledEffect {
+    pub kind: String,
+    pub textures: Vec<Option<String>>,
+    pub params: HashMap<String, Value>,
+    pub combos: HashMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct CompiledSceneBundle {
-    width: u32,
-    height: u32,
-    clear_color: [f32; 3],
-    parallax: bool,
-    parallax_amount: f32,
-    fonts: Vec<CompiledFont>,
-    objects: Vec<CompiledObject>,
+pub struct CompiledParticle {
+    pub name: String,
+    pub texture: Option<String>,
+    pub texture_size: Option<[u32; 2]>,
+    pub rate: f32,
+    pub lifetime: f32,
+    pub speed_min: f32,
+    pub speed_max: f32,
+    pub gravity: [f32; 2],
+    pub size_min: f32,
+    pub size_max: f32,
+    pub alpha: f32,
+    pub color: [f32; 3],
+    pub blending: String,
+    pub emitter_origin: [f32; 2],
+    pub emitter_size: [f32; 2],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompiledAudio {
+    pub url: String,
+    pub volume: f32,
+    pub loop_audio: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompiledObject {
+    pub id: i64,
+    pub parent: Option<i64>,
+    pub kind: String,
+    pub name: String,
+    pub visible: bool,
+    pub origin: [f32; 3],
+    pub size: Option<[f32; 2]>,
+    pub scale: [f32; 3],
+    pub angles: [f32; 3],
+    pub alpha: f32,
+    pub color: [f32; 3],
+    pub blending: String,
+    pub texture: Option<String>,
+    pub texture_size: Option<[u32; 2]>,
+    pub font_family: Option<String>,
+    pub pointsize: f32,
+    pub horizontalalign: String,
+    pub verticalalign: String,
+    pub padding: [f32; 2],
+    pub spacing: [f32; 2],
+    pub text_value: Option<String>,
+    pub text_script: Option<String>,
+    pub text_script_props: Value,
+    #[serde(default)]
+    pub text_binding: Option<String>,
+    pub effects: Vec<CompiledEffect>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompiledSceneBundle {
+    pub width: u32,
+    pub height: u32,
+    pub clear_color: [f32; 3],
+    pub parallax: bool,
+    pub parallax_amount: f32,
+    #[serde(default)]
+    pub has_clock: bool,
+    pub fonts: Vec<CompiledFont>,
+    pub objects: Vec<CompiledObject>,
+    #[serde(default)]
+    pub particles: Vec<CompiledParticle>,
+    #[serde(default)]
+    pub audio: Vec<CompiledAudio>,
+}
+
+pub fn classify_text_binding(
+    text_script: Option<&str>,
+    text_value: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let script = text_script.unwrap_or("").to_ascii_lowercase();
+    let val = text_value.unwrap_or("").to_ascii_lowercase();
+    let nm = name.to_ascii_lowercase();
+    if script.is_empty() && !nm.contains("clock") && !nm.contains("time") && !nm.contains("date") {
+        return None;
+    }
+    let has_h = script.contains("gethours") || nm == "hour" || nm == "hours" || nm.contains("hour");
+    let has_m =
+        script.contains("getminutes") || nm == "minute" || nm == "minutes" || nm.contains("minute");
+    let has_s =
+        script.contains("getseconds") || nm == "second" || nm == "seconds" || nm.contains("second");
+    if has_h && has_m && has_s {
+        return Some("time_hhmmss".into());
+    }
+    if (has_h && has_m) || script.contains("tolocaletimestring") {
+        return Some("time_hhmm".into());
+    }
+    if has_h {
+        return Some("time_hh".into());
+    }
+    if has_m {
+        return Some("time_mm".into());
+    }
+    if has_s {
+        return Some("time_ss".into());
+    }
+    if script.contains("getday")
+        || script.contains("weekday")
+        || nm.contains("weekday")
+        || nm == "day"
+    {
+        return Some("weekday".into());
+    }
+    if script.contains("getdate")
+        || script.contains("getmonth")
+        || script.contains("getfullyear")
+        || script.contains("tolocaledatestring")
+        || nm.contains("date")
+    {
+        return Some("date".into());
+    }
+    if script.contains("ampm") || script.contains("am/pm") || script.contains(">= 12") {
+        return Some("ampm".into());
+    }
+    if !script.is_empty() && (nm.contains("clock") || nm.contains("time") || val.contains(':')) {
+        return Some("time_hhmm".into());
+    }
+    None
 }
 
 fn classify_effect(file: &str, name_hint: &str, params: &HashMap<String, Value>) -> String {
@@ -818,6 +956,9 @@ pub fn compile_scene_pkg(
         .unwrap_or_default();
 
     let mut compiled_objects = Vec::with_capacity(raw_objects.len());
+    let mut compiled_particles: Vec<CompiledParticle> = Vec::new();
+    let mut compiled_audio: Vec<CompiledAudio> = Vec::new();
+    let mut audio_counter = 0usize;
 
     for obj in raw_objects {
         let visible = obj.get("visible").and_then(Value::as_bool).unwrap_or(true);
@@ -1007,6 +1148,127 @@ pub fn compile_scene_pkg(
             "group"
         };
 
+        let text_binding =
+            classify_text_binding(text_script.as_deref(), text_value.as_deref(), &name);
+
+        // Parse particle emitters if referenced by this object
+        if visible {
+            if let Some(particle_path) = obj.get("particle").and_then(Value::as_str) {
+                if let Some(p_entry) = find_entry(&entries, particle_path) {
+                    if let Ok(pj) = serde_json::from_slice::<Value>(p_entry.data) {
+                        let mat_path = pj.get("material").and_then(Value::as_str).unwrap_or("");
+                        let mut p_tex: Option<String> = None;
+                        let mut p_tex_size: Option<[u32; 2]> = None;
+                        let mut p_blend = "additive".to_string();
+                        if !mat_path.is_empty() {
+                            if let Some(me) = find_entry(&entries, mat_path) {
+                                if let Ok(mj) = serde_json::from_slice::<Value>(me.data) {
+                                    if let Some(pass) = mj
+                                        .get("passes")
+                                        .and_then(Value::as_array)
+                                        .and_then(|a| a.first())
+                                    {
+                                        if let Some(b) =
+                                            pass.get("blending").and_then(Value::as_str)
+                                        {
+                                            p_blend = b.to_string();
+                                        }
+                                        if let Some(tn) = pass
+                                            .get("textures")
+                                            .and_then(Value::as_array)
+                                            .and_then(|a| a.first())
+                                            .and_then(Value::as_str)
+                                        {
+                                            if let Some((rel, dims)) = decode_and_save_tex(tn) {
+                                                p_tex = Some(rel);
+                                                p_tex_size = Some(dims);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let rate = pj
+                            .pointer("/emitter/0/rate")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(18.0) as f32;
+                        let lifetime = pj
+                            .pointer("/initializer/0/max")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(4.5) as f32;
+                        let size_min = pj
+                            .pointer("/initializer/1/min")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(8.0) as f32;
+                        let size_max = pj
+                            .pointer("/initializer/1/max")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(24.0) as f32;
+                        let grav_v = parse_vec(
+                            pj.pointer("/operator/0/gravity").and_then(Value::as_str),
+                            2,
+                            -45.0,
+                        );
+                        compiled_particles.push(CompiledParticle {
+                            name: name.clone(),
+                            texture: p_tex,
+                            texture_size: p_tex_size,
+                            rate: rate.clamp(1.0, 120.0),
+                            lifetime: lifetime.clamp(0.5, 20.0),
+                            speed_min: 18.0,
+                            speed_max: 72.0,
+                            gravity: [grav_v[0], grav_v[1]],
+                            size_min: size_min.clamp(2.0, 160.0),
+                            size_max: size_max.clamp(size_min.max(2.0), 220.0),
+                            alpha: alpha.clamp(0.05, 1.0),
+                            color: [color_v[0], color_v[1], color_v[2]],
+                            blending: p_blend,
+                            emitter_origin: [origin_v[0], origin_v[1]],
+                            emitter_size: size.unwrap_or([width as f32, height as f32]),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Extract embedded audio tracks if referenced by this object
+        if visible {
+            let mut sound_refs: Vec<String> = Vec::new();
+            if let Some(s) = obj.get("sound").and_then(Value::as_str) {
+                sound_refs.push(s.to_string());
+            } else if let Some(arr) = obj.get("sound").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        sound_refs.push(s.to_string());
+                    }
+                }
+            }
+            if let Some(arr) = obj.get("sounds").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        sound_refs.push(s.to_string());
+                    }
+                }
+            }
+            for sref in sound_refs {
+                if let Some(ae) = find_entry(&entries, &sref) {
+                    let ext = Path::new(&ae.name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("mp3");
+                    let rel = format!("assets/audio_{audio_counter}.{ext}");
+                    audio_counter += 1;
+                    if fs::write(output_dir.join(&rel), ae.data).is_ok() {
+                        compiled_audio.push(CompiledAudio {
+                            url: rel,
+                            volume: obj.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                            loop_audio: true,
+                        });
+                    }
+                }
+            }
+        }
+
         compiled_objects.push(CompiledObject {
             id,
             parent,
@@ -1031,9 +1293,17 @@ pub fn compile_scene_pkg(
             text_value,
             text_script,
             text_script_props,
+            text_binding,
             effects: compiled_effects,
         });
     }
+
+    let has_clock = compiled_objects.iter().any(|o| {
+        o.visible
+            && o.text_binding
+                .as_deref()
+                .is_some_and(|b| b.starts_with("time_"))
+    });
 
     let bundle = CompiledSceneBundle {
         width,
@@ -1041,8 +1311,11 @@ pub fn compile_scene_pkg(
         clear_color: [clear_vec[0], clear_vec[1], clear_vec[2]],
         parallax,
         parallax_amount,
+        has_clock,
         fonts: font_cache.into_values().collect(),
         objects: compiled_objects,
+        particles: compiled_particles,
+        audio: compiled_audio,
     };
 
     let bundle_json = serde_json::to_string(&bundle)
@@ -1070,6 +1343,7 @@ pub fn compile_scene_pkg(
         "width": width,
         "height": height,
         "title": title,
+        "has_clock": has_clock,
         "preview": "preview_thumb.jpg"
     });
     fs::write(
@@ -1823,10 +2097,20 @@ const SCENE_PLAYER_JS: &str = r##"(() => {
         }
       }
 
-      requestAnimationFrame(frame);
+      if (!document.hidden) {
+        requestAnimationFrame(frame);
+      }
     }
 
-    requestAnimationFrame(frame);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        requestAnimationFrame(frame);
+      }
+    });
+
+    if (!document.hidden) {
+      requestAnimationFrame(frame);
+    }
   }
 
   void main();
@@ -1959,6 +2243,43 @@ mod tests {
         assert!(root.join("scene_meta.json").is_file());
         assert!(root.join("assets").join("tex_0.png").is_file());
 
+        let bundle_str = fs::read_to_string(root.join("scene_bundle.json")).unwrap();
+        let bundle: CompiledSceneBundle = serde_json::from_str(&bundle_str).unwrap();
+        assert!(bundle.has_clock);
+
+        let mut settings = SceneUserSettings::load_from_scene_dir(&root);
+        assert!(!settings.use_browser_fallback);
+        settings.fps_cap = Some(30);
+        settings.render_scale = 0.75;
+        settings.save_to_scene_dir(&root).unwrap();
+        let reloaded = SceneUserSettings::load_from_scene_dir(&root);
+        assert_eq!(reloaded.fps_cap, Some(30));
+        assert!((reloaded.render_scale - 0.75).abs() < 1e-4);
+
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classifies_clock_and_date_bindings() {
+        assert_eq!(
+            classify_text_binding(
+                Some("return new Date().getHours() + ':' + new Date().getMinutes()"),
+                None,
+                "clock"
+            ),
+            Some("time_hhmm".into())
+        );
+        assert_eq!(
+            classify_text_binding(Some("return new Date().getHours()"), None, "hours"),
+            Some("time_hh".into())
+        );
+        assert_eq!(
+            classify_text_binding(Some("return new Date().getDate()"), None, "date"),
+            Some("date".into())
+        );
+        assert_eq!(
+            classify_text_binding(None, Some("Static Title"), "label"),
+            None
+        );
     }
 }

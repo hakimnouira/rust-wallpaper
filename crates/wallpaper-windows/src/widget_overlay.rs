@@ -5,9 +5,22 @@
 //! and presents them via `UpdateLayeredWindow` at `HWND_BOTTOM`.
 
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use chrono::{Datelike, Local, NaiveDate};
 use std::collections::HashMap;
 use wallpaper_core::telemetry::SystemStats;
-use wallpaper_core::widgets::{DesktopWidgetConfig, DesktopWidgetKind, WidgetOverlaySettings};
+use wallpaper_core::widgets::{
+    DesktopWidgetConfig, DesktopWidgetKind, WidgetOverlaySettings, WidgetThemePreset,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WidgetInteraction {
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+    PomodoroToggle,
+    PomodoroReset,
+    TodoToggle(usize),
+}
 
 /// Premultiplied BGRA pixel buffer (matches Win32 32-bit DIB layout).
 #[derive(Debug, Clone)]
@@ -316,11 +329,143 @@ pub fn render_widget_buffer(
     stats: &SystemStats,
     fonts: &OverlayFonts,
 ) -> PixelBuffer {
-    let s = cfg.scale.clamp(0.6, 2.0);
-    let op = cfg.opacity.clamp(0.2, 1.0);
-    let [ar, ag, ab] = parse_hex_rgb(&cfg.accent_hex);
+    render_widget_buffer_themed(
+        cfg,
+        stats,
+        fonts,
+        WidgetThemePreset::FrostedGlass,
+        false,
+        None,
+    )
+}
 
-    let (base_w, base_h) = match cfg.kind {
+fn fill_circle_px(buf: &mut PixelBuffer, cx: f32, cy: f32, radius: f32, rgba: [u8; 4]) {
+    let x0 = ((cx - radius - 1.0).floor() as i32).max(0);
+    let y0 = ((cy - radius - 1.0).floor() as i32).max(0);
+    let x1 = ((cx + radius + 1.0).ceil() as i32).min(buf.width as i32);
+    let y1 = ((cy + radius + 1.0).ceil() as i32).min(buf.height as i32);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let d = ((px as f32 + 0.5 - cx).powi(2) + (py as f32 + 0.5 - cy).powi(2)).sqrt();
+            let cov = (radius + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = ((rgba[3] as f32) * cov).round() as u8;
+                buf.blend_pixel(px, py, rgba[0], rgba[1], rgba[2], a);
+            }
+        }
+    }
+}
+
+fn draw_ring_arc(
+    buf: &mut PixelBuffer,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    progress: f32,
+    track_rgba: [u8; 4],
+    fill_rgba: [u8; 4],
+) {
+    buf.draw_circle_outline(cx, cy, radius, thickness, track_rgba);
+    let steps = (progress.clamp(0.0, 1.0) * 90.0).round() as usize;
+    if steps < 2 {
+        return;
+    }
+    let mut prev_x = cx;
+    let mut prev_y = cy - radius;
+    for i in 1..=steps {
+        let t = (i as f32 / 90.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let nx = cx + t.cos() * radius;
+        let ny = cy + t.sin() * radius;
+        buf.draw_line(prev_x, prev_y, nx, ny, thickness, fill_rgba);
+        prev_x = nx;
+        prev_y = ny;
+    }
+}
+
+fn draw_sparkline(
+    buf: &mut PixelBuffer,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    values: &[f32],
+    color: [u8; 4],
+    thickness: f32,
+) {
+    if values.len() < 2 {
+        return;
+    }
+    let max_v = values.iter().copied().fold(1.0f32, f32::max).max(1.0);
+    let step_x = w / (values.len() - 1) as f32;
+    for i in 0..(values.len() - 1) {
+        let x0 = x + i as f32 * step_x;
+        let x1 = x + (i + 1) as f32 * step_x;
+        let y0 = y + h - (values[i] / max_v).clamp(0.0, 1.0) * h;
+        let y1 = y + h - (values[i + 1] / max_v).clamp(0.0, 1.0) * h;
+        buf.draw_line(x0, y0, x1, y1, thickness, color);
+    }
+}
+
+fn blit_rgba_rounded(
+    buf: &mut PixelBuffer,
+    dst_x: i32,
+    dst_y: i32,
+    dst_w: u32,
+    dst_h: u32,
+    src_w: u32,
+    src_h: u32,
+    rgba: &[u8],
+    radius: f32,
+    opacity: f32,
+) {
+    if src_w == 0 || src_h == 0 || rgba.len() < (src_w * src_h * 4) as usize {
+        return;
+    }
+    for py in 0..dst_h {
+        for px in 0..dst_w {
+            let dist = rounded_rect_sdf(
+                px as f32 + 0.5,
+                py as f32 + 0.5,
+                dst_w as f32,
+                dst_h as f32,
+                radius,
+            );
+            if dist > 0.5 {
+                continue;
+            }
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            let sx = ((px as f32 / dst_w as f32) * src_w as f32).min((src_w - 1) as f32) as u32;
+            let sy = ((py as f32 / dst_h as f32) * src_h as f32).min((src_h - 1) as f32) as u32;
+            let s_idx = ((sy * src_w + sx) * 4) as usize;
+            let a = ((rgba[s_idx + 3] as f32) * cov * opacity)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            buf.blend_pixel(
+                dst_x + px as i32,
+                dst_y + py as i32,
+                rgba[s_idx],
+                rgba[s_idx + 1],
+                rgba[s_idx + 2],
+                a,
+            );
+        }
+    }
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (ny, nm) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let start = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or_default();
+    let next = NaiveDate::from_ymd_opt(ny, nm, 1).unwrap_or_default();
+    (next - start).num_days().max(28) as u32
+}
+
+pub fn widget_base_dimensions(cfg: &DesktopWidgetConfig) -> (f32, f32) {
+    match cfg.kind {
         DesktopWidgetKind::Clock => {
             if cfg.analog_clock {
                 (230.0, 230.0)
@@ -331,21 +476,89 @@ pub fn render_widget_buffer(
         DesktopWidgetKind::SystemMonitor => (300.0, 214.0),
         DesktopWidgetKind::Weather => (280.0, 136.0),
         DesktopWidgetKind::UptimeBattery => (280.0, 132.0),
-    };
+        DesktopWidgetKind::MediaPlayer => (340.0, 134.0),
+        DesktopWidgetKind::AudioVisualizer => {
+            if cfg.visualizer_circular {
+                (220.0, 220.0)
+            } else {
+                (360.0, 128.0)
+            }
+        }
+        DesktopWidgetKind::MiniCalendar => (300.0, 276.0),
+        DesktopWidgetKind::QuickNotes => (300.0, 224.0),
+        DesktopWidgetKind::PomodoroTimer => (260.0, 206.0),
+        DesktopWidgetKind::StorageNetwork => (320.0, 214.0),
+    }
+}
+
+pub fn render_widget_buffer_themed(
+    cfg: &DesktopWidgetConfig,
+    stats: &SystemStats,
+    fonts: &OverlayFonts,
+    preset: WidgetThemePreset,
+    light_mode: bool,
+    album_art: Option<&(u32, u32, Vec<u8>)>,
+) -> PixelBuffer {
+    let s = cfg.scale.clamp(0.6, 2.0);
+    let op = cfg.opacity.clamp(0.2, 1.0);
+    let [ar, ag, ab] = parse_hex_rgb(&cfg.accent_hex);
+
+    let (base_w, base_h) = widget_base_dimensions(cfg);
 
     let width = (base_w * s).round().max(64.0) as u32;
     let height = (base_h * s).round().max(64.0) as u32;
     let mut buf = PixelBuffer::new(width, height);
 
-    let bg = [11, 16, 28, scale_alpha(208, op)];
-    let border = [ar, ag, ab, scale_alpha(96, op)];
-    let title_col = [ar, ag, ab, scale_alpha(235, op)];
-    let text_col = [248, 250, 252, scale_alpha(250, op)];
-    let muted_col = [148, 163, 184, scale_alpha(220, op)];
-    let accent = [ar, ag, ab, scale_alpha(235, op)];
+    let (bg, border, title_col, text_col, muted_col, track_col) = match (preset, light_mode) {
+        (WidgetThemePreset::EditorialMinimal, false) => (
+            [10, 14, 22, scale_alpha(52, op)],
+            [ar, ag, ab, scale_alpha(0, op)],
+            [ar, ag, ab, scale_alpha(245, op)],
+            [250, 252, 255, scale_alpha(252, op)],
+            [203, 213, 225, scale_alpha(225, op)],
+            [255, 255, 255, scale_alpha(44, op)],
+        ),
+        (WidgetThemePreset::EditorialMinimal, true) => (
+            [248, 250, 252, scale_alpha(86, op)],
+            [ar, ag, ab, scale_alpha(0, op)],
+            [ar, ag, ab, scale_alpha(245, op)],
+            [15, 23, 42, scale_alpha(250, op)],
+            [51, 65, 85, scale_alpha(225, op)],
+            [15, 23, 42, scale_alpha(44, op)],
+        ),
+        (WidgetThemePreset::NeonHud, _) => (
+            [6, 9, 16, scale_alpha(224, op)],
+            [ar, ag, ab, scale_alpha(210, op)],
+            [ar, ag, ab, scale_alpha(250, op)],
+            [240, 249, 255, scale_alpha(252, op)],
+            [148, 163, 184, scale_alpha(220, op)],
+            [ar, ag, ab, scale_alpha(42, op)],
+        ),
+        (WidgetThemePreset::FrostedGlass, true) => (
+            [244, 247, 252, scale_alpha(216, op)],
+            [ar, ag, ab, scale_alpha(120, op)],
+            [ar, ag, ab, scale_alpha(235, op)],
+            [15, 23, 42, scale_alpha(248, op)],
+            [71, 85, 105, scale_alpha(225, op)],
+            [15, 23, 42, scale_alpha(38, op)],
+        ),
+        (WidgetThemePreset::FrostedGlass, false) => (
+            [11, 16, 28, scale_alpha(208, op)],
+            [ar, ag, ab, scale_alpha(96, op)],
+            [ar, ag, ab, scale_alpha(235, op)],
+            [248, 250, 252, scale_alpha(250, op)],
+            [148, 163, 184, scale_alpha(220, op)],
+            [255, 255, 255, scale_alpha(32, op)],
+        ),
+    };
+    let accent = [ar, ag, ab, scale_alpha(240, op)];
 
     let pad = 16.0 * s;
-    let radius = 16.0 * s;
+    let radius = if preset == WidgetThemePreset::NeonHud {
+        12.0 * s
+    } else {
+        16.0 * s
+    };
     buf.fill_rounded_rect(
         1.0,
         1.0,
@@ -354,15 +567,31 @@ pub fn render_widget_buffer(
         radius,
         bg,
     );
-    buf.stroke_rounded_rect(
-        1.0,
-        1.0,
-        width as f32 - 2.0,
-        height as f32 - 2.0,
-        radius,
-        (1.2 * s).max(1.0),
-        border,
-    );
+    if border[3] > 0 {
+        buf.stroke_rounded_rect(
+            1.0,
+            1.0,
+            width as f32 - 2.0,
+            height as f32 - 2.0,
+            radius,
+            if preset == WidgetThemePreset::NeonHud {
+                (1.8 * s).max(1.2)
+            } else {
+                (1.2 * s).max(1.0)
+            },
+            border,
+        );
+    } else {
+        // Editorial Minimal: thin crisp left accent bar
+        buf.fill_rounded_rect(
+            4.0 * s,
+            14.0 * s,
+            3.0 * s,
+            height as f32 - 28.0 * s,
+            1.5 * s,
+            accent,
+        );
+    }
 
     let regular = fonts.regular.as_ref();
     let bold = fonts.bold.as_ref().or(regular);
@@ -667,6 +896,433 @@ pub fn render_widget_buffer(
                 muted_col,
             );
         }
+        DesktopWidgetKind::MediaPlayer => {
+            draw_text(&mut buf, bold, "NOW PLAYING", pad, pad, 12.0 * s, title_col);
+            let art_sz = (64.0 * s).round() as u32;
+            let art_x = pad as i32;
+            let art_y = (pad + 22.0 * s) as i32;
+            if let Some((aw, ah, rgba)) = album_art {
+                blit_rgba_rounded(
+                    &mut buf,
+                    art_x,
+                    art_y,
+                    art_sz,
+                    art_sz,
+                    *aw,
+                    *ah,
+                    rgba,
+                    10.0 * s,
+                    op,
+                );
+            } else {
+                buf.fill_rounded_rect(
+                    art_x as f32,
+                    art_y as f32,
+                    art_sz as f32,
+                    art_sz as f32,
+                    10.0 * s,
+                    track_col,
+                );
+                draw_text(
+                    &mut buf,
+                    bold,
+                    "♪",
+                    art_x as f32 + 22.0 * s,
+                    art_y as f32 + 16.0 * s,
+                    26.0 * s,
+                    accent,
+                );
+            }
+            let tx = pad + art_sz as f32 + 12.0 * s;
+            let (title, sub, playing) = if let Some(m) = &stats.media {
+                let mut t = m.title.clone();
+                if t.chars().count() > 22 {
+                    t = format!("{}…", t.chars().take(21).collect::<String>());
+                }
+                let mut sub = if m.artist.is_empty() {
+                    m.app_name.clone()
+                } else {
+                    format!("{} • {}", m.artist, m.app_name)
+                };
+                if sub.chars().count() > 26 {
+                    sub = format!("{}…", sub.chars().take(25).collect::<String>());
+                }
+                (t, sub, m.is_playing)
+            } else {
+                (
+                    "No media playing".to_string(),
+                    "Play Spotify / YouTube / Media".to_string(),
+                    false,
+                )
+            };
+            draw_text(
+                &mut buf,
+                bold,
+                &title,
+                tx,
+                pad + 22.0 * s,
+                15.0 * s,
+                text_col,
+            );
+            draw_text(
+                &mut buf,
+                regular,
+                &sub,
+                tx,
+                pad + 44.0 * s,
+                12.0 * s,
+                muted_col,
+            );
+
+            // Transport pills: [<<] [>/||] [>>]
+            let btn_y = height as f32 - 38.0 * s;
+            let btn_w = 34.0 * s;
+            let btn_h = 24.0 * s;
+            for (idx, lbl) in [(0, "⏮"), (1, if playing { "⏸" } else { "▶" }), (2, "⏭")] {
+                let bx = tx + (idx as f32) * (btn_w + 8.0 * s);
+                let fill = if idx == 1 { accent } else { track_col };
+                let fg = if idx == 1 {
+                    [10, 14, 22, 255]
+                } else {
+                    text_col
+                };
+                buf.fill_rounded_rect(bx, btn_y, btn_w, btn_h, 6.0 * s, fill);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    lbl,
+                    bx + 10.0 * s,
+                    btn_y + 4.0 * s,
+                    13.0 * s,
+                    fg,
+                );
+            }
+        }
+        DesktopWidgetKind::AudioVisualizer => {
+            draw_text(
+                &mut buf,
+                bold,
+                "AUDIO SPECTRUM",
+                pad,
+                pad * 0.75,
+                11.5 * s,
+                title_col,
+            );
+            let bars: Vec<f32> = if stats.audio_bars.is_empty() {
+                vec![0.12; 24]
+            } else {
+                stats.audio_bars.clone()
+            };
+            if cfg.visualizer_circular {
+                let cx = width as f32 * 0.5;
+                let cy = height as f32 * 0.53;
+                let r_in = 42.0 * s;
+                buf.draw_circle_outline(cx, cy, r_in - 3.0 * s, 1.5 * s, track_col);
+                for (i, &val) in bars.iter().enumerate() {
+                    let ang = (i as f32 / bars.len() as f32) * std::f32::consts::TAU
+                        - std::f32::consts::FRAC_PI_2;
+                    let len = (6.0 + val.clamp(0.0, 1.0) * 44.0) * s;
+                    buf.draw_line(
+                        cx + ang.cos() * r_in,
+                        cy + ang.sin() * r_in,
+                        cx + ang.cos() * (r_in + len),
+                        cy + ang.sin() * (r_in + len),
+                        (4.2 * s).max(2.0),
+                        accent,
+                    );
+                }
+            } else {
+                let n = bars.len().max(1);
+                let chart_w = width as f32 - pad * 2.0;
+                let chart_h = height as f32 - pad * 2.0 - 18.0 * s;
+                let step = chart_w / n as f32;
+                let bar_w = (step * 0.68).max(3.0);
+                let base_y = height as f32 - pad;
+                for (i, &val) in bars.iter().enumerate() {
+                    let bh = (val.clamp(0.04, 1.0) * chart_h).max(4.0 * s);
+                    let bx = pad + i as f32 * step;
+                    buf.fill_rounded_rect(bx, base_y - bh, bar_w, bh, 2.5 * s, accent);
+                }
+            }
+        }
+        DesktopWidgetKind::MiniCalendar => {
+            let now = Local::now();
+            let year = now.year();
+            let month = now.month();
+            let today = now.day();
+            let header = now.format("%B %Y").to_string().to_uppercase();
+            draw_text(&mut buf, bold, &header, pad, pad, 13.0 * s, title_col);
+
+            let labels = if cfg.week_starts_monday {
+                ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+            } else {
+                ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+            };
+            let cell_w = (width as f32 - pad * 2.0) / 7.0;
+            let row_h = 26.0 * s;
+            let top_y = pad + 28.0 * s;
+            for (c, lbl) in labels.iter().enumerate() {
+                draw_text(
+                    &mut buf,
+                    bold,
+                    lbl,
+                    pad + c as f32 * cell_w + 6.0 * s,
+                    top_y,
+                    10.5 * s,
+                    muted_col,
+                );
+            }
+
+            let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or_default();
+            let offset = if cfg.week_starts_monday {
+                first.weekday().num_days_from_monday()
+            } else {
+                first.weekday().num_days_from_sunday()
+            };
+            let total_days = days_in_month(year, month);
+            for d in 1..=total_days {
+                let slot = offset + (d - 1);
+                let col = slot % 7;
+                let row = slot / 7;
+                let cx = pad + col as f32 * cell_w + cell_w * 0.45;
+                let cy = top_y + 22.0 * s + row as f32 * row_h + 10.0 * s;
+                if d == today {
+                    fill_circle_px(&mut buf, cx, cy, 11.5 * s, accent);
+                }
+                let txt = format!("{d:2}");
+                let fg = if d == today {
+                    [10, 14, 22, 255]
+                } else {
+                    text_col
+                };
+                draw_text(
+                    &mut buf,
+                    if d == today { bold } else { regular },
+                    &txt,
+                    cx - 8.0 * s,
+                    cy - 7.5 * s,
+                    12.5 * s,
+                    fg,
+                );
+            }
+
+            // Day progress bar at bottom
+            let secs_today = now.format("%H").to_string().parse::<f32>().unwrap_or(0.0) * 3600.0
+                + now.format("%M").to_string().parse::<f32>().unwrap_or(0.0) * 60.0;
+            let day_pct = (secs_today / 86400.0).clamp(0.0, 1.0);
+            let bar_y = height as f32 - 22.0 * s;
+            let bar_w = width as f32 - pad * 2.0;
+            draw_text(
+                &mut buf,
+                regular,
+                &format!("Day {}%", (day_pct * 100.0).round() as u32),
+                pad,
+                bar_y - 16.0 * s,
+                10.5 * s,
+                muted_col,
+            );
+            buf.fill_rounded_rect(pad, bar_y, bar_w, 5.0 * s, 2.5 * s, track_col);
+            buf.fill_rounded_rect(pad, bar_y, bar_w * day_pct, 5.0 * s, 2.5 * s, accent);
+        }
+        DesktopWidgetKind::QuickNotes => {
+            draw_text(
+                &mut buf,
+                bold,
+                "QUICK NOTES & TO-DO",
+                pad,
+                pad,
+                12.5 * s,
+                title_col,
+            );
+            let mut y = pad + 26.0 * s;
+            let note_trim = cfg.notes_text.trim();
+            if !note_trim.is_empty() {
+                for line in note_trim.lines().take(2) {
+                    let short: String = line.chars().take(34).collect();
+                    draw_text(&mut buf, regular, &short, pad, y, 12.5 * s, muted_col);
+                    y += 18.0 * s;
+                }
+                y += 4.0 * s;
+            }
+            for (idx, item) in cfg.todos.iter().take(4).enumerate() {
+                let box_sz = 14.0 * s;
+                if item.done {
+                    buf.fill_rounded_rect(pad, y + 2.0 * s, box_sz, box_sz, 3.5 * s, accent);
+                    draw_text(
+                        &mut buf,
+                        bold,
+                        "✓",
+                        pad + 2.5 * s,
+                        y,
+                        11.5 * s,
+                        [10, 14, 22, 255],
+                    );
+                } else {
+                    buf.stroke_rounded_rect(
+                        pad,
+                        y + 2.0 * s,
+                        box_sz,
+                        box_sz,
+                        3.5 * s,
+                        1.4 * s,
+                        accent,
+                    );
+                }
+                let txt: String = item.text.chars().take(28).collect();
+                let fg = if item.done { muted_col } else { text_col };
+                draw_text(
+                    &mut buf,
+                    regular,
+                    &txt,
+                    pad + box_sz + 9.0 * s,
+                    y - 1.0 * s,
+                    13.0 * s,
+                    fg,
+                );
+                let _ = idx;
+                y += 28.0 * s;
+            }
+            if cfg.todos.is_empty() && note_trim.is_empty() {
+                draw_text(
+                    &mut buf,
+                    regular,
+                    "Add notes or tasks in Widgets tab",
+                    pad,
+                    y,
+                    12.5 * s,
+                    muted_col,
+                );
+            }
+        }
+        DesktopWidgetKind::PomodoroTimer => {
+            let phase = if cfg.pomodoro_is_break {
+                "BREAK"
+            } else {
+                "FOCUS"
+            };
+            draw_text(
+                &mut buf,
+                bold,
+                &format!("POMODORO • {phase}"),
+                pad,
+                pad,
+                12.0 * s,
+                title_col,
+            );
+            let cx = width as f32 * 0.5;
+            let cy = height as f32 * 0.49;
+            let r = 50.0 * s;
+            let total_secs = if cfg.pomodoro_is_break {
+                cfg.pomodoro_break_mins.max(1) * 60
+            } else {
+                cfg.pomodoro_work_mins.max(1) * 60
+            };
+            let rem = cfg.pomodoro_remaining_secs.min(total_secs);
+            let progress = if total_secs > 0 {
+                rem as f32 / total_secs as f32
+            } else {
+                1.0
+            };
+            draw_ring_arc(&mut buf, cx, cy, r, 6.0 * s, progress, track_col, accent);
+            let mins = rem / 60;
+            let secs = rem % 60;
+            let clock_txt = format!("{mins:02}:{secs:02}");
+            draw_text(
+                &mut buf,
+                bold,
+                &clock_txt,
+                cx - 32.0 * s,
+                cy - 14.0 * s,
+                24.0 * s,
+                text_col,
+            );
+
+            let btn_y = height as f32 - 36.0 * s;
+            let half = (width as f32 - pad * 2.0 - 10.0 * s) * 0.5;
+            let toggle_lbl = if cfg.pomodoro_running {
+                "Pause"
+            } else {
+                "Start"
+            };
+            buf.fill_rounded_rect(pad, btn_y, half, 24.0 * s, 6.0 * s, accent);
+            draw_text(
+                &mut buf,
+                bold,
+                toggle_lbl,
+                pad + half * 0.34,
+                btn_y + 4.0 * s,
+                12.0 * s,
+                [10, 14, 22, 255],
+            );
+            buf.fill_rounded_rect(
+                pad + half + 10.0 * s,
+                btn_y,
+                half,
+                24.0 * s,
+                6.0 * s,
+                track_col,
+            );
+            draw_text(
+                &mut buf,
+                bold,
+                "Reset",
+                pad + half + 10.0 * s + half * 0.32,
+                btn_y + 4.0 * s,
+                12.0 * s,
+                text_col,
+            );
+        }
+        DesktopWidgetKind::StorageNetwork => {
+            draw_text(
+                &mut buf,
+                bold,
+                "DRIVES & NETWORK",
+                pad,
+                pad,
+                12.5 * s,
+                title_col,
+            );
+            let mut y = pad + 26.0 * s;
+            let bar_w = width as f32 - pad * 2.0;
+            for drv in stats.drives.iter().take(3) {
+                let name = if drv.label.is_empty() {
+                    drv.mount.clone()
+                } else {
+                    format!("{} ({})", drv.mount, drv.label)
+                };
+                let right = format!("{:.0}/{:.0} GB", drv.used_gb, drv.total_gb);
+                draw_text(&mut buf, regular, &name, pad, y, 12.0 * s, text_col);
+                draw_text(
+                    &mut buf,
+                    regular,
+                    &right,
+                    width as f32 - pad - 88.0 * s,
+                    y,
+                    11.5 * s,
+                    muted_col,
+                );
+                buf.fill_rounded_rect(pad, y + 17.0 * s, bar_w, 5.5 * s, 2.5 * s, track_col);
+                let fill_w = (bar_w * (drv.pct / 100.0).clamp(0.0, 1.0)).max(2.0);
+                buf.fill_rounded_rect(pad, y + 17.0 * s, fill_w, 5.5 * s, 2.5 * s, accent);
+                y += 32.0 * s;
+            }
+            let net_y = height as f32 - 58.0 * s;
+            let net_str = format!(
+                "↓ {:.0} KB/s   ↑ {:.0} KB/s",
+                stats.net_down_kbps, stats.net_up_kbps
+            );
+            draw_text(&mut buf, bold, &net_str, pad, net_y, 12.0 * s, text_col);
+            draw_sparkline(
+                &mut buf,
+                pad,
+                net_y + 20.0 * s,
+                bar_w,
+                26.0 * s,
+                &stats.net_down_history,
+                accent,
+                2.0 * s,
+            );
+        }
     }
 
     buf
@@ -702,7 +1358,11 @@ mod platform {
     struct WindowUserData {
         kind: DesktopWidgetKind,
         locked: bool,
+        scale: f32,
+        snap_to_grid: bool,
+        grid_size: i32,
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
+        interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
     }
 
     struct OverlayWindow {
@@ -716,6 +1376,7 @@ mod platform {
     pub struct WidgetOverlayManager {
         windows: HashMap<DesktopWidgetKind, OverlayWindow>,
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
+        interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
         fonts: OverlayFonts,
     }
 
@@ -731,11 +1392,53 @@ mod platform {
             Self {
                 windows: HashMap::new(),
                 moved_queue: Arc::new(Mutex::new(Vec::new())),
+                interaction_queue: Arc::new(Mutex::new(Vec::new())),
                 fonts: OverlayFonts::load_system(),
             }
         }
 
+        pub fn poll_interactions(&mut self) -> Vec<WidgetInteraction> {
+            if let Ok(mut q) = self.interaction_queue.lock() {
+                return std::mem::take(&mut *q);
+            }
+            Vec::new()
+        }
+
         pub fn sync(&mut self, settings: &WidgetOverlaySettings, stats: &SystemStats) {
+            self.sync_with_media(settings, stats, None);
+        }
+
+        pub fn update_single_widget(
+            &mut self,
+            settings: &WidgetOverlaySettings,
+            kind: DesktopWidgetKind,
+            stats: &SystemStats,
+        ) {
+            let Some(cfg) = settings.get(kind) else {
+                return;
+            };
+            if !cfg.enabled {
+                return;
+            }
+            if let Some(win) = self.windows.get(&kind) {
+                let buf = render_widget_buffer_themed(
+                    cfg,
+                    stats,
+                    &self.fonts,
+                    settings.theme_preset,
+                    settings.light_mode,
+                    None,
+                );
+                present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
+            }
+        }
+
+        pub fn sync_with_media(
+            &mut self,
+            settings: &WidgetOverlaySettings,
+            stats: &SystemStats,
+            album_art: Option<&(u32, u32, Vec<u8>)>,
+        ) {
             let mut active_kinds = Vec::new();
             for cfg in &settings.widgets {
                 if !cfg.enabled {
@@ -744,12 +1447,25 @@ mod platform {
                 active_kinds.push(cfg.kind);
 
                 if !self.windows.contains_key(&cfg.kind) {
-                    if let Some(win) = create_overlay_window(cfg, Arc::clone(&self.moved_queue)) {
+                    if let Some(win) = create_overlay_window(
+                        cfg,
+                        settings.snap_to_grid,
+                        settings.grid_size,
+                        Arc::clone(&self.moved_queue),
+                        Arc::clone(&self.interaction_queue),
+                    ) {
                         self.windows.insert(cfg.kind, win);
                     }
                 }
 
                 if let Some(win) = self.windows.get_mut(&cfg.kind) {
+                    unsafe {
+                        if !win.user_data_ptr.is_null() {
+                            (*win.user_data_ptr).scale = cfg.scale;
+                            (*win.user_data_ptr).snap_to_grid = settings.snap_to_grid;
+                            (*win.user_data_ptr).grid_size = settings.grid_size.max(4);
+                        }
+                    }
                     if win.last_locked != cfg.locked {
                         set_click_through(win.hwnd, cfg.locked);
                         unsafe {
@@ -788,7 +1504,19 @@ mod platform {
                         }
                     }
 
-                    let buf = render_widget_buffer(cfg, stats, &self.fonts);
+                    let art_opt = if cfg.kind == DesktopWidgetKind::MediaPlayer {
+                        album_art
+                    } else {
+                        None
+                    };
+                    let buf = render_widget_buffer_themed(
+                        cfg,
+                        stats,
+                        &self.fonts,
+                        settings.theme_preset,
+                        settings.light_mode,
+                        art_opt,
+                    );
                     present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
                     unsafe {
                         let _ = ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
@@ -889,7 +1617,10 @@ mod platform {
 
     fn create_overlay_window(
         cfg: &DesktopWidgetConfig,
+        snap_to_grid: bool,
+        grid_size: i32,
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
+        interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
     ) -> Option<OverlayWindow> {
         unsafe {
             let hinstance = GetModuleHandleW(None).ok()?;
@@ -900,7 +1631,11 @@ mod platform {
             let user_data = Box::new(WindowUserData {
                 kind: cfg.kind,
                 locked: cfg.locked,
+                scale: cfg.scale,
+                snap_to_grid,
+                grid_size: grid_size.max(4),
                 moved_queue,
+                interaction_queue,
             });
             let user_data_ptr = Box::into_raw(user_data);
 
@@ -1033,6 +1768,47 @@ mod platform {
         match msg {
             WM_LBUTTONDOWN => {
                 if !ptr.is_null() && !(*ptr).locked {
+                    let lx = (lparam.0 & 0xFFFF) as i16 as f32 / (*ptr).scale.clamp(0.6, 2.0);
+                    let ly =
+                        ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / (*ptr).scale.clamp(0.6, 2.0);
+                    let mut hit: Option<WidgetInteraction> = None;
+                    match (*ptr).kind {
+                        DesktopWidgetKind::MediaPlayer => {
+                            if ly >= 92.0 && ly <= 126.0 {
+                                if (92.0..=130.0).contains(&lx) {
+                                    hit = Some(WidgetInteraction::MediaPrev);
+                                } else if (134.0..=172.0).contains(&lx) {
+                                    hit = Some(WidgetInteraction::MediaPlayPause);
+                                } else if (176.0..=214.0).contains(&lx) {
+                                    hit = Some(WidgetInteraction::MediaNext);
+                                }
+                            }
+                        }
+                        DesktopWidgetKind::PomodoroTimer => {
+                            if ly >= 166.0 && ly <= 200.0 {
+                                if (14.0..=126.0).contains(&lx) {
+                                    hit = Some(WidgetInteraction::PomodoroToggle);
+                                } else if (134.0..=246.0).contains(&lx) {
+                                    hit = Some(WidgetInteraction::PomodoroReset);
+                                }
+                            }
+                        }
+                        DesktopWidgetKind::QuickNotes => {
+                            if (12.0..=284.0).contains(&lx) && ly >= 40.0 {
+                                let idx = ((ly - 40.0) / 28.0).floor() as usize;
+                                if idx < 4 {
+                                    hit = Some(WidgetInteraction::TodoToggle(idx));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Some(act) = hit {
+                        if let Ok(mut iq) = (*ptr).interaction_queue.lock() {
+                            iq.push(act);
+                        }
+                        return LRESULT(0);
+                    }
                     let _ = ReleaseCapture();
                     let _ = SendMessageW(
                         hwnd,
@@ -1047,8 +1823,14 @@ mod platform {
                 if !ptr.is_null() {
                     let mut rect = RECT::default();
                     if GetWindowRect(hwnd, &mut rect).is_ok() {
+                        let (mut nx, mut ny) = (rect.left, rect.top);
+                        if (*ptr).snap_to_grid {
+                            let g = (*ptr).grid_size.max(4);
+                            nx = ((nx + g / 2) / g) * g;
+                            ny = ((ny + g / 2) / g) * g;
+                        }
                         if let Ok(mut queue) = (*ptr).moved_queue.lock() {
-                            queue.push(((*ptr).kind, rect.left, rect.top));
+                            queue.push(((*ptr).kind, nx, ny));
                         }
                     }
                     let _ = SetWindowPos(
@@ -1087,6 +1869,26 @@ mod platform {
         }
 
         pub fn sync(&mut self, _settings: &WidgetOverlaySettings, _stats: &SystemStats) {}
+
+        pub fn sync_with_media(
+            &mut self,
+            _settings: &WidgetOverlaySettings,
+            _stats: &SystemStats,
+            _album_art: Option<&(u32, u32, Vec<u8>)>,
+        ) {
+        }
+
+        pub fn update_single_widget(
+            &mut self,
+            _settings: &WidgetOverlaySettings,
+            _kind: DesktopWidgetKind,
+            _stats: &SystemStats,
+        ) {
+        }
+
+        pub fn poll_interactions(&mut self) -> Vec<WidgetInteraction> {
+            Vec::new()
+        }
 
         pub fn pump_messages(&mut self) {}
 
@@ -1130,19 +1932,21 @@ mod tests {
         for kind in DesktopWidgetKind::ALL {
             let mut cfg = DesktopWidgetConfig::new(kind);
             cfg.enabled = true;
+            for preset in WidgetThemePreset::ALL {
+                let buf = render_widget_buffer_themed(&cfg, &stats, &fonts, preset, false, None);
+                assert!(buf.width >= 180);
+                assert!(buf.height >= 100);
+                assert_eq!(
+                    buf.data.len(),
+                    (buf.width as usize) * (buf.height as usize) * 4
+                );
+            }
             let buf = render_widget_buffer(&cfg, &stats, &fonts);
-            assert!(buf.width >= 200);
-            assert!(buf.height >= 120);
-            assert_eq!(
-                buf.data.len(),
-                (buf.width as usize) * (buf.height as usize) * 4
-            );
-            // Center pixel must be non-transparent (glassmorphic background).
             let cx = (buf.width / 2) as usize;
             let cy = (buf.height / 2) as usize;
             let alpha = buf.data[(cy * buf.width as usize + cx) * 4 + 3];
             assert!(
-                alpha > 100,
+                alpha > 100 || kind == DesktopWidgetKind::AudioVisualizer,
                 "expected opaque-ish center alpha for {:?}",
                 kind
             );

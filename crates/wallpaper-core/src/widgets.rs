@@ -8,6 +8,34 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Visual design preset applied to all floating desktop widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetThemePreset {
+    #[default]
+    FrostedGlass,
+    EditorialMinimal,
+    NeonHud,
+}
+
+impl WidgetThemePreset {
+    pub const ALL: [Self; 3] = [Self::FrostedGlass, Self::EditorialMinimal, Self::NeonHud];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FrostedGlass => "Frosted Glass",
+            Self::EditorialMinimal => "Editorial Minimal",
+            Self::NeonHud => "Neon HUD",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub text: String,
+    pub done: bool,
+}
+
 /// Kind of native transparent floating desktop widget overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,14 +44,26 @@ pub enum DesktopWidgetKind {
     SystemMonitor,
     Weather,
     UptimeBattery,
+    MediaPlayer,
+    AudioVisualizer,
+    MiniCalendar,
+    QuickNotes,
+    PomodoroTimer,
+    StorageNetwork,
 }
 
 impl DesktopWidgetKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 10] = [
         Self::Clock,
         Self::SystemMonitor,
         Self::Weather,
         Self::UptimeBattery,
+        Self::MediaPlayer,
+        Self::AudioVisualizer,
+        Self::MiniCalendar,
+        Self::QuickNotes,
+        Self::PomodoroTimer,
+        Self::StorageNetwork,
     ];
 
     pub fn id(self) -> &'static str {
@@ -32,6 +72,12 @@ impl DesktopWidgetKind {
             Self::SystemMonitor => "system_monitor",
             Self::Weather => "weather",
             Self::UptimeBattery => "uptime_battery",
+            Self::MediaPlayer => "media_player",
+            Self::AudioVisualizer => "audio_visualizer",
+            Self::MiniCalendar => "mini_calendar",
+            Self::QuickNotes => "quick_notes",
+            Self::PomodoroTimer => "pomodoro_timer",
+            Self::StorageNetwork => "storage_network",
         }
     }
 
@@ -41,6 +87,12 @@ impl DesktopWidgetKind {
             Self::SystemMonitor => "System Monitor",
             Self::Weather => "Weather",
             Self::UptimeBattery => "Uptime & Battery",
+            Self::MediaPlayer => "Media Now Playing",
+            Self::AudioVisualizer => "Audio Visualizer",
+            Self::MiniCalendar => "Mini Calendar",
+            Self::QuickNotes => "Quick Notes & To-Do",
+            Self::PomodoroTimer => "Pomodoro Timer",
+            Self::StorageNetwork => "Drives & Network",
         }
     }
 
@@ -50,8 +102,36 @@ impl DesktopWidgetKind {
             Self::SystemMonitor => (40, 210),
             Self::Weather => (48, 464),
             Self::UptimeBattery => (48, 624),
+            Self::MediaPlayer => (380, 40),
+            Self::AudioVisualizer => (380, 200),
+            Self::MiniCalendar => (740, 40),
+            Self::QuickNotes => (740, 320),
+            Self::PomodoroTimer => (380, 360),
+            Self::StorageNetwork => (380, 540),
         }
     }
+}
+
+fn default_scale() -> f32 {
+    1.0
+}
+fn default_opacity() -> f32 {
+    0.90
+}
+fn default_accent() -> String {
+    "#38BDF8".to_string()
+}
+fn default_pomodoro_work() -> u32 {
+    25
+}
+fn default_pomodoro_break() -> u32 {
+    5
+}
+fn default_pomodoro_remaining() -> u32 {
+    25 * 60
+}
+fn default_grid_size() -> i32 {
+    16
 }
 
 /// Configuration for a single floating desktop widget overlay.
@@ -63,13 +143,34 @@ pub struct DesktopWidgetConfig {
     pub enabled: bool,
     pub x: i32,
     pub y: i32,
+    #[serde(default = "default_scale")]
     pub scale: f32,
+    #[serde(default = "default_opacity")]
     pub opacity: f32,
     pub locked: bool,
     pub use_24h: bool,
     pub analog_clock: bool,
     pub weather_city: String,
+    #[serde(default = "default_accent")]
     pub accent_hex: String,
+    #[serde(default = "default_true")]
+    pub week_starts_monday: bool,
+    #[serde(default)]
+    pub visualizer_circular: bool,
+    #[serde(default)]
+    pub notes_text: String,
+    #[serde(default)]
+    pub todos: Vec<TodoItem>,
+    #[serde(default = "default_pomodoro_work")]
+    pub pomodoro_work_mins: u32,
+    #[serde(default = "default_pomodoro_break")]
+    pub pomodoro_break_mins: u32,
+    #[serde(default)]
+    pub pomodoro_running: bool,
+    #[serde(default)]
+    pub pomodoro_is_break: bool,
+    #[serde(default = "default_pomodoro_remaining")]
+    pub pomodoro_remaining_secs: u32,
 }
 
 impl Default for DesktopWidgetConfig {
@@ -97,15 +198,47 @@ impl DesktopWidgetConfig {
             analog_clock: false,
             weather_city: String::new(),
             accent_hex: "#38BDF8".to_string(),
+            week_starts_monday: true,
+            visualizer_circular: false,
+            notes_text: String::new(),
+            todos: vec![
+                TodoItem {
+                    text: "Review daily setup".to_string(),
+                    done: false,
+                },
+                TodoItem {
+                    text: "Stay focused".to_string(),
+                    done: false,
+                },
+            ],
+            pomodoro_work_mins: 25,
+            pomodoro_break_mins: 5,
+            pomodoro_running: false,
+            pomodoro_is_break: false,
+            pomodoro_remaining_secs: 25 * 60,
         }
     }
 }
 
 /// Persistent settings for all native floating desktop widget overlays.
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WidgetOverlaySettings {
     pub widgets: Vec<DesktopWidgetConfig>,
+    #[serde(default = "default_true")]
+    pub auto_hide_clock_on_scene_clock: bool,
+    #[serde(default)]
+    pub theme_preset: WidgetThemePreset,
+    #[serde(default)]
+    pub light_mode: bool,
+    #[serde(default = "default_true")]
+    pub snap_to_grid: bool,
+    #[serde(default = "default_grid_size")]
+    pub grid_size: i32,
 }
 
 impl Default for WidgetOverlaySettings {
@@ -115,6 +248,11 @@ impl Default for WidgetOverlaySettings {
                 .into_iter()
                 .map(DesktopWidgetConfig::new)
                 .collect(),
+            auto_hide_clock_on_scene_clock: true,
+            theme_preset: WidgetThemePreset::FrostedGlass,
+            light_mode: false,
+            snap_to_grid: true,
+            grid_size: 16,
         }
     }
 }
@@ -895,7 +1033,7 @@ mod tests {
         let mut settings = WidgetOverlaySettings::default();
         settings.widgets.clear();
         settings.reset_defaults();
-        assert_eq!(settings.widgets.len(), 4);
+        assert_eq!(settings.widgets.len(), 10);
 
         let clock = settings.get(DesktopWidgetKind::Clock).expect("clock");
         assert!(clock.enabled);

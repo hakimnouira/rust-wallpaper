@@ -1,4 +1,4 @@
-#![cfg(windows)]
+﻿#![cfg(windows)]
 
 use super::*;
 use wallpaper_core::{FullscreenPauseMode, PlaybackSettings};
@@ -481,6 +481,86 @@ pub(super) fn tick_rotation(
     }
 }
 
+pub(super) const DESKTOP_ICONS_AUTO_HIDE_KEY: &str = "desktop_icons_auto_hide";
+pub(super) const DESKTOP_ICONS_RESTORE_KEY: &str = "desktop_icons_restore_on_exit";
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DesktopIconPolicy {
+    pub auto_hide_when_active: bool,
+    pub restore_on_exit: bool,
+    pub daemon_hid_icons: bool,
+}
+
+impl DesktopIconPolicy {
+    pub fn load(library: &WallpaperLibrary) -> Self {
+        let auto_hide_when_active = library
+            .get_setting(DESKTOP_ICONS_AUTO_HIDE_KEY)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let restore_on_exit = library
+            .get_setting(DESKTOP_ICONS_RESTORE_KEY)
+            .ok()
+            .flatten()
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(true);
+        Self {
+            auto_hide_when_active,
+            restore_on_exit,
+            daemon_hid_icons: false,
+        }
+    }
+
+    pub fn save(&self, library: &WallpaperLibrary) {
+        let _ = library.set_setting(
+            DESKTOP_ICONS_AUTO_HIDE_KEY,
+            if self.auto_hide_when_active { "1" } else { "0" },
+        );
+        let _ = library.set_setting(
+            DESKTOP_ICONS_RESTORE_KEY,
+            if self.restore_on_exit { "1" } else { "0" },
+        );
+    }
+}
+
+pub(super) fn sync_widgets_with_scene_clock(
+    widgets_config: &wallpaper_core::WidgetOverlaySettings,
+    scene_has_clock: bool,
+    widget_overlay: &mut wallpaper_windows::WidgetOverlayManager,
+    stats: &wallpaper_core::SystemStats,
+) {
+    sync_widgets_with_scene_clock_media(
+        widgets_config,
+        scene_has_clock,
+        widget_overlay,
+        stats,
+        None,
+    );
+}
+
+pub(super) fn sync_widgets_with_scene_clock_media(
+    widgets_config: &wallpaper_core::WidgetOverlaySettings,
+    scene_has_clock: bool,
+    widget_overlay: &mut wallpaper_windows::WidgetOverlayManager,
+    stats: &wallpaper_core::SystemStats,
+    album_art: Option<&(u32, u32, Vec<u8>)>,
+) {
+    if widgets_config.auto_hide_clock_on_scene_clock && scene_has_clock {
+        let mut effective = widgets_config.clone();
+        if let Some(clock) = effective
+            .widgets
+            .iter_mut()
+            .find(|w| w.kind == wallpaper_core::DesktopWidgetKind::Clock)
+        {
+            clock.enabled = false;
+        }
+        widget_overlay.sync_with_media(&effective, stats, album_art);
+    } else {
+        widget_overlay.sync_with_media(widgets_config, stats, album_art);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_ipc(
     request: wallpaper_protocol::RequestEnvelope,
     library: &WallpaperLibrary,
@@ -495,6 +575,9 @@ pub(super) fn dispatch_ipc(
     widget_overlay: &mut wallpaper_windows::WidgetOverlayManager,
     system_stats: &std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
     telemetry_sampler: &mut wallpaper_core::TelemetrySampler,
+    media_monitor: &wallpaper_windows::MediaSessionMonitor,
+    audio_capture: &wallpaper_windows::AudioVisualizerCapture,
+    icon_policy: &mut DesktopIconPolicy,
 ) -> wallpaper_protocol::ResponseEnvelope {
     use wallpaper_protocol::{
         BrowserInfo, Command, DashboardSnapshot, ErrorCode, Response, ResponseEnvelope,
@@ -659,6 +742,18 @@ pub(super) fn dispatch_ipc(
             ) {
                 return failure(code, msg);
             }
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            sync_widgets_with_scene_clock(
+                widgets_config,
+                manager.active_scene_has_clock(),
+                widget_overlay,
+                &stats_snapshot,
+            );
+            if icon_policy.auto_hide_when_active {
+                if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
+                    icon_policy.daemon_hid_icons = true;
+                }
+            }
             Response::Accepted
         }
         Command::UnassignWallpaper { monitor } => match resolve_device(&monitor, known) {
@@ -751,6 +846,15 @@ pub(super) fn dispatch_ipc(
                 return failure(ErrorCode::Internal, error.to_string());
             }
             runtime.runtime.set_profile(profile);
+            let (target_fps, _, quality) = load_performance_settings(library);
+            if profile == PerformanceProfile::Eco {
+                manager.apply_scene_performance(Some(30), 0.75);
+            } else {
+                manager.apply_scene_performance(
+                    target_fps,
+                    WallpaperManager::scale_for_quality(quality),
+                );
+            }
             Response::Accepted
         }
         Command::GetProfile => Response::Profile(runtime.runtime.policy().profile),
@@ -806,6 +910,14 @@ pub(super) fn dispatch_ipc(
                         let _ = runtime.assign_user(device, updated, manager, now);
                     }
                 }
+            }
+            if runtime.runtime.policy().profile == PerformanceProfile::Eco {
+                manager.apply_scene_performance(Some(30), 0.75);
+            } else {
+                manager.apply_scene_performance(
+                    target_fps,
+                    WallpaperManager::scale_for_quality(quality),
+                );
             }
             Response::Accepted
         }
@@ -1011,6 +1123,9 @@ pub(super) fn dispatch_ipc(
                 auto_cycle_shuffle,
                 widgets_config: widgets_config.clone(),
                 system_stats: stats_snapshot,
+                desktop_icons_hidden: wallpaper_windows::are_desktop_icons_hidden(),
+                desktop_icons_auto_hide: icon_policy.auto_hide_when_active,
+                desktop_icons_restore_on_exit: icon_policy.restore_on_exit,
             }))
         }
         Command::SetFavorite {
@@ -1060,6 +1175,15 @@ pub(super) fn dispatch_ipc(
                 warn!(%err, "Failed to persist widget overlay settings");
             }
             *widgets_config = cfg;
+            let media_enabled = widgets_config
+                .get(wallpaper_core::DesktopWidgetKind::MediaPlayer)
+                .is_some_and(|w| w.enabled);
+            let viz_enabled = widgets_config
+                .get(wallpaper_core::DesktopWidgetKind::AudioVisualizer)
+                .is_some_and(|w| w.enabled);
+            media_monitor.set_enabled(media_enabled);
+            audio_capture.set_enabled(viz_enabled);
+
             let city = widgets_config
                 .widgets
                 .iter()
@@ -1067,13 +1191,112 @@ pub(super) fn dispatch_ipc(
                 .map(|w| w.weather_city.trim().to_string())
                 .filter(|s| !s.is_empty());
             telemetry_sampler.set_weather_city(city);
-            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
-            widget_overlay.sync(widgets_config, &stats_snapshot);
+            let mut stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            let media_snap = if media_enabled {
+                media_monitor.snapshot()
+            } else {
+                Default::default()
+            };
+            stats_snapshot.media = media_snap.info;
+            if viz_enabled {
+                stats_snapshot.audio_bars = audio_capture.bars();
+            }
+            sync_widgets_with_scene_clock_media(
+                widgets_config,
+                manager.active_scene_has_clock(),
+                widget_overlay,
+                &stats_snapshot,
+                media_snap.art_rgba.as_ref(),
+            );
             Response::WidgetsConfig(widgets_config.clone())
         }
         Command::GetSystemStats => {
             let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
             Response::SystemStats(stats_snapshot)
+        }
+        Command::GetSceneSettings { wallpaper_id } => {
+            let wp = match library.get(wallpaper_id) {
+                Ok(Some(w)) => w,
+                Ok(None) => {
+                    return failure(
+                        ErrorCode::NotFound,
+                        format!("wallpaper {wallpaper_id} was not found"),
+                    )
+                }
+                Err(error) => return failure(ErrorCode::Internal, error.to_string()),
+            };
+            let settings = std::path::Path::new(&wp.metadata.source)
+                .parent()
+                .map(wallpaper_core::SceneUserSettings::load_from_scene_dir)
+                .unwrap_or_default();
+            Response::SceneSettings(settings)
+        }
+        Command::SetSceneSettings {
+            wallpaper_id,
+            settings,
+        } => {
+            let wp = match library.get(wallpaper_id) {
+                Ok(Some(w)) => w,
+                Ok(None) => {
+                    return failure(
+                        ErrorCode::NotFound,
+                        format!("wallpaper {wallpaper_id} was not found"),
+                    )
+                }
+                Err(error) => return failure(ErrorCode::Internal, error.to_string()),
+            };
+            if let Some(scene_dir) = std::path::Path::new(&wp.metadata.source).parent() {
+                if let Err(err) = settings.save_to_scene_dir(scene_dir) {
+                    return failure(ErrorCode::Internal, err.to_string());
+                }
+                manager.update_scene_settings_for_dir(scene_dir, &settings);
+            }
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            sync_widgets_with_scene_clock(
+                widgets_config,
+                manager.active_scene_has_clock(),
+                widget_overlay,
+                &stats_snapshot,
+            );
+            Response::SceneSettings(settings)
+        }
+        Command::SetDesktopIconsHidden { hidden } => {
+            if let Err(err) = wallpaper_windows::set_desktop_icons_hidden(hidden) {
+                return failure(ErrorCode::RuntimeFailure, err);
+            }
+            icon_policy.daemon_hid_icons = hidden;
+            Response::DesktopIconsState {
+                hidden: wallpaper_windows::are_desktop_icons_hidden(),
+                auto_hide_when_active: icon_policy.auto_hide_when_active,
+                restore_on_exit: icon_policy.restore_on_exit,
+            }
+        }
+        Command::GetDesktopIconsState => Response::DesktopIconsState {
+            hidden: wallpaper_windows::are_desktop_icons_hidden(),
+            auto_hide_when_active: icon_policy.auto_hide_when_active,
+            restore_on_exit: icon_policy.restore_on_exit,
+        },
+        Command::SetDesktopIconsPolicy {
+            auto_hide_when_active,
+            restore_on_exit,
+        } => {
+            icon_policy.auto_hide_when_active = auto_hide_when_active;
+            icon_policy.restore_on_exit = restore_on_exit;
+            icon_policy.save(library);
+            if auto_hide_when_active {
+                if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
+                    icon_policy.daemon_hid_icons = true;
+                }
+            }
+            Response::DesktopIconsState {
+                hidden: wallpaper_windows::are_desktop_icons_hidden(),
+                auto_hide_when_active: icon_policy.auto_hide_when_active,
+                restore_on_exit: icon_policy.restore_on_exit,
+            }
+        }
+        Command::MediaControl { action } => {
+            media_monitor.send_command(&action);
+            Response::Accepted
         }
     };
 

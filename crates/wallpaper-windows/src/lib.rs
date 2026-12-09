@@ -3,21 +3,27 @@
 //! Provides monitor enumeration, desktop host (`WorkerW`/`Progman`) discovery,
 //! native Win32 wallpaper window orchestration, and embedded MPV video playback.
 
+pub mod audio_capture;
 pub mod autostart;
 pub mod browser_extension;
 pub mod desktop_host;
+pub mod desktop_icons;
 pub mod events;
 pub mod fullscreen;
 pub mod manager;
+pub mod media_session;
 pub mod mpv;
 pub mod policy;
+pub mod scene_player;
 pub mod single_instance;
 pub mod web_player;
 pub mod widget_overlay;
 pub mod window;
 
+pub use audio_capture::AudioVisualizerCapture;
 pub use autostart::{
-    get_autostart_command, is_autostart_enabled, set_autostart, set_autostart_for,
+    get_autostart_command, get_autostart_delay_secs, is_autostart_enabled, set_autostart,
+    set_autostart_for, set_autostart_with_options,
 };
 pub use browser_extension::{
     copy_extension_path_hint, disable_extension, enable_browser_shortcut_integration,
@@ -27,6 +33,8 @@ pub use browser_extension::{
     register_browser_extension_elevated, unregister_browser_extension, BrowserDetection,
     ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION, UPDATE_URL,
 };
+pub use desktop_icons::{are_desktop_icons_hidden, set_desktop_icons_hidden};
+pub use media_session::{MediaSessionMonitor, MediaSessionSnapshot};
 
 pub use desktop_host::{ensure_desktop_host, DesktopHost, DesktopHostDiagnostics, DesktopHostKind};
 pub use events::{query_power_status, ListenerPoll, SystemEventListener, SystemPlatformEvent};
@@ -40,6 +48,7 @@ pub use policy::{
     PlaybackSink, PlaybackSupervisor, PlayerCommand, PlayerSuspensionManager, ProcessBackoff,
     RuntimeEvent, StateDebouncer,
 };
+pub use scene_player::{NativeScenePlayer, SceneRuntimeControl};
 pub use single_instance::{
     focus_existing_ui_window, SingleInstanceGuard, SingleInstanceRole, UI_WINDOW_TITLE,
 };

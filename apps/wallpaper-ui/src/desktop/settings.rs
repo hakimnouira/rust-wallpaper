@@ -435,12 +435,22 @@ impl DesktopApp {
                 hotkeys_changed |= ui
                     .add(egui::TextEdit::singleline(&mut self.hotkey_mute_char).desired_width(24.0))
                     .changed();
+                ui.add_space(12.0);
+
+                ui.label("Hide Icons:");
+                ui.label("Alt +");
+                hotkeys_changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.hotkey_icons_char).desired_width(24.0),
+                    )
+                    .changed();
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Reset to Defaults").clicked() {
                         self.hotkey_next_char = "N".into();
                         self.hotkey_pause_char = "W".into();
                         self.hotkey_mute_char = "M".into();
+                        self.hotkey_icons_char = "H".into();
                         hotkeys_changed = true;
                     }
                 });
@@ -452,6 +462,7 @@ impl DesktopApp {
                             &self.hotkey_next_char,
                             &self.hotkey_pause_char,
                             &self.hotkey_mute_char,
+                            &self.hotkey_icons_char,
                         );
                     }
                     self.notice = "Global hotkeys updated & saved.".into();
@@ -468,14 +479,17 @@ impl DesktopApp {
         if ui
             .checkbox(
                 &mut autostart,
-                "Start Rust Wallpaper automatically on Windows startup",
+                "Start Rust Wallpaper automatically on Windows startup (--tray)",
             )
             .changed()
         {
             self.autostart_enabled = autostart;
             #[cfg(windows)]
             {
-                match wallpaper_windows::set_autostart(autostart) {
+                match wallpaper_windows::set_autostart_with_options(
+                    autostart,
+                    self.autostart_delay_secs,
+                ) {
                     Ok(()) => {
                         self.notice = if autostart {
                             "Startup enabled: Rust Wallpaper will start automatically on Windows boot".into()
@@ -489,10 +503,73 @@ impl DesktopApp {
                 }
             }
         }
+        ui.horizontal(|ui| {
+            ui.label("Startup Delay (0–30s):");
+            let delay_changed = ui
+                .add(egui::Slider::new(&mut self.autostart_delay_secs, 0..=30).suffix("s"))
+                .changed();
+            if delay_changed && self.autostart_enabled {
+                #[cfg(windows)]
+                {
+                    let _ = wallpaper_windows::set_autostart_with_options(
+                        true,
+                        self.autostart_delay_secs,
+                    );
+                }
+            }
+        });
         if self.autostart_enabled {
-            ui.small("✔ Active: Live wallpapers start seamlessly in the background when you log into Windows.");
+            ui.small(format!(
+                "✔ Active: Starts silently in System Tray on boot (delay: {}s).",
+                self.autostart_delay_secs
+            ));
         } else {
             ui.small("Disabled: Launch manually whenever you want live wallpapers.");
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label("Desktop Icons (Clean Desktop Mode)");
+        ui.add_space(4.0);
+        let mut icons_hidden = snapshot.desktop_icons_hidden;
+        if ui
+            .checkbox(&mut icons_hidden, "Hide Windows Desktop Icons (Alt+H)")
+            .changed()
+        {
+            self.send(
+                Command::SetDesktopIconsHidden {
+                    hidden: icons_hidden,
+                },
+                if icons_hidden {
+                    "Hiding desktop icons…"
+                } else {
+                    "Showing desktop icons…"
+                },
+            );
+        }
+        let mut auto_hide = snapshot.desktop_icons_auto_hide;
+        let mut restore_exit = snapshot.desktop_icons_restore_on_exit;
+        let mut policy_changed = false;
+        policy_changed |= ui
+            .checkbox(
+                &mut auto_hide,
+                "Auto-hide Desktop Icons when an active wallpaper is playing",
+            )
+            .changed();
+        policy_changed |= ui
+            .checkbox(
+                &mut restore_exit,
+                "Automatically restore Desktop Icons when Rust Wallpaper exits",
+            )
+            .changed();
+        if policy_changed {
+            self.send(
+                Command::SetDesktopIconsPolicy {
+                    auto_hide_when_active: auto_hide,
+                    restore_on_exit: restore_exit,
+                },
+                "Updated desktop icon policy…",
+            );
         }
 
         ui.separator();
