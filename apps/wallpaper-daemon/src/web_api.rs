@@ -241,7 +241,10 @@ async fn handle_connection(
     }
 
     // Verify Bearer authorization token or our exact signed companion extension Origin
-    if path.starts_with("/api/wallpaper") || path.starts_with("/api/action") {
+    if path.starts_with("/api/wallpaper")
+        || path.starts_with("/api/action")
+        || path.starts_with("/api/import-local")
+    {
         let expected = get_or_create_api_token();
         let expected_ext_origin = format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID);
         let auth_header = header_str.lines().find_map(|line| {
@@ -305,6 +308,10 @@ async fn handle_connection(
         ("POST", "/api/wallpaper") | ("POST", "/api/wallpaper/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
             handle_wallpaper(&mut stream, &tx, &body_str, allowed_origin).await?;
+        }
+        ("POST", "/api/import-local") | ("POST", "/api/import-local/") => {
+            let body_str = String::from_utf8_lossy(&body_bytes);
+            handle_import_local(&mut stream, &tx, &body_str, allowed_origin).await?;
         }
         ("POST", "/api/action") | ("POST", "/api/action/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
@@ -550,6 +557,7 @@ async fn handle_wallpaper(
         let parsed_filename_lower = parsed_filename.to_ascii_lowercase();
         let has_ext = [
             ".mp4", ".webm", ".mkv", ".mov", ".gif", ".jpg", ".jpeg", ".png", ".webp", ".bmp",
+            ".zip",
         ]
         .iter()
         .any(|extension| parsed_filename_lower.ends_with(extension));
@@ -655,6 +663,206 @@ async fn handle_wallpaper(
         (final_dest, title)
     };
 
+    let mut from_zip = false;
+    let mut final_dest = final_dest;
+    let mut title = title;
+    if wallpaper_core::is_zip_file(&final_dest) {
+        let local_app_data = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
+        let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
+        let zip_src = final_dest.clone();
+        let title_clone = title.clone();
+        match tokio::task::spawn_blocking(move || {
+            wallpaper_core::extract_wallpaper_from_zip(&zip_src, &downloads_dir, Some(&title_clone))
+        })
+        .await
+        {
+            Ok(Ok(extracted)) => {
+                let _ = std::fs::remove_file(&final_dest);
+                final_dest = extracted.media_path;
+                title = extracted.title;
+                from_zip = true;
+            }
+            Ok(Err(error)) => {
+                let _ = std::fs::remove_file(&final_dest);
+                let json = serde_json::json!({
+                    "error": "ZIP Extraction Failed",
+                    "message": error.to_string()
+                });
+                send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin)
+                    .await?;
+                return Ok(());
+            }
+            Err(error) => {
+                let json = serde_json::json!({
+                    "error": "ZIP Extraction Failed",
+                    "message": format!("ZIP extraction worker failed: {error}")
+                });
+                send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+                return Ok(());
+            }
+        }
+    }
+
+    import_and_respond(
+        stream,
+        tx,
+        final_dest,
+        title,
+        req.monitor,
+        req.apply.unwrap_or(true),
+        from_zip,
+        allowed_origin,
+    )
+    .await
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ImportLocalRequest {
+    path: String,
+    title: Option<String>,
+    source_url: Option<String>,
+    referrer: Option<String>,
+    monitor: Option<String>,
+    apply: Option<bool>,
+    only_if_wallpaper_zip: Option<bool>,
+}
+
+async fn handle_import_local(
+    stream: &mut TcpStream,
+    tx: &SyncSender<PendingRequest>,
+    body: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let req: ImportLocalRequest = match serde_json::from_str(body) {
+        Ok(r) => r,
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "Bad Request",
+                "message": format!("Invalid JSON body: {e}")
+            });
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    let src_path = PathBuf::from(req.path.trim());
+    if !src_path.is_file() {
+        let json = serde_json::json!({
+            "error": "Not Found",
+            "message": format!("Local file not found: {}", src_path.display())
+        });
+        send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let ext = src_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(
+        ext.as_str(),
+        "zip" | "mp4" | "webm" | "mkv" | "mov" | "gif" | "jpg" | "jpeg" | "png" | "webp" | "bmp"
+    ) {
+        let json = serde_json::json!({
+            "error": "Unsupported File Type",
+            "message": format!("Unsupported local file extension '.{ext}'")
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let _ = (&req.source_url, &req.referrer);
+    let only_if_wallpaper = req.only_if_wallpaper_zip.unwrap_or(false);
+    let mut from_zip = false;
+    let mut final_dest = src_path.clone();
+    let mut title = req
+        .title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            src_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(wallpaper_core::clean_wallpaper_zip_title)
+                .unwrap_or_else(|| "Web Wallpaper".to_string())
+        });
+
+    if wallpaper_core::is_zip_file(&src_path) {
+        let local_app_data = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
+        let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
+        let zip_src = src_path.clone();
+        let title_hint = req.title.clone();
+        match tokio::task::spawn_blocking(move || {
+            wallpaper_core::extract_wallpaper_from_zip(
+                &zip_src,
+                &downloads_dir,
+                title_hint.as_deref(),
+            )
+        })
+        .await
+        {
+            Ok(Ok(extracted)) => {
+                final_dest = extracted.media_path;
+                title = extracted.title;
+                from_zip = true;
+            }
+            Ok(Err(wallpaper_core::ZipExtractError::NoSupportedMedia)) if only_if_wallpaper => {
+                let json = serde_json::json!({
+                    "success": false,
+                    "ignored": true,
+                    "message": "Archive does not contain a supported wallpaper"
+                });
+                send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+                return Ok(());
+            }
+            Ok(Err(error)) => {
+                let json = serde_json::json!({
+                    "error": "ZIP Extraction Failed",
+                    "message": error.to_string()
+                });
+                send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin)
+                    .await?;
+                return Ok(());
+            }
+            Err(error) => {
+                let json = serde_json::json!({
+                    "error": "ZIP Extraction Failed",
+                    "message": format!("ZIP extraction worker failed: {error}")
+                });
+                send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+                return Ok(());
+            }
+        }
+    }
+
+    import_and_respond(
+        stream,
+        tx,
+        final_dest,
+        title,
+        req.monitor,
+        req.apply.unwrap_or(true),
+        from_zip,
+        allowed_origin,
+    )
+    .await
+}
+
+async fn import_and_respond(
+    stream: &mut TcpStream,
+    tx: &SyncSender<PendingRequest>,
+    final_dest: PathBuf,
+    title: String,
+    monitor: Option<String>,
+    should_apply: bool,
+    from_zip: bool,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Import into library via IPC
     let import_cmd = Command::ImportWallpaper {
         path: final_dest.to_string_lossy().to_string(),
@@ -743,13 +951,12 @@ async fn handle_wallpaper(
     }
 
     // Apply wallpaper if requested (defaults to true)
-    let should_apply = req.apply.unwrap_or(true);
     let mut applied = false;
     if should_apply {
         if let Some(id) = wallpaper_id {
             let apply_cmd = Command::ApplyWallpaper {
                 wallpaper_id: id,
-                monitor: req.monitor.clone(),
+                monitor: monitor.clone(),
             };
             match dispatch_command(tx, apply_cmd).await {
                 Ok(Response::Accepted) => applied = true,
@@ -787,8 +994,9 @@ async fn handle_wallpaper(
 
     let payload = serde_json::json!({
         "success": true,
-        "message": if applied { "Wallpaper downloaded and applied successfully" } else { "Wallpaper downloaded and added to library" },
+        "message": if applied { "Wallpaper imported and applied successfully" } else { "Wallpaper imported and added to library" },
         "applied": applied,
+        "from_zip": from_zip,
         "wallpaper_id": wallpaper_id.map(|id| id.to_string()),
         "title": resolved_title,
         "media_type": media_type,
@@ -799,7 +1007,7 @@ async fn handle_wallpaper(
             _ => "Resolution unavailable".to_string()
         },
         "source": final_dest.to_string_lossy(),
-        "monitor": req.monitor.unwrap_or_else(|| "all".into())
+        "monitor": monitor.unwrap_or_else(|| "all".into())
     });
 
     send_json_response(stream, 200, "OK", &payload, allowed_origin).await
@@ -1452,5 +1660,17 @@ mod security_tests {
 
         let next: ActionRequest = serde_json::from_str(r#"{"action":"next"}"#).unwrap();
         assert_eq!(next.action, "next");
+    }
+
+    #[test]
+    fn import_local_request_deserializes_zip_flags() {
+        let req: ImportLocalRequest = serde_json::from_str(
+            r#"{"path":"C:\\Downloads\\scene.zip","apply":true,"only_if_wallpaper_zip":true}"#,
+        )
+        .unwrap();
+        assert_eq!(req.path, r"C:\Downloads\scene.zip");
+        assert_eq!(req.apply, Some(true));
+        assert_eq!(req.only_if_wallpaper_zip, Some(true));
+        assert!(req.title.is_none());
     }
 }

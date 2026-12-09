@@ -11,6 +11,7 @@ pub mod supervisor;
 pub mod telemetry;
 pub mod widgets;
 pub mod workshop;
+pub mod zip_wallpaper;
 
 pub use filter::{
     AspectRatioFilter, CodecFilter, LibraryQuery, ResolutionFilter, SortDirection, SortKey,
@@ -40,6 +41,10 @@ pub use workshop::{
     find_steam_library_folders, get_curated_steam_workshop_items, import_workshop_folder,
     parse_workshop_directory, scan_wallpaper_engine_items, SteamEngineStatus,
     SteamWorkshopOnlineItem, WorkshopItem, WALLPAPER_ENGINE_APP_ID,
+};
+pub use zip_wallpaper::{
+    clean_wallpaper_zip_title, extract_wallpaper_from_zip, is_zip_file, ExtractedZipWallpaper,
+    ZipExtractError,
 };
 
 /// Stable identifier for an imported wallpaper.

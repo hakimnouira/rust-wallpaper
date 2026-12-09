@@ -442,7 +442,7 @@
     <div class="brand">
       <img src="icons/icon-48.png" alt="RustWallpaper">
       <span class="brand-title">RustWallpaper</span>
-      <span class="version-pill">v1.1.0</span>
+      <span class="version-pill">v1.2.0</span>
     </div>
     <div class="header-right">
       <div id="statusBadge" class="status-badge">
@@ -519,7 +519,7 @@
     <div class="card-header">
       <span class="section-title">Direct URL Apply / Save</span>
     </div>
-    <input type="text" id="urlInput" placeholder="Paste video, GIF, or image URL (mp4, webm, png)">
+    <input type="text" id="urlInput" placeholder="Paste video, GIF, image, or .zip wallpaper URL">
     <div class="btn-row">
       <button id="applyBtn" class="btn btn-primary" type="button">Apply Wallpaper</button>
       <button id="saveBtn" class="btn btn-secondary" type="button">Save to Library</button>
@@ -548,6 +548,16 @@
       </div>
       <label class="switch">
         <input type="checkbox" id="siteOverlayToggle" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-label">Auto-Import Wallpaper ZIPs</div>
+        <div class="toggle-sub">Auto-extract &amp; apply downloaded .zip wallpapers</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="autoImportZipToggle" checked>
         <span class="slider"></span>
       </label>
     </div>

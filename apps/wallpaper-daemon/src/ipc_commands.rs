@@ -523,10 +523,35 @@ pub(super) fn dispatch_ipc(
         },
         Command::ImportWallpaper { path, title } => {
             cache.invalidate_library();
-            match library.import_video(&path, title.as_deref(), None) {
+            let mut import_path = path.clone();
+            let mut import_title = title.clone();
+            if wallpaper_core::is_zip_file(std::path::Path::new(&path)) {
+                let local_app_data = std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
+                let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
+                match wallpaper_core::extract_wallpaper_from_zip(
+                    std::path::Path::new(&path),
+                    &downloads_dir,
+                    title.as_deref(),
+                ) {
+                    Ok(extracted) => {
+                        import_path = extracted.media_path.to_string_lossy().to_string();
+                        if import_title
+                            .as_deref()
+                            .map(str::trim)
+                            .is_none_or(str::is_empty)
+                        {
+                            import_title = Some(extracted.title);
+                        }
+                    }
+                    Err(error) => return failure(ErrorCode::InvalidRequest, error.to_string()),
+                }
+            }
+            match library.import_video(&import_path, import_title.as_deref(), None) {
                 Ok(wallpaper) => {
-                    info!(wallpaper_id = %wallpaper.id, source = %path, "Wallpaper imported through IPC");
-                    if let Err(error) = pipeline.submit(wallpaper.id, PathBuf::from(&path)) {
+                    info!(wallpaper_id = %wallpaper.id, source = %import_path, "Wallpaper imported through IPC");
+                    if let Err(error) = pipeline.submit(wallpaper.id, PathBuf::from(&import_path)) {
                         let message = error.to_string();
                         let _ = library.set_processing_state(
                             wallpaper.id,

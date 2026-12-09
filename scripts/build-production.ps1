@@ -93,7 +93,6 @@ $DistExtDir = Join-Path $DistDir "extension"
 $DistExtUnpackedDir = Join-Path $DistExtDir "unpacked"
 New-Item -ItemType Directory -Force -Path $DistExtDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DistExtUnpackedDir | Out-Null
-Copy-Item (Join-Path $RootDir "extensions\chrome\*") $DistExtDir -Recurse -Force
 Copy-Item (Join-Path $RootDir "extensions\chrome\*") $DistExtUnpackedDir -Recurse -Force
 if (Test-Path (Join-Path $RootDir "extensions\chrome.crx")) {
     Copy-Item (Join-Path $RootDir "extensions\chrome.crx") (Join-Path $DistExtDir "chrome.crx") -Force
@@ -103,7 +102,7 @@ if (Test-Path (Join-Path $RootDir "scripts\register-browser-extension.cmd")) {
     Copy-Item (Join-Path $RootDir "scripts\register-browser-extension.cmd") (Join-Path $DistDir "register-browser-extension.cmd") -Force
     Copy-Item (Join-Path $RootDir "scripts\register-browser-extension.cmd") (Join-Path $DistExtDir "register-browser-extension.cmd") -Force
 }
-Compress-Archive -Path "$DistExtDir\*" -DestinationPath (Join-Path $DistDir "RustWallpaper-Extension.zip") -Force
+Compress-Archive -Path "$DistExtUnpackedDir\*" -DestinationPath (Join-Path $DistDir "RustWallpaper-Extension.zip") -Force
 
 # 4. Summary, validation and release archive
 Write-Host "`n[4/4] Verifying production artifacts..." -ForegroundColor Yellow
@@ -121,6 +120,7 @@ $RequiredFiles = @(
     "assets\wallpapers\sample-abstract.webm",
     "extension\chrome.crx",
     "extension\unpacked\manifest.json",
+    "extension\unpacked\icons\icon-16.png",
     $CwsZipName
 )
 foreach ($relativePath in $RequiredFiles) {

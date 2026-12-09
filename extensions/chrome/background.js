@@ -16,6 +16,8 @@ const DEFAULT_SETTINGS = {
   hoverBadgesEnabled: true,
   disabledHosts: [],
   targetMonitor: "all",
+  autoImportZipDownloads: true,
+  autoApplyZipDownloads: true,
 };
 
 const RESTRICTED_URL_RE = /^(chrome|brave|edge|opera|vivaldi|about|chrome-extension|devtools|view-source):/i;
@@ -653,6 +655,174 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // --- Wallpaper Upload & Retry ---
+
+const WALLPAPER_ZIP_HOSTS = [
+  "desktophut.com",
+  "mylivewallpapers.com",
+  "moewalls.com",
+  "motionbgs.com",
+  "wallpaperwaifu.com",
+  "wallpaperswaifu.com",
+  "wallhaven.cc",
+  "steamcommunity.com",
+  "pixabay.com",
+  "pexels.com",
+  "livelywallpaper",
+  "wallpaperengine",
+];
+
+function isLikelyWallpaperZipDownload(item) {
+  if (!item || !item.filename) return false;
+  const filenameLower = item.filename.toLowerCase();
+  if (!filenameLower.endsWith(".zip")) return false;
+
+  const sources = [item.finalUrl || "", item.url || "", item.referrer || ""]
+    .join(" ")
+    .toLowerCase();
+
+  if (WALLPAPER_ZIP_HOSTS.some((host) => sources.includes(host))) {
+    return true;
+  }
+
+  return /wallpaper|live[-_ ]?wallpaper|scene[-_ ]?pkg/i.test(`${filenameLower} ${sources}`);
+}
+
+function deriveTitleFromDownload(item) {
+  const rawPath = (item && item.filename) || "";
+  const baseName = rawPath.split(/[\\/]/).pop() || "";
+  let stem = baseName.replace(/\.zip$/i, "");
+  stem = stem.replace(/^[a-z0-9]{8,12}-/i, "");
+  const cleaned = stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "Web Wallpaper";
+  return cleaned.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+async function handleCompletedDownload(downloadId) {
+  try {
+    const stored = await chrome.storage.local.get([
+      "autoImportZipDownloads",
+      "autoApplyZipDownloads",
+      "targetMonitor",
+    ]);
+    const autoImport =
+      stored.autoImportZipDownloads !== undefined
+        ? Boolean(stored.autoImportZipDownloads)
+        : DEFAULT_SETTINGS.autoImportZipDownloads;
+    if (!autoImport) return;
+
+    const { processedDownloadIds = [] } = await getSessionState(["processedDownloadIds"]);
+    if (processedDownloadIds.includes(downloadId)) return;
+
+    const results = await chrome.downloads.search({ id: downloadId });
+    const item = results && results[0];
+    if (!item || !item.filename || !isLikelyWallpaperZipDownload(item)) {
+      return;
+    }
+
+    const nextIds = [downloadId, ...processedDownloadIds].slice(0, 50);
+    await setSessionState({ processedDownloadIds: nextIds });
+
+    let { daemonOnline = false } = await getSessionState(["daemonOnline"]);
+    if (!daemonOnline) {
+      daemonOnline = await checkDaemonHealth();
+    }
+    if (!daemonOnline) return;
+
+    const autoApply =
+      stored.autoApplyZipDownloads !== undefined
+        ? Boolean(stored.autoApplyZipDownloads)
+        : DEFAULT_SETTINGS.autoApplyZipDownloads;
+    const rawMonitor = stored.targetMonitor || null;
+    const cleanMonitor =
+      rawMonitor && rawMonitor !== "all" && !(typeof rawMonitor === "string" && rawMonitor.startsWith("hw:"))
+        ? rawMonitor
+        : null;
+
+    const payload = {
+      path: item.filename,
+      source_url: item.finalUrl || item.url || "",
+      referrer: item.referrer || "",
+      title: deriveTitleFromDownload(item),
+      monitor: cleanMonitor,
+      apply: autoApply,
+      only_if_wallpaper_zip: true,
+    };
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 120000);
+      try {
+        const token = await getAuthToken(attempt > 0);
+        const headers = { "Content-Type": "application/json" };
+        if (token) headers["Authorization"] = `Bearer ${token}`;
+
+        const resp = await fetch(`${API_BASE}/api/import-local`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        if (resp.status === 401 && attempt === 0) {
+          await setSessionState({ authToken: null });
+          continue;
+        }
+
+        const resData = await resp.json().catch(() => ({}));
+        if (resData && resData.ignored) {
+          return;
+        }
+        if (!resp.ok || !resData || !resData.success) {
+          return;
+        }
+
+        const mediaType = resData.media_type === "image" ? "Image" : "Video";
+        const resolution = resData.resolution || "Resolution unavailable";
+        const resolvedTitle = resData.title || payload.title;
+        const applied = resData.applied === true;
+        const summary = `${resolvedTitle} · ${mediaType} · ${resolution}`;
+
+        notifyUser(
+          applied ? "Wallpaper Imported from ZIP" : "Wallpaper Saved from ZIP",
+          summary
+        );
+
+        try {
+          const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (activeTab && activeTab.id) {
+            await sendToastToTab(
+              activeTab.id,
+              applied ? `ZIP imported & applied: ${resolvedTitle}` : `ZIP saved to library: ${resolvedTitle}`,
+              "success"
+            );
+          }
+        } catch (_) {}
+
+        await saveToHistory({
+          url: item.finalUrl || item.url || resData.source || item.filename,
+          resolvedSource: resData.source || null,
+          title: resolvedTitle,
+          mediaType: resData.media_type || "video",
+          resolution,
+          width: resData.width || null,
+          height: resData.height || null,
+          timestamp: Date.now(),
+        });
+        return;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+  } catch (_) {}
+}
+
+if (chrome.downloads && chrome.downloads.onChanged) {
+  chrome.downloads.onChanged.addListener((delta) => {
+    if (delta && delta.state && delta.state.current === "complete") {
+      void handleCompletedDownload(delta.id);
+    }
+  });
+}
 
 async function sendWallpaperWithRetry(
   url,

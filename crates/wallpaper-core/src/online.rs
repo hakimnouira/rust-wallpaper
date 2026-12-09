@@ -1310,6 +1310,9 @@ pub fn detect_media_extension_from_magic_bytes(path: &Path) -> Option<&'static s
     if slice.len() >= 12 && (&slice[4..8] == b"ftyp" || &slice[4..8] == b"moov") {
         return Some("mp4");
     }
+    if slice.len() >= 4 && &slice[0..4] == b"PK\x03\x04" {
+        return Some("zip");
+    }
     None
 }
 
@@ -1491,6 +1494,17 @@ pub fn resolve_web_media_info_with_policy(
         }
     }
 
+    // 2b. DesktopHut live wallpaper pages (`desktophut.com/<slug>`), skipping direct CDN files.
+    if lower.contains("desktophut.com") && !lower.contains("media.desktophut.com/files/") {
+        validate_remote_url_with_policy(trimmed, allow_local)?;
+        if let Some(html) = fetch_html_content_with_policy(trimmed, Some(cancelled), allow_local) {
+            if let Some(resolved) = extract_desktophut_media_from_html(&html) {
+                validate_remote_url_with_policy(&resolved.media_url, allow_local)?;
+                return Ok(resolved);
+            }
+        }
+    }
+
     // 3. Direct media URLs should not trigger an HTML fetch. Parse the URL path so
     // signed URLs with query parameters and less common still-image formats work too.
     let direct_media_extension = Url::parse(trimmed).ok().and_then(|parsed| {
@@ -1502,7 +1516,17 @@ pub fn resolve_web_media_info_with_policy(
     if direct_media_extension.as_deref().is_some_and(|extension| {
         matches!(
             extension,
-            "mp4" | "webm" | "mkv" | "mov" | "gif" | "png" | "jpg" | "jpeg" | "webp" | "bmp"
+            "mp4"
+                | "webm"
+                | "mkv"
+                | "mov"
+                | "gif"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "bmp"
+                | "zip"
         )
     }) {
         return Ok(ResolvedWebMedia {
@@ -1540,6 +1564,77 @@ pub fn resolve_web_media_info_with_policy(
 /// into a direct playable/downloadable media stream URL (e.g. .mp4, .webm, or image/gif).
 pub fn resolve_direct_video_url(url: &str) -> String {
     resolve_web_media_info(url).media_url
+}
+
+fn extract_desktophut_media_from_html(html: &str) -> Option<ResolvedWebMedia> {
+    let title = extract_html_tag_inner(html, "<h1")
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    // Prefer `#primaryDownloadBtn` `href` pointing to `media.desktophut.com/files/...`
+    if let Some(btn_pos) = html
+        .find("id=\"primaryDownloadBtn\"")
+        .or_else(|| html.find("id='primaryDownloadBtn'"))
+    {
+        let tag_start = html[..btn_pos].rfind('<').unwrap_or(btn_pos);
+        let tag_end = html[btn_pos..]
+            .find('>')
+            .map(|i| btn_pos + i)
+            .unwrap_or(html.len());
+        let tag = &html[tag_start..tag_end];
+        if let Some(href) = extract_attr_value(tag, "href") {
+            if href.starts_with("http://") || href.starts_with("https://") {
+                return Some(ResolvedWebMedia {
+                    media_url: href,
+                    title,
+                });
+            }
+        }
+    }
+
+    // Fallback: `<source src="https://...desktophut.com/previews/...mp4">`
+    let mut search_from = 0usize;
+    while let Some(rel) = html[search_from..].find("desktophut.com/previews/") {
+        let idx = search_from + rel;
+        let url_start = html[..idx]
+            .rfind(|c| c == '"' || c == '\'')
+            .map(|p| p + 1)
+            .unwrap_or(idx);
+        let url_end = html[idx..]
+            .find(|c| c == '"' || c == '\'' || c == ' ')
+            .map(|p| idx + p)
+            .unwrap_or(html.len());
+        let candidate = &html[url_start..url_end];
+        if candidate.starts_with("https://") || candidate.starts_with("http://") {
+            return Some(ResolvedWebMedia {
+                media_url: candidate.to_string(),
+                title,
+            });
+        }
+        search_from = idx + 1;
+    }
+
+    None
+}
+
+fn extract_attr_value(tag: &str, attr: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let pat = format!("{attr}={quote}");
+        if let Some(pos) = tag.find(&pat) {
+            let start = pos + pat.len();
+            if let Some(end) = tag[start..].find(quote) {
+                return Some(tag[start..start + end].to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_html_tag_inner(html: &str, open_prefix: &str) -> Option<String> {
+    let start = html.find(open_prefix)?;
+    let gt = html[start..].find('>')? + start + 1;
+    let close = html[gt..].find('<')? + gt;
+    Some(html[gt..close].to_string())
 }
 
 #[allow(dead_code)]
@@ -2361,5 +2456,46 @@ mod tests {
         assert!(html.contains("allow=\"autoplay; encrypted-media; picture-in-picture\""));
         assert!(html.contains("youtube.com/embed/"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_extract_desktophut_scene_zip_and_mp4_html() {
+        let scene_html = r#"
+            <main>
+              <h1>Porsche on Sunny Beach Live Wallpaper</h1>
+              <a href="https://media.desktophut.com/files/u3KdQZN4zW-porsche-on-sunny-beach-live-wallpaper.zip"
+                 id="primaryDownloadBtn" class="hover-yellow-btn">Download</a>
+            </main>
+        "#;
+        let scene = extract_desktophut_media_from_html(scene_html).unwrap();
+        assert_eq!(
+            scene.media_url,
+            "https://media.desktophut.com/files/u3KdQZN4zW-porsche-on-sunny-beach-live-wallpaper.zip"
+        );
+        assert_eq!(
+            scene.title.as_deref(),
+            Some("Porsche on Sunny Beach Live Wallpaper")
+        );
+
+        let mp4_html = r#"
+            <main>
+              <h1>Arcane Jinx Neon Glow</h1>
+              <a id="primaryDownloadBtn" href="https://media.desktophut.com/files/tn2JIcPRys-wallpaper.mp4">Download</a>
+            </main>
+        "#;
+        let mp4 = extract_desktophut_media_from_html(mp4_html).unwrap();
+        assert_eq!(
+            mp4.media_url,
+            "https://media.desktophut.com/files/tn2JIcPRys-wallpaper.mp4"
+        );
+        assert_eq!(mp4.title.as_deref(), Some("Arcane Jinx Neon Glow"));
+    }
+
+    #[test]
+    fn test_detect_zip_magic_bytes() {
+        let tmp = std::env::temp_dir().join("rw-zip-magic-test.bin");
+        std::fs::write(&tmp, b"PK\x03\x04\x14\x00\x00\x00").unwrap();
+        assert_eq!(detect_media_extension_from_magic_bytes(&tmp), Some("zip"));
+        let _ = std::fs::remove_file(&tmp);
     }
 }

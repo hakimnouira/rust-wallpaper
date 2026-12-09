@@ -2732,6 +2732,7 @@ name = "wallpaper-core"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "flate2",
  "image",
  "rusqlite",
  "serde",

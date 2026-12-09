@@ -19,7 +19,7 @@ use windows::Win32::System::Registry::{
 };
 
 pub const EXTENSION_ID: &str = "gemjknbkapmdcopknokbikcneknbpoij";
-pub const EXTENSION_VERSION: &str = "1.1.0";
+pub const EXTENSION_VERSION: &str = "1.2.0";
 /// The update URL used in HKCU/HKLM External Extensions keys.
 /// NOTE: for the policy ExtensionInstallForcelist we use a file:// URL that points
 /// directly to the CRX so Chrome/Brave accept it without a live HTTP server.
@@ -567,38 +567,76 @@ pub fn find_unpacked_candidate() -> Option<PathBuf> {
     find_source_unpacked_candidate()
 }
 
+/// Recursively copies runtime extension files from `src` to `dst`,
+/// skipping nested `unpacked`/`.git`/`store-assets` directories and non-runtime files.
+fn copy_extension_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("Failed to create directory {}: {e}", dst.display()))?;
+
+    let entries = std::fs::read_dir(src)
+        .map_err(|e| format!("Failed to read directory {}: {e}", src.display()))?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+
+        if path.is_dir() {
+            if matches!(
+                name_str.to_ascii_lowercase().as_str(),
+                "unpacked" | ".git" | "store-assets"
+            ) {
+                continue;
+            }
+            copy_extension_tree(&path, &dst.join(&file_name))?;
+        } else {
+            let lower = name_str.to_ascii_lowercase();
+            if lower == "readme.md"
+                || lower.ends_with(".crx")
+                || lower.ends_with(".pem")
+                || lower.ends_with(".cmd")
+                || lower.ends_with(".zip")
+            {
+                continue;
+            }
+            let _ = std::fs::copy(&path, dst.join(&file_name));
+        }
+    }
+
+    Ok(())
+}
+
 /// Copies the unpacked extension from `extensions/chrome/*` (or bundled source) to `%LOCALAPPDATA%\RustWallpaper\extension\unpacked`.
 pub fn ensure_canonical_unpacked() -> Result<PathBuf, String> {
     let target_dir = canonical_unpacked_dir();
     let _ = std::fs::create_dir_all(&target_dir);
 
+    // Always clean any stale nested `unpacked` folder or non-extension files left by older builds.
+    let stale_nested = target_dir.join("unpacked");
+    if stale_nested.exists() {
+        let _ = std::fs::remove_dir_all(&stale_nested);
+    }
+    for stale_file in ["chrome.crx", "register-browser-extension.cmd", "README.md"] {
+        let p = target_dir.join(stale_file);
+        if p.is_file() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
     if let Some(source) = find_source_unpacked_candidate() {
         let canonical_target =
             std::fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
         if source != canonical_target {
-            if let Ok(entries) = std::fs::read_dir(&source) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let dest = target_dir.join(entry.file_name());
-                    if path.is_dir() {
-                        let _ = std::fs::create_dir_all(&dest);
-                        if let Ok(subentries) = std::fs::read_dir(&path) {
-                            for sub in subentries.flatten() {
-                                let _ = std::fs::copy(sub.path(), dest.join(sub.file_name()));
-                            }
-                        }
-                    } else {
-                        let _ = std::fs::copy(&path, &dest);
-                    }
-                }
-            }
+            let _ = copy_extension_tree(&source, &target_dir);
         }
     }
 
-    if target_dir.join("manifest.json").is_file() {
+    if target_dir.join("manifest.json").is_file()
+        && target_dir.join("icons").join("icon-16.png").is_file()
+    {
         Ok(target_dir)
     } else {
-        Err("Unpacked extension manifest.json not found".into())
+        Err("Unpacked extension manifest.json or icons/icon-16.png not found".into())
     }
 }
 
@@ -1026,5 +1064,37 @@ mod tests {
             "Should find unpacked extension manifest.json in workspace"
         );
         assert!(candidate.unwrap().join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn copy_extension_tree_copies_icons_and_skips_nested_unpacked() {
+        let root = std::env::temp_dir().join(format!(
+            "rw-ext-copy-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(src.join("icons")).unwrap();
+        std::fs::create_dir_all(src.join("unpacked")).unwrap();
+        std::fs::write(src.join("manifest.json"), "{}").unwrap();
+        std::fs::write(src.join("icons").join("icon-16.png"), b"png").unwrap();
+        std::fs::write(src.join("unpacked").join("manifest.json"), "{}").unwrap();
+        std::fs::write(src.join("chrome.crx"), b"crx").unwrap();
+        std::fs::write(src.join("register-browser-extension.cmd"), b"cmd").unwrap();
+        std::fs::write(src.join("README.md"), b"readme").unwrap();
+
+        copy_extension_tree(&src, &dst).unwrap();
+
+        assert!(dst.join("manifest.json").is_file());
+        assert!(dst.join("icons").join("icon-16.png").is_file());
+        assert!(!dst.join("unpacked").exists());
+        assert!(!dst.join("chrome.crx").exists());
+        assert!(!dst.join("register-browser-extension.cmd").exists());
+        assert!(!dst.join("README.md").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -259,6 +259,13 @@
     const direct =
       video.currentSrc || video.src || (video.querySelector("source") && video.querySelector("source").src);
 
+    if (window.location.hostname.includes("desktophut.com")) {
+      const dhBtn = document.querySelector("a#primaryDownloadBtn");
+      if (dhBtn && dhBtn.href && /^https?:\/\//i.test(dhBtn.href)) {
+        return dhBtn.href;
+      }
+    }
+
     if (window.location.hostname.includes("pinterest.")) {
       const directLink = video.closest('a[href*="/pin/"]');
       if (directLink && directLink.href) return directLink.href;
@@ -1023,6 +1030,13 @@
     });
 
     // 2. Pinterest pins
+    if (window.location.hostname.includes("desktophut.com")) {
+      const dhBtn = document.querySelector("a#primaryDownloadBtn");
+      if (dhBtn && dhBtn.href && /^https?:\/\//i.test(dhBtn.href)) {
+        return dhBtn.href;
+      }
+    }
+
     if (window.location.hostname.includes("pinterest.")) {
       if (window.location.pathname.includes("/pin/")) {
         const h1 = document.querySelector("h1");
@@ -1066,6 +1080,17 @@
           addItem(link.href, title, "steam", "steam");
         }
       });
+    }
+
+    // 3b. DesktopHut primary download (.zip or .mp4)
+    if (window.location.hostname.includes("desktophut.com")) {
+      const dhBtn = document.querySelector("a#primaryDownloadBtn");
+      if (dhBtn && dhBtn.href && /^https?:\/\//i.test(dhBtn.href)) {
+        const h1 = document.querySelector("main h1") || document.querySelector("h1");
+        const title = (h1 && h1.textContent && h1.textContent.trim()) || document.title;
+        const kind = dhBtn.href.toLowerCase().includes(".zip") ? "zip" : "video";
+        addItem(dhBtn.href, title, kind, "desktophut");
+      }
     }
 
     // 4. OpenGraph / Twitter / JSON-LD media
@@ -1157,6 +1182,61 @@
     return false;
   });
 
+  // --- DesktopHut Integration ---
+
+  function scanDesktopHut() {
+    if (!window.location.hostname.includes("desktophut.com")) return;
+    const dhBtn = document.querySelector("a#primaryDownloadBtn");
+    if (!dhBtn || !dhBtn.href || !/^https?:\/\//i.test(dhBtn.href)) return;
+    if (document.getElementById("RustWallpaperDesktopHutBtn")) return;
+
+    const parent = dhBtn.parentElement;
+    if (!parent || !parent.parentElement) return;
+
+    const rwBtn = createActionLinkButton(
+      "button",
+      "RustWallpaperDesktopHutBtn",
+      "rust-wp-desktophut-action-btn",
+      "Set in RustWallpaper"
+    );
+    rwBtn.dataset.defaultLabel = "Set in RustWallpaper";
+    rwBtn.title = "Extract & apply this wallpaper directly in RustWallpaper";
+
+    rwBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const h1 = document.querySelector("main h1") || document.querySelector("h1");
+      const title =
+        (h1 && h1.textContent && h1.textContent.trim()) ||
+        document.title ||
+        "DesktopHut Wallpaper";
+
+      showStatus(rwBtn, "Sending...", null);
+      try {
+        const response = await chrome.runtime.sendMessage({
+          action: "SET_WALLPAPER",
+          url: dhBtn.href,
+          title,
+          fromPage: true,
+        });
+
+        if (response && response.success) {
+          showStatus(rwBtn, successLabel(response.data), true);
+        } else if (response && response.daemonOffline) {
+          showStatus(rwBtn, "App Offline", false);
+          daemonOnline = false;
+        } else {
+          showStatus(rwBtn, failureLabel(response), false);
+        }
+      } catch (_) {
+        showStatus(rwBtn, "Offline", false);
+      }
+    });
+
+    parent.parentElement.insertBefore(rwBtn, parent.nextSibling);
+  }
+
   // --- Main Batched Scan ---
 
   async function scanAll() {
@@ -1174,6 +1254,7 @@
       const images = document.querySelectorAll("img");
       await processInBatches(images, attachBadgeToImage);
 
+      scanDesktopHut();
       await scanSteamWorkshop();
       await scanPinterest();
       await scanTikTok();

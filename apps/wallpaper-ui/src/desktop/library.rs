@@ -584,10 +584,10 @@ impl DesktopApp {
                 if ui.button("Browse files…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter(
-                            "Media & Web Wallpapers",
+                            "Media, Web & ZIP Wallpapers",
                             &[
                                 "mp4", "webm", "mkv", "mov", "gif", "jpg", "jpeg", "png", "webp",
-                                "bmp", "html", "htm",
+                                "bmp", "html", "htm", "zip",
                             ],
                         )
                         .pick_file()

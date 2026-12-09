@@ -66,8 +66,9 @@
 - **Intelligent Fullscreen Automation:** Auto-pauses video playback when 3D games or full-screen applications are focused, freeing up 100% GPU/CPU power.
 - **System Event Awareness:** Automatically pauses on Windows Lock (`Win+L`), display sleep, or system suspend.
 
-### 🌐 Browser Companion Extension v1.1.0 (Chrome, Edge, Brave)
-- **Page Media Scanner & Hover Badges:** Detects videos, animated GIFs, and HD images across **Pinterest, TikTok, Instagram, Reddit, YouTube, and Wallhaven**, with floating **"Set as Wallpaper"** badges and per-site toggles.
+### 🌐 Browser Companion Extension v1.2.0 (Chrome, Edge, Brave)
+- **Automatic Wallpaper ZIP Import:** When you download a live wallpaper `.zip` (such as DesktopHut scenes), the extension automatically detects the finished download and extracts & applies the wallpaper inside via the local daemon.
+- **Page Media Scanner & Hover Badges:** Detects videos, animated GIFs, `.zip` wallpaper downloads, and HD images across **DesktopHut, Pinterest, TikTok, Instagram, Reddit, YouTube, and Wallhaven**, with floating **"Set as Wallpaper"** badges and per-site toggles.
 - **Toolbar Playback Controls:** Pause/Resume, Mute/Unmute, Next Wallpaper, and target monitor selection (`All` / `Primary`) directly from the extension popup.
 - **Localhost Loopback & Privacy:** Communicates strictly on-device with `127.0.0.1:24242` ([Privacy Policy](https://hakimnouira.github.io/rust-wallpaper/privacy.html)) and ships with a ready-to-submit [Chrome Web Store kit](CHROMEWEBSTORE.md).
 
