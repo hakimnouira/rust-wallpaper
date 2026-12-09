@@ -1,0 +1,590 @@
+//! System telemetry sampling (CPU, RAM, GPU, Disk, Network, Uptime, Battery, and Weather).
+//!
+//! `TelemetrySampler::sample` is non-blocking: slow probes (Windows GPU utilization
+//! and Open-Meteo weather HTTP fetches) run on background worker threads and update
+//! shared cached state.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
+
+const WEATHER_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const GPU_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct WeatherStats {
+    pub temp_c: f32,
+    pub condition: String,
+    pub city: String,
+    pub is_day: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SystemStats {
+    pub cpu_usage_pct: f32,
+    pub cpu_brand: String,
+    pub cpu_cores: usize,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+    pub ram_pct: f32,
+    pub gpu_usage_pct: Option<f32>,
+    pub disk_used_gb: f32,
+    pub disk_total_gb: f32,
+    pub disk_pct: f32,
+    pub net_down_kbps: f32,
+    pub net_up_kbps: f32,
+    pub uptime_secs: u64,
+    pub battery_pct: Option<u8>,
+    pub on_battery: Option<bool>,
+    pub weather: Option<WeatherStats>,
+}
+
+#[derive(Debug, Default)]
+struct WeatherCache {
+    stats: Option<WeatherStats>,
+    last_fetch: Option<Instant>,
+    last_city_query: Option<String>,
+}
+
+/// Non-blocking system telemetry sampler.
+pub struct TelemetrySampler {
+    sys: System,
+    disks: Disks,
+    networks: Networks,
+    last_net_sample: Instant,
+    last_disk_sample: Instant,
+    gpu_usage: Arc<Mutex<Option<f32>>>,
+    gpu_polling: Arc<AtomicBool>,
+    last_gpu_trigger: Option<Instant>,
+    weather_cache: Arc<Mutex<WeatherCache>>,
+    weather_fetching: Arc<AtomicBool>,
+    preferred_city: Option<String>,
+}
+
+impl Default for TelemetrySampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TelemetrySampler {
+    pub fn new() -> Self {
+        let refresh = RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::everything())
+            .with_memory(MemoryRefreshKind::everything());
+        let mut sys = System::new_with_specifics(refresh);
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+
+        let disks = Disks::new_with_refreshed_list();
+        let networks = Networks::new_with_refreshed_list();
+        let now = Instant::now();
+
+        Self {
+            sys,
+            disks,
+            networks,
+            last_net_sample: now,
+            last_disk_sample: now,
+            gpu_usage: Arc::new(Mutex::new(None)),
+            gpu_polling: Arc::new(AtomicBool::new(false)),
+            last_gpu_trigger: None,
+            weather_cache: Arc::new(Mutex::new(WeatherCache::default())),
+            weather_fetching: Arc::new(AtomicBool::new(false)),
+            preferred_city: None,
+        }
+    }
+
+    /// Sets the preferred city for weather lookup (`None` or empty uses IP geolocation).
+    pub fn set_weather_city(&mut self, city: Option<String>) {
+        let normalized = city
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty());
+        if self.preferred_city != normalized {
+            self.preferred_city = normalized;
+            if let Ok(mut cache) = self.weather_cache.lock() {
+                cache.last_fetch = None;
+            }
+        }
+    }
+
+    /// Samples current system telemetry without blocking on network or GPU subprocesses.
+    pub fn sample(&mut self) -> SystemStats {
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+
+        let now = Instant::now();
+        if now.duration_since(self.last_disk_sample) >= Duration::from_secs(5) {
+            self.disks.refresh(true);
+            self.last_disk_sample = now;
+        }
+
+        self.networks.refresh(true);
+        let net_dt = now
+            .duration_since(self.last_net_sample)
+            .as_secs_f32()
+            .max(0.05);
+        self.last_net_sample = now;
+
+        let mut rx_bytes: u64 = 0;
+        let mut tx_bytes: u64 = 0;
+        for (_iface, data) in &self.networks {
+            rx_bytes = rx_bytes.saturating_add(data.received());
+            tx_bytes = tx_bytes.saturating_add(data.transmitted());
+        }
+        let net_down_kbps = (rx_bytes as f32 / net_dt) / 1024.0;
+        let net_up_kbps = (tx_bytes as f32 / net_dt) / 1024.0;
+
+        let cpu_usage_pct = self.sys.global_cpu_usage().clamp(0.0, 100.0);
+        let cpu_cores = self.sys.cpus().len().max(1);
+        let cpu_brand = self
+            .sys
+            .cpus()
+            .first()
+            .map(|c| c.brand().trim().to_string())
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "CPU".to_string());
+
+        let ram_total_bytes = self.sys.total_memory();
+        let ram_used_bytes = self.sys.used_memory();
+        let ram_total_gb = (ram_total_bytes as f64 / BYTES_PER_GIB) as f32;
+        let ram_used_gb = (ram_used_bytes as f64 / BYTES_PER_GIB) as f32;
+        let ram_pct = if ram_total_bytes > 0 {
+            ((ram_used_bytes as f64 / ram_total_bytes as f64) * 100.0) as f32
+        } else {
+            0.0
+        };
+
+        let (disk_used_gb, disk_total_gb, disk_pct) = summarize_disks(&self.disks);
+        let uptime_secs = System::uptime();
+        let (battery_pct, on_battery) = query_battery_status();
+
+        self.maybe_trigger_gpu_poll(now);
+        let gpu_usage_pct = self.gpu_usage.lock().ok().and_then(|g| *g);
+
+        self.maybe_trigger_weather_fetch(now);
+        let weather = self
+            .weather_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.stats.clone());
+
+        SystemStats {
+            cpu_usage_pct,
+            cpu_brand,
+            cpu_cores,
+            ram_used_gb,
+            ram_total_gb,
+            ram_pct: ram_pct.clamp(0.0, 100.0),
+            gpu_usage_pct,
+            disk_used_gb,
+            disk_total_gb,
+            disk_pct: disk_pct.clamp(0.0, 100.0),
+            net_down_kbps,
+            net_up_kbps,
+            uptime_secs,
+            battery_pct,
+            on_battery,
+            weather,
+        }
+    }
+
+    fn maybe_trigger_gpu_poll(&mut self, now: Instant) {
+        let should_poll = self
+            .last_gpu_trigger
+            .map(|t| now.duration_since(t) >= GPU_POLL_INTERVAL)
+            .unwrap_or(true);
+        if !should_poll {
+            return;
+        }
+        if self
+            .gpu_polling
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        self.last_gpu_trigger = Some(now);
+        let gpu_usage = Arc::clone(&self.gpu_usage);
+        let gpu_polling = Arc::clone(&self.gpu_polling);
+        std::thread::Builder::new()
+            .name("telemetry-gpu".to_string())
+            .spawn(move || {
+                let pct = probe_gpu_utilization();
+                if let Ok(mut guard) = gpu_usage.lock() {
+                    *guard = pct;
+                }
+                gpu_polling.store(false, Ordering::SeqCst);
+            })
+            .ok();
+    }
+
+    fn maybe_trigger_weather_fetch(&self, now: Instant) {
+        let needs_fetch = if let Ok(cache) = self.weather_cache.lock() {
+            let city_changed = cache.last_city_query != self.preferred_city;
+            let expired = cache
+                .last_fetch
+                .map(|t| now.duration_since(t) >= WEATHER_CACHE_TTL)
+                .unwrap_or(true);
+            city_changed || expired
+        } else {
+            false
+        };
+
+        if !needs_fetch {
+            return;
+        }
+        if self
+            .weather_fetching
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        let city_query = self.preferred_city.clone();
+        let cache = Arc::clone(&self.weather_cache);
+        let fetching = Arc::clone(&self.weather_fetching);
+        std::thread::Builder::new()
+            .name("telemetry-weather".to_string())
+            .spawn(move || {
+                let fetched = fetch_weather_blocking(city_query.as_deref());
+                if let Ok(mut guard) = cache.lock() {
+                    guard.last_fetch = Some(Instant::now());
+                    guard.last_city_query = city_query;
+                    if let Some(stats) = fetched {
+                        guard.stats = Some(stats);
+                    }
+                }
+                fetching.store(false, Ordering::SeqCst);
+            })
+            .ok();
+    }
+}
+
+fn summarize_disks(disks: &Disks) -> (f32, f32, f32) {
+    let mut seen_mounts = HashSet::new();
+    let mut total: u64 = 0;
+    let mut available: u64 = 0;
+
+    for disk in disks {
+        let mount = disk.mount_point().to_string_lossy().to_string();
+        if !seen_mounts.insert(mount) {
+            continue;
+        }
+        let disk_total = disk.total_space();
+        if disk_total == 0 {
+            continue;
+        }
+        total = total.saturating_add(disk_total);
+        available = available.saturating_add(disk.available_space().min(disk_total));
+    }
+
+    let used = total.saturating_sub(available);
+    let total_gb = (total as f64 / BYTES_PER_GIB) as f32;
+    let used_gb = (used as f64 / BYTES_PER_GIB) as f32;
+    let pct = if total > 0 {
+        ((used as f64 / total as f64) * 100.0) as f32
+    } else {
+        0.0
+    };
+    (used_gb, total_gb, pct)
+}
+
+#[cfg(windows)]
+fn query_battery_status() -> (Option<u8>, Option<bool>) {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    let mut status = SYSTEM_POWER_STATUS::default();
+    let ok = unsafe { GetSystemPowerStatus(&mut status) }.is_ok();
+    if !ok || (status.BatteryFlag & 128) != 0 {
+        return (None, None);
+    }
+
+    let battery_pct = if status.BatteryLifePercent <= 100 {
+        Some(status.BatteryLifePercent)
+    } else {
+        None
+    };
+    let on_battery = match status.ACLineStatus {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    };
+    (battery_pct, on_battery)
+}
+
+#[cfg(not(windows))]
+fn query_battery_status() -> (Option<u8>, Option<bool>) {
+    (None, None)
+}
+
+#[cfg(windows)]
+fn probe_gpu_utilization() -> Option<f32> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // Fast path: NVIDIA SMI if available
+    if let Ok(output) = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(first_line) = text.lines().next() {
+                if let Ok(val) = first_line.trim().parse::<f32>() {
+                    return Some(val.clamp(0.0, 100.0));
+                }
+            }
+        }
+    }
+
+    // Fallback: Windows PDH counter via typeperf (works for Intel/AMD/NVIDIA on Win10/11)
+    if let Ok(output) = std::process::Command::new("typeperf")
+        .args([r"\GPU Engine(*engtype_3D)\Utilization Percentage", "-sc", "1"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(pct) = parse_typeperf_gpu_output(&text) {
+                return Some(pct);
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(not(windows))]
+fn probe_gpu_utilization() -> Option<f32> {
+    None
+}
+
+fn parse_typeperf_gpu_output(text: &str) -> Option<f32> {
+    // typeperf CSV prints header line, then data line(s) starting with quoted timestamp
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('"') {
+            continue;
+        }
+        let mut fields = trimmed.split(',');
+        let first = fields.next()?.trim_matches('"');
+        // Skip header row "(PDH-CSV 4.0)..."
+        if first.starts_with("(PDH-CSV") {
+            continue;
+        }
+        let mut sum = 0.0f32;
+        let mut any = false;
+        for field in fields {
+            let clean = field.trim().trim_matches('"');
+            if let Ok(val) = clean.parse::<f32>() {
+                if val.is_finite() && val >= 0.0 {
+                    sum += val;
+                    any = true;
+                }
+            }
+        }
+        if any {
+            return Some(sum.clamp(0.0, 100.0));
+        }
+    }
+    None
+}
+
+fn fetch_weather_blocking(preferred_city: Option<&str>) -> Option<WeatherStats> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(6))
+        .build();
+
+    let (lat, lon, city) = if let Some(query) = preferred_city.filter(|s| !s.trim().is_empty()) {
+        resolve_city_coords(&agent, query.trim())?
+    } else {
+        resolve_ip_geo(&agent)?
+    };
+
+    let forecast_url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day"
+    );
+    let body: serde_json::Value = agent.get(&forecast_url).call().ok()?.into_json().ok()?;
+    parse_open_meteo_forecast(&body, &city)
+}
+
+fn resolve_ip_geo(agent: &ureq::Agent) -> Option<(f64, f64, String)> {
+    let body: serde_json::Value = agent
+        .get("https://get.geojs.io/v1/ip/geo.json")
+        .call()
+        .ok()?
+        .into_json()
+        .ok()?;
+    parse_geojs_response(&body)
+}
+
+fn resolve_city_coords(agent: &ureq::Agent, city: &str) -> Option<(f64, f64, String)> {
+    let encoded = url::form_urlencoded::byte_serialize(city.as_bytes()).collect::<String>();
+    let url = format!(
+        "https://geocoding-api.open-meteo.com/v1/search?name={encoded}&count=1&language=en&format=json"
+    );
+    let body: serde_json::Value = agent.get(&url).call().ok()?.into_json().ok()?;
+    parse_open_meteo_geocoding(&body)
+}
+
+fn parse_geojs_response(val: &serde_json::Value) -> Option<(f64, f64, String)> {
+    let lat = val
+        .get("latitude")
+        .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))?;
+    let lon = val
+        .get("longitude")
+        .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))?;
+    let city = val
+        .get("city")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| val.get("country").and_then(|v| v.as_str()))
+        .unwrap_or("Local")
+        .to_string();
+    Some((lat, lon, city))
+}
+
+fn parse_open_meteo_geocoding(val: &serde_json::Value) -> Option<(f64, f64, String)> {
+    let first = val.get("results")?.as_array()?.first()?;
+    let lat = first.get("latitude")?.as_f64()?;
+    let lon = first.get("longitude")?.as_f64()?;
+    let city = first
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Unknown")
+        .to_string();
+    Some((lat, lon, city))
+}
+
+fn parse_open_meteo_forecast(val: &serde_json::Value, city: &str) -> Option<WeatherStats> {
+    let current = val.get("current")?;
+    let temp_c = current.get("temperature_2m")?.as_f64()? as f32;
+    let code = current.get("weather_code").and_then(|v| v.as_u64()).unwrap_or(0);
+    let is_day = current.get("is_day").and_then(|v| v.as_u64()).unwrap_or(1) != 0;
+
+    Some(WeatherStats {
+        temp_c,
+        condition: wmo_weather_condition(code).to_string(),
+        city: city.to_string(),
+        is_day,
+    })
+}
+
+/// Maps WMO weather interpretation codes (Open-Meteo) to concise labels.
+pub fn wmo_weather_condition(code: u64) -> &'static str {
+    match code {
+        0 => "Clear",
+        1 | 2 => "Partly Cloudy",
+        3 => "Overcast",
+        45 | 48 => "Fog",
+        51 | 53 | 55 | 56 | 57 => "Drizzle",
+        61 | 63 | 65 | 66 | 67 => "Rain",
+        71 | 73 | 75 | 77 => "Snow",
+        80..=82 => "Showers",
+        85 | 86 => "Snow Showers",
+        95 | 96 | 99 => "Thunderstorm",
+        _ => "Cloudy",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_stats_serde_roundtrip() {
+        let stats = SystemStats {
+            cpu_usage_pct: 23.5,
+            cpu_brand: "Test CPU".to_string(),
+            cpu_cores: 8,
+            ram_used_gb: 8.2,
+            ram_total_gb: 16.0,
+            ram_pct: 51.25,
+            gpu_usage_pct: Some(14.0),
+            disk_used_gb: 120.0,
+            disk_total_gb: 500.0,
+            disk_pct: 24.0,
+            net_down_kbps: 102.4,
+            net_up_kbps: 12.8,
+            uptime_secs: 3600,
+            battery_pct: Some(85),
+            on_battery: Some(false),
+            weather: Some(WeatherStats {
+                temp_c: 21.5,
+                condition: "Clear".to_string(),
+                city: "London".to_string(),
+                is_day: true,
+            }),
+        };
+
+        let json = serde_json::to_string(&stats).expect("serialize");
+        let parsed: SystemStats = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(stats, parsed);
+    }
+
+    #[test]
+    fn sampler_returns_valid_metrics() {
+        let mut sampler = TelemetrySampler::new();
+        let stats = sampler.sample();
+        assert!(stats.cpu_cores >= 1);
+        assert!(stats.ram_total_gb > 0.0);
+        assert!(stats.cpu_usage_pct.is_finite());
+        assert!(stats.ram_pct >= 0.0 && stats.ram_pct <= 100.0);
+        assert!(stats.net_down_kbps.is_finite() && stats.net_down_kbps >= 0.0);
+        assert!(stats.net_up_kbps.is_finite() && stats.net_up_kbps >= 0.0);
+    }
+
+    #[test]
+    fn parse_geojs_and_open_meteo_payloads() {
+        let geo = serde_json::json!({
+            "latitude": "51.5074",
+            "longitude": "-0.1278",
+            "city": "London"
+        });
+        let (lat, lon, city) = parse_geojs_response(&geo).expect("geo");
+        assert!((lat - 51.5074).abs() < 1e-4);
+        assert!((lon + 0.1278).abs() < 1e-4);
+        assert_eq!(city, "London");
+
+        let geocoding = serde_json::json!({
+            "results": [{ "name": "Tokyo", "latitude": 35.6895, "longitude": 139.6917 }]
+        });
+        let (tlat, tlon, tcity) = parse_open_meteo_geocoding(&geocoding).expect("geocoding");
+        assert!((tlat - 35.6895).abs() < 1e-4);
+        assert!((tlon - 139.6917).abs() < 1e-4);
+        assert_eq!(tcity, "Tokyo");
+
+        let forecast = serde_json::json!({
+            "current": {
+                "temperature_2m": 18.4,
+                "weather_code": 2,
+                "is_day": 1
+            }
+        });
+        let w = parse_open_meteo_forecast(&forecast, "Tokyo").expect("forecast");
+        assert!((w.temp_c - 18.4).abs() < 1e-4);
+        assert_eq!(w.condition, "Partly Cloudy");
+        assert_eq!(w.city, "Tokyo");
+        assert!(w.is_day);
+    }
+
+    #[test]
+    fn parse_typeperf_gpu_csv() {
+        let sample = "\"(PDH-CSV 4.0) (UTC)(0)\",\"\\\\PC\\GPU Engine(pid_1_engtype_3D)\\Utilization Percentage\"\n\"12/09/2026 07:50:00.000\",\"12.500000\",\"4.250000\"\n";
+        let pct = parse_typeperf_gpu_output(sample).expect("gpu pct");
+        assert!((pct - 16.75).abs() < 1e-3);
+    }
+}

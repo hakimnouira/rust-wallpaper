@@ -6,7 +6,186 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Kind of native transparent floating desktop widget overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopWidgetKind {
+    Clock,
+    SystemMonitor,
+    Weather,
+    UptimeBattery,
+}
+
+impl DesktopWidgetKind {
+    pub const ALL: [Self; 4] = [
+        Self::Clock,
+        Self::SystemMonitor,
+        Self::Weather,
+        Self::UptimeBattery,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Clock => "clock",
+            Self::SystemMonitor => "system_monitor",
+            Self::Weather => "weather",
+            Self::UptimeBattery => "uptime_battery",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clock => "Clock & Date",
+            Self::SystemMonitor => "System Monitor",
+            Self::Weather => "Weather",
+            Self::UptimeBattery => "Uptime & Battery",
+        }
+    }
+
+    pub fn default_position(self) -> (i32, i32) {
+        match self {
+            Self::Clock => (48, 48),
+            Self::SystemMonitor => (48, 224),
+            Self::Weather => (48, 464),
+            Self::UptimeBattery => (48, 624),
+        }
+    }
+}
+
+/// Configuration for a single floating desktop widget overlay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopWidgetConfig {
+    pub id: String,
+    pub kind: DesktopWidgetKind,
+    pub enabled: bool,
+    pub x: i32,
+    pub y: i32,
+    pub scale: f32,
+    pub opacity: f32,
+    pub locked: bool,
+    pub use_24h: bool,
+    pub analog_clock: bool,
+    pub weather_city: String,
+    pub accent_hex: String,
+}
+
+impl Default for DesktopWidgetConfig {
+    fn default() -> Self {
+        Self::new(DesktopWidgetKind::Clock)
+    }
+}
+
+impl DesktopWidgetConfig {
+    pub fn new(kind: DesktopWidgetKind) -> Self {
+        let (x, y) = kind.default_position();
+        Self {
+            id: kind.id().to_string(),
+            kind,
+            enabled: false,
+            x,
+            y,
+            scale: 1.0,
+            opacity: 0.90,
+            locked: false,
+            use_24h: false,
+            analog_clock: false,
+            weather_city: String::new(),
+            accent_hex: "#38BDF8".to_string(),
+        }
+    }
+}
+
+/// Persistent settings for all native floating desktop widget overlays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WidgetOverlaySettings {
+    pub widgets: Vec<DesktopWidgetConfig>,
+}
+
+impl Default for WidgetOverlaySettings {
+    fn default() -> Self {
+        Self {
+            widgets: DesktopWidgetKind::ALL
+                .into_iter()
+                .map(DesktopWidgetConfig::new)
+                .collect(),
+        }
+    }
+}
+
+impl WidgetOverlaySettings {
+    /// Returns the persistent config path `%LOCALAPPDATA%\RustWallpaper\widgets_config.json`.
+    pub fn config_path() -> PathBuf {
+        let local_app_data = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        local_app_data
+            .join("RustWallpaper")
+            .join("widgets_config.json")
+    }
+
+    /// Loads settings from `%LOCALAPPDATA%\RustWallpaper\widgets_config.json`,
+    /// falling back to defaults if missing or invalid.
+    pub fn load() -> Self {
+        Self::load_from(&Self::config_path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(bytes) = fs::read(path) else {
+            return Self::default();
+        };
+        let mut parsed: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        parsed.ensure_all_kinds();
+        parsed
+    }
+
+    /// Saves settings to `%LOCALAPPDATA%\RustWallpaper\widgets_config.json`.
+    pub fn save(&self) -> std::io::Result<()> {
+        self.save_to(&Self::config_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_vec_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        fs::write(path, json)
+    }
+
+    /// Resets all widget configs back to their defaults.
+    pub fn reset_defaults(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Resets `(x, y)` positions of all widgets back to their default screen coordinates.
+    pub fn reset_positions(&mut self) {
+        for widget in &mut self.widgets {
+            let (x, y) = widget.kind.default_position();
+            widget.x = x;
+            widget.y = y;
+        }
+    }
+
+    pub fn ensure_all_kinds(&mut self) {
+        for kind in DesktopWidgetKind::ALL {
+            if !self.widgets.iter().any(|w| w.kind == kind) {
+                self.widgets.push(DesktopWidgetConfig::new(kind));
+            }
+        }
+    }
+
+    pub fn get(&self, kind: DesktopWidgetKind) -> Option<&DesktopWidgetConfig> {
+        self.widgets.iter().find(|w| w.kind == kind)
+    }
+
+    pub fn get_mut(&mut self, kind: DesktopWidgetKind) -> Option<&mut DesktopWidgetConfig> {
+        self.widgets.iter_mut().find(|w| w.kind == kind)
+    }
+}
 
 /// Metadata and source template for a built-in interactive HTML5 wallpaper.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +232,14 @@ pub fn get_builtin_widgets() -> Vec<InteractiveWidget> {
             category: "Music & Beats".to_string(),
             badge: "🎵 Visualizer".to_string(),
             html_content: AUDIO_VISUALIZER_HTML.to_string(),
+        },
+        InteractiveWidget {
+            id: "widget-pc-hud".to_string(),
+            title: "PC Performance HUD".to_string(),
+            description: "Live hardware telemetry dashboard showing CPU, RAM, GPU, Disk, Network, Uptime, Battery, and Weather via local daemon API.".to_string(),
+            category: "System & Telemetry".to_string(),
+            badge: "⚡ Live HUD".to_string(),
+            html_content: PC_PERFORMANCE_HUD_HTML.to_string(),
         },
     ]
 }
@@ -512,3 +699,211 @@ const AUDIO_VISUALIZER_HTML: &str = r#"<!DOCTYPE html>
 </script>
 </body>
 </html>"#;
+
+const PC_PERFORMANCE_HUD_HTML: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PC Performance HUD</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: radial-gradient(circle at 20% 20%, #0f172a 0%, #05070d 65%, #020308 100%);
+    color: #e2e8f0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+    user-select: none;
+  }
+  .shell {
+    width: min(920px, 94vw);
+    background: rgba(15, 23, 42, 0.58);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    border-radius: 22px;
+    padding: 28px 32px;
+    backdrop-filter: blur(18px);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 0 24px rgba(56, 189, 248, 0.06);
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 22px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    padding-bottom: 14px;
+  }
+  .title { font-size: 13px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase; color: #38bdf8; }
+  .clock { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; color: #f8fafc; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .card {
+    background: rgba(2, 6, 23, 0.52);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 14px;
+    padding: 16px;
+  }
+  .label { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #94a3b8; margin-bottom: 8px; }
+  .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; color: #f8fafc; }
+  .sub { font-size: 12px; color: #64748b; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); margin-top: 10px; overflow: hidden; }
+  .fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #818cf8); transition: width 0.35s ease; width: 0%; }
+  .footer {
+    margin-top: 18px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #10b981; margin-right: 6px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="header">
+    <div>
+      <div class="title">PC Performance HUD</div>
+      <div class="sub" id="cpu-brand">Connecting to RustWallpaper telemetry…</div>
+    </div>
+    <div class="clock" id="hud-clock">--:--:--</div>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <div class="label">CPU Load</div>
+      <div class="value" id="cpu-val">--%</div>
+      <div class="bar"><div class="fill" id="cpu-bar"></div></div>
+      <div class="sub" id="cpu-cores">-- cores</div>
+    </div>
+    <div class="card">
+      <div class="label">Memory</div>
+      <div class="value" id="ram-val">--%</div>
+      <div class="bar"><div class="fill" id="ram-bar"></div></div>
+      <div class="sub" id="ram-sub">-- / -- GB</div>
+    </div>
+    <div class="card">
+      <div class="label">GPU / Disk</div>
+      <div class="value" id="gpu-val">--%</div>
+      <div class="bar"><div class="fill" id="gpu-bar"></div></div>
+      <div class="sub" id="disk-sub">Disk --%</div>
+    </div>
+    <div class="card">
+      <div class="label">Network</div>
+      <div class="value" id="net-down">-- KB/s</div>
+      <div class="sub" id="net-up">Up -- KB/s</div>
+    </div>
+    <div class="card">
+      <div class="label">Uptime & Power</div>
+      <div class="value" id="uptime-val">--</div>
+      <div class="sub" id="battery-sub">AC Power</div>
+    </div>
+    <div class="card">
+      <div class="label">Weather</div>
+      <div class="value" id="weather-val">--°C</div>
+      <div class="sub" id="weather-sub">Waiting for location…</div>
+    </div>
+  </div>
+  <div class="footer">
+    <div><span class="dot" id="status-dot"></span><span id="status-text">Polling http://127.0.0.1:24242/api/system-stats</span></div>
+    <div>1000ms refresh</div>
+  </div>
+</div>
+<script>
+  function fmtUptime(secs) {
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    return h + 'h ' + m + 'm';
+  }
+  function updateClock() {
+    const d = new Date();
+    document.getElementById('hud-clock').textContent = d.toLocaleTimeString([], { hour12: false });
+  }
+  async function pollStats() {
+    try {
+      const res = await fetch('http://127.0.0.1:24242/api/system-stats', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const s = await res.json();
+      document.getElementById('cpu-brand').textContent = s.cpu_brand || 'System CPU';
+      document.getElementById('cpu-val').textContent = (s.cpu_usage_pct || 0).toFixed(1) + '%';
+      document.getElementById('cpu-bar').style.width = Math.min(100, s.cpu_usage_pct || 0) + '%';
+      document.getElementById('cpu-cores').textContent = (s.cpu_cores || 0) + ' logical cores';
+
+      document.getElementById('ram-val').textContent = (s.ram_pct || 0).toFixed(1) + '%';
+      document.getElementById('ram-bar').style.width = Math.min(100, s.ram_pct || 0) + '%';
+      document.getElementById('ram-sub').textContent = (s.ram_used_gb || 0).toFixed(1) + ' / ' + (s.ram_total_gb || 0).toFixed(1) + ' GB';
+
+      const gpuPct = typeof s.gpu_usage_pct === 'number' ? s.gpu_usage_pct : null;
+      document.getElementById('gpu-val').textContent = gpuPct !== null ? gpuPct.toFixed(1) + '%' : 'N/A';
+      document.getElementById('gpu-bar').style.width = (gpuPct !== null ? Math.min(100, gpuPct) : (s.disk_pct || 0)) + '%';
+      document.getElementById('disk-sub').textContent = 'Disk ' + (s.disk_used_gb || 0).toFixed(0) + ' / ' + (s.disk_total_gb || 0).toFixed(0) + ' GB (' + (s.disk_pct || 0).toFixed(0) + '%)';
+
+      document.getElementById('net-down').textContent = '↓ ' + (s.net_down_kbps || 0).toFixed(1) + ' KB/s';
+      document.getElementById('net-up').textContent = '↑ ' + (s.net_up_kbps || 0).toFixed(1) + ' KB/s';
+      document.getElementById('uptime-val').textContent = fmtUptime(s.uptime_secs || 0);
+      document.getElementById('battery-sub').textContent = typeof s.battery_pct === 'number'
+        ? ('Battery ' + s.battery_pct + '% · ' + (s.on_battery ? 'Discharging' : 'Plugged in'))
+        : 'Desktop / AC Power';
+
+      if (s.weather) {
+        document.getElementById('weather-val').textContent = s.weather.temp_c.toFixed(1) + '°C';
+        document.getElementById('weather-sub').textContent = s.weather.condition + ' · ' + s.weather.city;
+      }
+      document.getElementById('status-dot').style.background = '#10b981';
+      document.getElementById('status-text').textContent = 'Connected to RustWallpaper Daemon';
+    } catch (_) {
+      document.getElementById('status-dot').style.background = '#f59e0b';
+      document.getElementById('status-text').textContent = 'Waiting for daemon API on 127.0.0.1:24242';
+    }
+  }
+  updateClock();
+  pollStats();
+  setInterval(updateClock, 1000);
+  setInterval(pollStats, 1000);
+</script>
+</body>
+</html>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widget_overlay_settings_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("rw_widgets_test_{}", std::process::id()));
+        let path = dir.join("widgets_config.json");
+        let mut settings = WidgetOverlaySettings::default();
+        if let Some(clock) = settings.get_mut(DesktopWidgetKind::Clock) {
+            clock.enabled = true;
+            clock.x = 123;
+            clock.y = 456;
+            clock.use_24h = true;
+            clock.analog_clock = true;
+        }
+        settings.save_to(&path).expect("save");
+        let loaded = WidgetOverlaySettings::load_from(&path);
+        assert_eq!(settings, loaded);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_defaults_restores_four_widgets() {
+        let mut settings = WidgetOverlaySettings::default();
+        settings.widgets.clear();
+        settings.reset_defaults();
+        assert_eq!(settings.widgets.len(), 4);
+        assert!(settings.get(DesktopWidgetKind::Clock).is_some());
+        assert!(settings.get(DesktopWidgetKind::SystemMonitor).is_some());
+        assert!(settings.get(DesktopWidgetKind::Weather).is_some());
+        assert!(settings.get(DesktopWidgetKind::UptimeBattery).is_some());
+    }
+
+    #[test]
+    fn builtin_widgets_includes_pc_performance_hud() {
+        let list = get_builtin_widgets();
+        let hud = list.iter().find(|w| w.id == "widget-pc-hud");
+        assert!(hud.is_some());
+        assert!(hud.unwrap().html_content.contains("/api/system-stats"));
+    }
+}
