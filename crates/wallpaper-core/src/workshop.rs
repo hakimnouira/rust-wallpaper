@@ -5,7 +5,7 @@
 //! compatible with the native MPV engine.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -97,13 +97,17 @@ pub struct WorkshopItem {
 }
 
 /// Represents an online Wallpaper Engine item listed on the Steam Community Workshop.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SteamWorkshopOnlineItem {
     pub id: String,
     pub title: String,
     pub thumbnail_url: String,
     pub steam_url: String,
     pub web_url: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub item_type: Option<String>,
 }
 
 fn unescape_html_entities(s: &str) -> String {
@@ -113,10 +117,291 @@ fn unescape_html_entities(s: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#x27;", "'")
         .replace("&#39;", "'")
+        .replace("&apos;", "'")
         .replace("&nbsp;", " ")
 }
 
-/// Queries the public Steam Community Workshop for Wallpaper Engine items.
+#[derive(Debug, Deserialize)]
+struct PublishedFileDetailsEnvelope {
+    response: Option<PublishedFileDetailsResponse>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PublishedFileDetailsResponse {
+    publishedfiledetails: Option<Vec<PublishedFileDetailRaw>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PublishedFileDetailRaw {
+    publishedfileid: Option<String>,
+    result: Option<u32>,
+    title: Option<String>,
+    preview_url: Option<String>,
+    creator: Option<String>,
+    tags: Option<Vec<PublishedFileTagRaw>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PublishedFileTagRaw {
+    tag: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PublishedFileDetail {
+    title: Option<String>,
+    thumbnail_url: Option<String>,
+    author: Option<String>,
+    item_type: Option<String>,
+}
+
+fn infer_type_from_tags(tags: &[PublishedFileTagRaw]) -> Option<String> {
+    for t in tags {
+        if let Some(ref name) = t.tag {
+            let lower = name.trim().to_lowercase();
+            match lower.as_str() {
+                "video" | "scene" | "web" | "application" => return Some(lower),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn fetch_published_file_details(
+    agent: &ureq::Agent,
+    ids: &[String],
+) -> HashMap<String, PublishedFileDetail> {
+    let mut map = HashMap::new();
+    if ids.is_empty() {
+        return map;
+    }
+
+    let capped: Vec<&String> = ids.iter().take(30).collect();
+    let mut form_pairs: Vec<(String, String)> = Vec::with_capacity(capped.len() + 1);
+    form_pairs.push(("itemcount".to_string(), capped.len().to_string()));
+    for (idx, id) in capped.iter().enumerate() {
+        form_pairs.push((format!("publishedfileids[{idx}]"), (*id).clone()));
+    }
+
+    let form_refs: Vec<(&str, &str)> = form_pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+
+    let resp = match agent
+        .post("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/")
+        .send_form(&form_refs)
+    {
+        Ok(r) => r,
+        Err(_) => return map,
+    };
+
+    let parsed: PublishedFileDetailsEnvelope = match resp.into_json() {
+        Ok(p) => p,
+        Err(_) => return map,
+    };
+
+    let details = parsed
+        .response
+        .and_then(|r| r.publishedfiledetails)
+        .unwrap_or_default();
+
+    for d in details {
+        if d.result != Some(1) {
+            continue;
+        }
+        let Some(id) = d.publishedfileid.filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let title = d
+            .title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let thumbnail_url = d
+            .preview_url
+            .map(|u| u.trim().to_string())
+            .filter(|u| u.starts_with("http"))
+            .map(|u| {
+                if u.contains('?') {
+                    u
+                } else {
+                    format!("{u}?imw=322&imh=322")
+                }
+            });
+        let item_type = d.tags.as_deref().and_then(infer_type_from_tags);
+        let author = d.creator.filter(|c| !c.trim().is_empty());
+        map.insert(
+            id,
+            PublishedFileDetail {
+                title,
+                thumbnail_url,
+                author,
+                item_type,
+            },
+        );
+    }
+
+    map
+}
+
+fn extract_attr_value(tag_or_slice: &str, attr: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr}={quote}");
+        if let Some(pos) = tag_or_slice.find(&needle) {
+            let start = pos + needle.len();
+            if let Some(end) = tag_or_slice[start..].find(quote) {
+                return Some(unescape_html_entities(&tag_or_slice[start..start + end]));
+            }
+        }
+    }
+    None
+}
+
+fn extract_class_text(slice: &str, class_marker: &str) -> Option<String> {
+    let pos = slice.find(class_marker)?;
+    let after_class = &slice[pos..];
+    let tag_end = after_class.find('>')?;
+    let inner = &after_class[tag_end + 1..];
+    // Handle nested <a>...</a> (e.g. workshopItemAuthorName: `by <a ...>Author</a>`)
+    let raw_text = if let Some(a_pos) = inner.find("<a ") {
+        let div_end = inner.find("</div>").unwrap_or(inner.len());
+        if a_pos < div_end {
+            let after_a = &inner[a_pos..div_end];
+            if let Some(a_gt) = after_a.find('>') {
+                let text_start = &after_a[a_gt + 1..];
+                let text_end = text_start.find('<').unwrap_or(text_start.len());
+                text_start[..text_end].trim()
+            } else {
+                ""
+            }
+        } else {
+            let end = inner.find('<').unwrap_or(inner.len());
+            inner[..end].trim()
+        }
+    } else {
+        let end = inner.find('<').unwrap_or(inner.len());
+        inner[..end].trim()
+    };
+
+    let cleaned = unescape_html_entities(raw_text);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Parses Steam Community Workshop browse HTML (both classic `workshopItem` layout
+/// and modern React/UGC layout) into `SteamWorkshopOnlineItem` entries.
+pub fn parse_steam_workshop_html(html: &str) -> Vec<SteamWorkshopOnlineItem> {
+    let mut items = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    let marker = "sharedfiles/filedetails/?id=";
+    let mut search_from = 0;
+
+    while let Some(pos) = html[search_from..].find(marker) {
+        let link_start = search_from + pos + marker.len();
+        let id_len = html[link_start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let link_end = link_start + id_len;
+        let id_part = &html[link_start..link_end];
+
+        if !id_part.is_empty() {
+            let id = id_part.to_string();
+            let max_end = html.len().min(link_end + 3500);
+            let mut block_end = max_end;
+
+            // Stop before the next distinct workshop item block so we never cross into another item
+            if let Some(next_item) = html[link_end..max_end].find("class=\"workshopItem\"") {
+                block_end = block_end.min(link_end + next_item);
+            }
+            let mut scan = link_end;
+            while let Some(next_marker) = html[scan..block_end].find(marker) {
+                let next_id_start = scan + next_marker + marker.len();
+                let next_id_len = html[next_id_start..]
+                    .bytes()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                let next_id = &html[next_id_start..next_id_start + next_id_len];
+                if !next_id.is_empty() && next_id != id_part {
+                    block_end = block_end.min(scan + next_marker);
+                    break;
+                }
+                scan = next_id_start + next_id_len;
+            }
+
+            let look_ahead = &html[link_end..block_end];
+
+            // Find preview <img> (prefer workshopItemPreviewImage or ugc/steamusercontent URL)
+            let mut best_thumb: Option<String> = None;
+            let mut best_alt: Option<String> = None;
+            let mut img_search = 0;
+            while let Some(img_pos) = look_ahead[img_search..].find("<img ") {
+                let tag_start = img_search + img_pos;
+                let tag_end = look_ahead[tag_start..]
+                    .find('>')
+                    .map(|e| tag_start + e + 1)
+                    .unwrap_or(look_ahead.len());
+                let img_tag = &look_ahead[tag_start..tag_end];
+
+                let src = extract_attr_value(img_tag, "src")
+                    .or_else(|| extract_attr_value(img_tag, "data-src"));
+                if let Some(src_url) = src.filter(|u| u.starts_with("http")) {
+                    let is_preview = img_tag.contains("workshopItemPreviewImage")
+                        || src_url.contains("steamusercontent.com")
+                        || src_url.contains("/ugc/");
+                    if is_preview || best_thumb.is_none() {
+                        best_thumb = Some(src_url);
+                        if let Some(alt) = extract_attr_value(img_tag, "alt") {
+                            if !alt.trim().is_empty() {
+                                best_alt = Some(alt.trim().to_string());
+                            }
+                        }
+                        if is_preview {
+                            break;
+                        }
+                    }
+                }
+                img_search = tag_end;
+            }
+
+            if let Some(thumbnail_url) = best_thumb {
+                if seen_ids.insert(id.clone()) {
+                    let title = extract_class_text(look_ahead, "workshopItemTitle")
+                        .or(best_alt)
+                        .unwrap_or_else(|| "Wallpaper Engine Workshop Item".to_string());
+
+                    let author = extract_class_text(look_ahead, "workshopItemAuthorName")
+                        .map(|a| a.strip_prefix("by ").unwrap_or(&a).trim().to_string())
+                        .filter(|a| !a.is_empty());
+
+                    items.push(SteamWorkshopOnlineItem {
+                        id: id.clone(),
+                        title,
+                        thumbnail_url,
+                        steam_url: format!("steam://url/CommunityFilePage/{id}"),
+                        web_url: format!(
+                            "https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
+                        ),
+                        author,
+                        item_type: None,
+                    });
+                }
+            }
+        }
+        search_from = link_end.max(search_from + marker.len());
+    }
+
+    items
+}
+
+/// Queries the public Steam Community Workshop for Wallpaper Engine items,
+/// enriching metadata via `ISteamRemoteStorage/GetPublishedFileDetails/v1/`
+/// and falling back to verified curated items if offline or blocked.
 pub fn fetch_steam_workshop_items(
     query: &str,
     sort: &str,
@@ -143,63 +428,66 @@ pub fn fetch_steam_workshop_items(
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
         .build();
 
-    let response = agent.get(&url).call().map_err(|e| e.to_string())?;
-    let html = response.into_string().map_err(|e| e.to_string())?;
+    let mut items = match agent.get(&url).call() {
+        Ok(response) => match response.into_string() {
+            Ok(html) => parse_steam_workshop_html(&html),
+            Err(_) => Vec::new(),
+        },
+        Err(_) => Vec::new(),
+    };
 
-    let mut items = Vec::new();
-    let mut seen_ids = HashSet::new();
-
-    let marker = "https://steamcommunity.com/sharedfiles/filedetails/?id=";
-    let mut search_from = 0;
-
-    while let Some(pos) = html[search_from..].find(marker) {
-        let link_start = search_from + pos + marker.len();
-        let link_end = html[link_start..]
-            .find('"')
-            .map(|end| link_start + end)
-            .unwrap_or(link_start);
-        let id_part = &html[link_start..link_end];
-
-        if id_part.chars().all(|c| c.is_ascii_digit()) && !id_part.is_empty() {
-            let id = id_part.to_string();
-
-            let look_ahead = &html[link_end..html.len().min(link_end + 900)];
-            if let Some(img_pos) = look_ahead.find("<img ") {
-                let img_chunk = &look_ahead[img_pos..];
-                if let Some(src_pos) = img_chunk.find("src=\"") {
-                    let src_start = src_pos + 5;
-                    if let Some(src_end) = img_chunk[src_start..].find('"') {
-                        let thumb_url = &img_chunk[src_start..src_start + src_end];
-                        let alt_title = if let Some(alt_pos) = img_chunk.find("alt=\"") {
-                            let alt_start = alt_pos + 5;
-                            img_chunk[alt_start..]
-                                .find('"')
-                                .map(|alt_end| &img_chunk[alt_start..alt_start + alt_end])
-                                .unwrap_or("Wallpaper Engine Workshop Item")
-                        } else {
-                            "Wallpaper Engine Workshop Item"
-                        };
-
-                        if seen_ids.insert(id.clone()) {
-                            items.push(SteamWorkshopOnlineItem {
-                                id: id.clone(),
-                                title: unescape_html_entities(alt_title),
-                                thumbnail_url: thumb_url.replace("&amp;", "&"),
-                                steam_url: format!("steam://url/CommunityFilePage/{id}"),
-                                web_url: format!(
-                                    "https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
-                                ),
-                            });
-                        }
-                    }
+    if items.is_empty() {
+        let mut fallback = get_curated_steam_workshop_items();
+        let fallback_ids: Vec<String> = fallback.iter().map(|i| i.id.clone()).collect();
+        let details = fetch_published_file_details(&agent, &fallback_ids);
+        for item in &mut fallback {
+            if let Some(d) = details.get(&item.id) {
+                if let Some(ref t) = d.title {
+                    item.title = t.clone();
+                }
+                if let Some(ref thumb) = d.thumbnail_url {
+                    item.thumbnail_url = thumb.clone();
+                }
+                if item.author.is_none() {
+                    item.author = d.author.clone();
+                }
+                if item.item_type.is_none() {
+                    item.item_type = d.item_type.clone();
                 }
             }
         }
-        search_from = link_end;
+        return Ok(fallback);
     }
 
-    if items.is_empty() {
-        return Ok(get_curated_steam_workshop_items());
+    // Enrich missing titles, thumbnails, or item_type via Steam Web API
+    let needs_enrichment = items.iter().any(|i| {
+        i.title == "Wallpaper Engine Workshop Item"
+            || i.thumbnail_url.is_empty()
+            || i.item_type.is_none()
+    });
+    if needs_enrichment {
+        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        let details = fetch_published_file_details(&agent, &ids);
+        for item in &mut items {
+            if let Some(d) = details.get(&item.id) {
+                if item.title == "Wallpaper Engine Workshop Item" {
+                    if let Some(ref t) = d.title {
+                        item.title = t.clone();
+                    }
+                }
+                if item.thumbnail_url.is_empty() {
+                    if let Some(ref thumb) = d.thumbnail_url {
+                        item.thumbnail_url = thumb.clone();
+                    }
+                }
+                if item.author.is_none() {
+                    item.author = d.author.clone();
+                }
+                if item.item_type.is_none() {
+                    item.item_type = d.item_type.clone();
+                }
+            }
+        }
     }
 
     Ok(items)
@@ -211,44 +499,56 @@ pub fn get_curated_steam_workshop_items() -> Vec<SteamWorkshopOnlineItem> {
         SteamWorkshopOnlineItem {
             id: "3840297439".to_string(),
             title: "MEMORIES by VISUALDON - 4K Ultra HD".to_string(),
-            thumbnail_url: "https://images.steamusercontent.com/ugc/14363317062840539231/B1D30F5BCF102A1CB85D6264B92EF249CC6E21B5/?imw=322&imh=322".to_string(),
+            thumbnail_url: "https://images.steamusercontent.com/ugc/14363317062840539231/8C8BD0CC872AC37053673D3FDC8822696D209F64/?imw=322&imh=322".to_string(),
             steam_url: "steam://url/CommunityFilePage/3840297439".to_string(),
             web_url: "https://steamcommunity.com/sharedfiles/filedetails/?id=3840297439".to_string(),
+            author: Some("VISUALDON".to_string()),
+            item_type: Some("video".to_string()),
         },
         SteamWorkshopOnlineItem {
             id: "3836835109".to_string(),
             title: "Cyberpunk: Edgerunners — Weak Kingsley".to_string(),
-            thumbnail_url: "https://images.steamusercontent.com/ugc/12029503426841588107/B1D30F5BCF102A1CB85D6264B92EF249CC6E21B5/?imw=322&imh=322".to_string(),
+            thumbnail_url: "https://images.steamusercontent.com/ugc/12029503426841588107/55D3C512ABC08C98A8C4789F0361EC97375CF4E2/?imw=322&imh=322".to_string(),
             steam_url: "steam://url/CommunityFilePage/3836835109".to_string(),
             web_url: "https://steamcommunity.com/sharedfiles/filedetails/?id=3836835109".to_string(),
+            author: None,
+            item_type: Some("scene".to_string()),
         },
         SteamWorkshopOnlineItem {
             id: "3828824382".to_string(),
             title: "Cyberpunk: Edgerunners 3D — Interactive Wallpaper".to_string(),
-            thumbnail_url: "https://images.steamusercontent.com/ugc/15674011536591943272/B1D30F5BCF102A1CB85D6264B92EF249CC6E21B5/?imw=322&imh=322".to_string(),
+            thumbnail_url: "https://images.steamusercontent.com/ugc/15674011536591943272/1B8C021A30FB0DB760DAC5D159053730CCC779F9/?imw=322&imh=322".to_string(),
             steam_url: "steam://url/CommunityFilePage/3828824382".to_string(),
             web_url: "https://steamcommunity.com/sharedfiles/filedetails/?id=3828824382".to_string(),
+            author: None,
+            item_type: Some("scene".to_string()),
         },
         SteamWorkshopOnlineItem {
             id: "3825047385".to_string(),
             title: "Cyberpunk Edgerunners [4K] - David and Lucy (Enhanced)".to_string(),
-            thumbnail_url: "https://images.steamusercontent.com/ugc/18217745455842189969/B1D30F5BCF102A1CB85D6264B92EF249CC6E21B5/?imw=322&imh=322".to_string(),
+            thumbnail_url: "https://images.steamusercontent.com/ugc/18217745455842189969/C103387C72B11F512AB32CB5F16F4BFC0DF6A15E/?imw=322&imh=322".to_string(),
             steam_url: "steam://url/CommunityFilePage/3825047385".to_string(),
             web_url: "https://steamcommunity.com/sharedfiles/filedetails/?id=3825047385".to_string(),
+            author: None,
+            item_type: Some("video".to_string()),
         },
         SteamWorkshopOnlineItem {
             id: "3839953231".to_string(),
             title: "Cyberpunk 2077 | 4K Wallpaper | Audio Visualizer".to_string(),
-            thumbnail_url: "https://images.steamusercontent.com/ugc/9429931869422287845/B1D30F5BCF102A1CB85D6264B92EF249CC6E21B5/?imw=322&imh=322".to_string(),
+            thumbnail_url: "https://images.steamusercontent.com/ugc/9429931869422287845/ACB85BD29B12ADE7DEB817302DBBD75DA3F87C49/?imw=322&imh=322".to_string(),
             steam_url: "steam://url/CommunityFilePage/3839953231".to_string(),
             web_url: "https://steamcommunity.com/sharedfiles/filedetails/?id=3839953231".to_string(),
+            author: None,
+            item_type: Some("scene".to_string()),
         },
         SteamWorkshopOnlineItem {
             id: "3840126735".to_string(),
             title: "Ribs主晏 - Live Anime Artwork".to_string(),
-            thumbnail_url: "https://images.steamusercontent.com/ugc/15494973745534577405/B1D30F5BCF102A1CB85D6264B92EF249CC6E21B5/?imw=322&imh=322".to_string(),
+            thumbnail_url: "https://images.steamusercontent.com/ugc/15494973745534577405/3A3B38EDCBB361C393EBD37793792E298B07D669/?imw=322&imh=322".to_string(),
             steam_url: "steam://url/CommunityFilePage/3840126735".to_string(),
             web_url: "https://steamcommunity.com/sharedfiles/filedetails/?id=3840126735".to_string(),
+            author: None,
+            item_type: Some("scene".to_string()),
         },
     ]
 }
@@ -265,68 +565,80 @@ struct ProjectJsonRaw {
     contentrating: Option<String>,
 }
 
-/// Discovers common Steam install directories on Windows.
+/// Discovers Steam install directories on Windows via Registry and `C:\`..`Z:\` drive paths.
 pub fn find_steam_installations() -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
     #[cfg(windows)]
     {
-        // Check Registry HKCU\Software\Valve\Steam -> SteamPath
-        if let Ok(reg_path) = read_registry_string("Software\\Valve\\Steam", "SteamPath") {
-            let p = PathBuf::from(reg_path.replace('/', "\\"));
-            if p.is_dir() && !paths.contains(&p) {
-                paths.push(p);
-            }
-        }
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-        // Check Registry HKLM\SOFTWARE\WOW6432Node\Valve\Steam -> InstallPath
-        if let Ok(reg_path) =
-            read_registry_string_hklm("SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath")
-        {
-            let p = PathBuf::from(reg_path.replace('/', "\\"));
-            if p.is_dir() && !paths.contains(&p) {
-                paths.push(p);
+        let reg_sources = [
+            (HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath"),
+            (
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\WOW6432Node\\Valve\\Steam",
+                "InstallPath",
+            ),
+            (HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath"),
+        ];
+
+        for (root, key, val) in reg_sources {
+            if let Ok(reg_path) = read_registry_string(root, key, val) {
+                let p = PathBuf::from(reg_path.replace('/', "\\"));
+                if p.is_dir() && !paths.contains(&p) {
+                    paths.push(p);
+                }
             }
         }
     }
 
-    // Common standard fallback locations
-    let candidates = [
-        r"C:\Program Files (x86)\Steam",
-        r"D:\Program Files (x86)\Steam",
-        r"C:\Program Files\Steam",
-        r"D:\Steam",
-        r"E:\Steam",
-    ];
-
-    for candidate in &candidates {
-        let p = PathBuf::from(candidate);
-        if p.is_dir() && !paths.contains(&p) {
-            paths.push(p);
+    // Scan standard Steam locations across all drive letters C:\ through Z:\
+    for drive in b'C'..=b'Z' {
+        let letter = drive as char;
+        let candidates = [
+            format!("{letter}:\\Program Files (x86)\\Steam"),
+            format!("{letter}:\\Program Files\\Steam"),
+            format!("{letter}:\\Steam"),
+        ];
+        for candidate in candidates {
+            let p = PathBuf::from(candidate);
+            if p.is_dir() && !paths.contains(&p) {
+                paths.push(p);
+            }
         }
     }
 
     paths
 }
 
-/// Parses `<steam_path>/steamapps/libraryfolders.vdf` to find all Steam library drives.
+/// Parses `<steam_path>/steamapps/libraryfolders.vdf` (and `config/libraryfolders.vdf`)
+/// to find all Steam library drives.
 pub fn find_steam_library_folders(steam_dir: &Path) -> Vec<PathBuf> {
     let mut libraries = Vec::new();
     if steam_dir.is_dir() {
         libraries.push(steam_dir.to_path_buf());
     }
 
-    let vdf_path = steam_dir.join("steamapps").join("libraryfolders.vdf");
-    if let Ok(content) = fs::read_to_string(&vdf_path) {
-        for line in content.lines() {
-            let trimmed = line.trim();
-            // Look for "path" "D:\\SteamLibrary"
-            if trimmed.starts_with("\"path\"") {
-                let rest = trimmed.trim_start_matches("\"path\"").trim();
-                let clean_path = rest.trim_matches('"').replace("\\\\", "\\");
-                let pb = PathBuf::from(clean_path);
-                if pb.is_dir() && !libraries.contains(&pb) {
-                    libraries.push(pb);
+    let vdf_candidates = [
+        steam_dir.join("steamapps").join("libraryfolders.vdf"),
+        steam_dir.join("config").join("libraryfolders.vdf"),
+    ];
+
+    for vdf_path in vdf_candidates {
+        if let Ok(content) = fs::read_to_string(&vdf_path) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                // Look for "path" "D:\\SteamLibrary"
+                if trimmed.starts_with("\"path\"") {
+                    let rest = trimmed.trim_start_matches("\"path\"").trim();
+                    let clean_path = rest.trim_matches('"').replace("\\\\", "\\");
+                    if !clean_path.is_empty() {
+                        let pb = PathBuf::from(clean_path);
+                        if pb.is_dir() && !libraries.contains(&pb) {
+                            libraries.push(pb);
+                        }
+                    }
                 }
             }
         }
@@ -408,32 +720,44 @@ fn scan_directory_for_items(
                 }
             }
         } else if path.is_file() {
-            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                let lower = ext.to_lowercase();
-                if lower == "mp4" || lower == "webm" || lower == "mkv" || lower == "mov" {
-                    let id = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("video")
-                        .to_string();
-                    if !seen_ids.contains(&id) {
-                        seen_ids.insert(id.clone());
-                        let title = id.clone();
-                        let file_size_bytes = fs::metadata(&path).ok().map(|m| m.len());
-                        items.push(WorkshopItem {
-                            id,
-                            title,
-                            description: None,
-                            item_type: "video".to_string(),
-                            file_path: path.clone(),
-                            preview_path: None,
-                            is_compatible_video: true,
-                            tags: Vec::new(),
-                            content_rating: None,
-                            file_size_bytes,
-                            folder_path: dir.to_path_buf(),
-                        });
-                    }
+            let detected = if is_video_file(&path) {
+                Some(("video", true))
+            } else if is_image_file(&path) {
+                Some(("image", false))
+            } else if is_web_file(&path) {
+                Some(("web", false))
+            } else {
+                None
+            };
+
+            if let Some((item_type, is_compatible_video)) = detected {
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(item_type)
+                    .to_string();
+                if !seen_ids.contains(&id) {
+                    seen_ids.insert(id.clone());
+                    let title = id.clone();
+                    let file_size_bytes = fs::metadata(&path).ok().map(|m| m.len());
+                    let preview_path = if item_type == "image" {
+                        Some(path.clone())
+                    } else {
+                        None
+                    };
+                    items.push(WorkshopItem {
+                        id,
+                        title,
+                        description: None,
+                        item_type: item_type.to_string(),
+                        file_path: path.clone(),
+                        preview_path,
+                        is_compatible_video,
+                        tags: Vec::new(),
+                        content_rating: None,
+                        file_size_bytes,
+                        folder_path: dir.to_path_buf(),
+                    });
                 }
             }
         }
@@ -498,11 +822,28 @@ pub fn resolve_safe_item_file(item_dir: &Path, rel_path: &str) -> Option<PathBuf
     }
 }
 
-/// Parses a directory containing a `project.json` file.
+/// Imports any local Workshop folder (with `project.json` or a standalone video/image/html wallpaper)
+/// even when Steam or Wallpaper Engine is not installed.
+pub fn import_workshop_folder(folder: &Path) -> Result<WorkshopItem, String> {
+    if !folder.exists() {
+        return Err(format!("Folder does not exist: {}", folder.display()));
+    }
+    if !folder.is_dir() {
+        return Err(format!("Path is not a directory: {}", folder.display()));
+    }
+    parse_workshop_directory(folder).ok_or_else(|| {
+        format!(
+            "No project.json or supported wallpaper (video, image, or index.html) found in {}",
+            folder.display()
+        )
+    })
+}
+
+/// Parses a directory containing a `project.json` file or supported media files.
 pub fn parse_workshop_directory(dir: &Path) -> Option<WorkshopItem> {
     let project_json_path = dir.join("project.json");
     if !project_json_path.is_file() {
-        // If no project.json, check if there's a standalone video file in the folder
+        // If no project.json, check if there's a standalone video, web, or image wallpaper in the folder
         return parse_unstructured_directory(dir);
     }
 
@@ -534,29 +875,22 @@ pub fn parse_workshop_directory(dir: &Path) -> Option<WorkshopItem> {
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| id.clone());
 
-    let item_type = raw.item_type.unwrap_or_else(|| "unknown".to_string());
+    let mut item_type = raw.item_type.unwrap_or_else(|| "unknown".to_string());
 
-    // Resolve main file safely
+    // Resolve main file safely (supports video, image, web, scene, etc.)
     let (file_path, is_compatible) = if let Some(ref rel_file) = raw.file {
         if let Some(target) = resolve_safe_item_file(dir, rel_file) {
-            let ext = target
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            let compatible = ext == "mp4" || ext == "webm" || ext == "mkv" || ext == "mov";
+            let compatible = is_video_file(&target);
+            if item_type == "unknown" {
+                item_type = infer_item_type(&target);
+            }
             (target, compatible)
         } else {
-            // Unsafe or missing relative file: attempt finding first video
-            find_first_video(dir)
-                .map(|p| (p, true))
-                .unwrap_or_else(|| (project_json_path.clone(), false))
+            // Unsafe or missing relative file: attempt finding fallback media
+            find_fallback_media(dir).unwrap_or_else(|| (project_json_path.clone(), false))
         }
     } else {
-        // Find first video file if unspecified
-        find_first_video(dir)
-            .map(|p| (p, true))
-            .unwrap_or_else(|| (project_json_path.clone(), false))
+        find_fallback_media(dir).unwrap_or_else(|| (project_json_path.clone(), false))
     };
 
     // Resolve preview thumbnail safely
@@ -564,10 +898,22 @@ pub fn parse_workshop_directory(dir: &Path) -> Option<WorkshopItem> {
         if let Some(prev_path) = resolve_safe_item_file(dir, rel_prev) {
             Some(prev_path)
         } else {
-            find_first_preview(dir)
+            find_first_preview(dir).or_else(|| {
+                if is_image_file(&file_path) {
+                    Some(file_path.clone())
+                } else {
+                    None
+                }
+            })
         }
     } else {
-        find_first_preview(dir)
+        find_first_preview(dir).or_else(|| {
+            if is_image_file(&file_path) {
+                Some(file_path.clone())
+            } else {
+                None
+            }
+        })
     };
 
     let file_size_bytes = fs::metadata(&file_path).ok().map(|m| m.len());
@@ -587,29 +933,61 @@ pub fn parse_workshop_directory(dir: &Path) -> Option<WorkshopItem> {
     })
 }
 
+fn find_fallback_media(dir: &Path) -> Option<(PathBuf, bool)> {
+    if let Some(v) = find_first_video(dir) {
+        return Some((v, true));
+    }
+    if let Some(w) = find_first_web_entry(dir) {
+        return Some((w, false));
+    }
+    if let Some(i) = find_first_image(dir) {
+        return Some((i, false));
+    }
+    None
+}
+
 fn parse_unstructured_directory(dir: &Path) -> Option<WorkshopItem> {
-    let video_path = find_first_video(dir)?;
+    let (file_path, item_type, is_compatible_video) = if let Some(v) = find_first_video(dir) {
+        (v, "video".to_string(), true)
+    } else if let Some(w) = find_first_web_entry(dir) {
+        (w, "web".to_string(), false)
+    } else if let Some(i) = find_first_image(dir) {
+        (i, "image".to_string(), false)
+    } else {
+        return None;
+    };
+
     let id = dir
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
         .to_string();
-    let title = video_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&id)
-        .to_string();
-    let preview_path = find_first_preview(dir);
-    let file_size_bytes = fs::metadata(&video_path).ok().map(|m| m.len());
+    let title = if item_type == "web" {
+        id.clone()
+    } else {
+        file_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&id)
+            .to_string()
+    };
+    let preview_path = find_first_preview(dir).or_else(|| {
+        if item_type == "image" {
+            Some(file_path.clone())
+        } else {
+            None
+        }
+    });
+    let file_size_bytes = fs::metadata(&file_path).ok().map(|m| m.len());
 
     Some(WorkshopItem {
         id,
         title,
         description: None,
-        item_type: "video".to_string(),
-        file_path: video_path,
+        item_type,
+        file_path,
         preview_path,
-        is_compatible_video: true,
+        is_compatible_video,
         tags: Vec::new(),
         content_rating: None,
         file_size_bytes,
@@ -617,20 +995,89 @@ fn parse_unstructured_directory(dir: &Path) -> Option<WorkshopItem> {
     })
 }
 
+fn has_extension(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            let lower = e.to_lowercase();
+            exts.iter().any(|&x| x == lower)
+        })
+        .unwrap_or(false)
+}
+
+fn is_video_file(path: &Path) -> bool {
+    has_extension(path, &["mp4", "webm", "mkv", "mov", "avi", "m4v"])
+}
+
+fn is_image_file(path: &Path) -> bool {
+    has_extension(path, &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+}
+
+fn is_web_file(path: &Path) -> bool {
+    has_extension(path, &["html", "htm"])
+}
+
+fn infer_item_type(path: &Path) -> String {
+    if is_video_file(path) {
+        "video".to_string()
+    } else if is_image_file(path) {
+        "image".to_string()
+    } else if is_web_file(path) {
+        "web".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
 fn find_first_video(dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() {
-            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                let lower = ext.to_lowercase();
-                if lower == "mp4" || lower == "webm" || lower == "mkv" || lower == "mov" {
-                    return Some(path);
-                }
-            }
+        if path.is_file() && is_video_file(&path) {
+            return Some(path);
         }
     }
     None
+}
+
+fn find_first_web_entry(dir: &Path) -> Option<PathBuf> {
+    for name in ["index.html", "index.htm"] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && is_web_file(&path) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn find_first_image(dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut preview_fallback = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && is_image_file(&path) {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if stem == "preview" || stem == "thumbnail" {
+                if preview_fallback.is_none() {
+                    preview_fallback = Some(path);
+                }
+            } else {
+                return Some(path);
+            }
+        }
+    }
+    preview_fallback
 }
 
 fn find_first_preview(dir: &Path) -> Option<PathBuf> {
@@ -652,11 +1099,15 @@ fn find_first_preview(dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn read_registry_string(sub_key: &str, value_name: &str) -> std::io::Result<String> {
+fn read_registry_string(
+    root_hkey: windows::Win32::System::Registry::HKEY,
+    sub_key: &str,
+    value_name: &str,
+) -> std::io::Result<String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ,
     };
 
     let wide_key: Vec<u16> = std::ffi::OsStr::new(sub_key)
@@ -670,15 +1121,7 @@ fn read_registry_string(sub_key: &str, value_name: &str) -> std::io::Result<Stri
 
     let mut hkey = HKEY::default();
     unsafe {
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(wide_key.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
+        if RegOpenKeyExW(root_hkey, PCWSTR(wide_key.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Registry key not found",
@@ -700,73 +1143,7 @@ fn read_registry_string(sub_key: &str, value_name: &str) -> std::io::Result<Stri
 
         let _ = RegCloseKey(hkey);
 
-        if status.is_ok() && val_type == REG_SZ {
-            let str_len = (buf_len / 2) as usize;
-            let slice = if str_len > 0 && buf[str_len - 1] == 0 {
-                &buf[..str_len - 1]
-            } else {
-                &buf[..str_len]
-            };
-            Ok(String::from_utf16_lossy(slice))
-        } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "Registry value query failed",
-            ))
-        }
-    }
-}
-
-#[cfg(windows)]
-fn read_registry_string_hklm(sub_key: &str, value_name: &str) -> std::io::Result<String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
-    };
-
-    let wide_key: Vec<u16> = std::ffi::OsStr::new(sub_key)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let wide_val: Vec<u16> = std::ffi::OsStr::new(value_name)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    let mut hkey = HKEY::default();
-    unsafe {
-        if RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(wide_key.as_ptr()),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "Registry key not found",
-            ));
-        }
-
-        let mut buf = [0u16; 512];
-        let mut buf_len = (buf.len() * 2) as u32;
-        let mut val_type = REG_SZ;
-
-        let status = RegQueryValueExW(
-            hkey,
-            PCWSTR(wide_val.as_ptr()),
-            None,
-            Some(&mut val_type),
-            Some(buf.as_mut_ptr() as *mut u8),
-            Some(&mut buf_len),
-        );
-
-        let _ = RegCloseKey(hkey);
-
-        if status.is_ok() && val_type == REG_SZ {
+        if status.is_ok() && (val_type == REG_SZ || val_type == REG_EXPAND_SZ) {
             let str_len = (buf_len / 2) as usize;
             let slice = if str_len > 0 && buf[str_len - 1] == 0 {
                 &buf[..str_len - 1]
@@ -944,6 +1321,183 @@ mod tests {
         assert!(items
             .iter()
             .any(|i| i.title == "matrix_rain" && i.is_compatible_video));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_steam_workshop_classic_html_with_searchtext_and_author() {
+        let html = r#"
+        <div class="workshopItem">
+            <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3840297439&amp;searchtext=neon">
+                <div class="workshopItemPreviewHolder aspectratio_16x9">
+                    <img class="workshopItemPreviewImage " src="https://images.steamusercontent.com/ugc/14363317062840539231/8C8BD0CC872AC37053673D3FDC8822696D209F64/?imw=200&amp;imh=112" />
+                </div>
+            </a>
+            <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3840297439&amp;searchtext=neon">
+                <div class="workshopItemTitle ellipsis">MEMORIES &amp; Neon</div>
+            </a>
+            <div class="workshopItemAuthorName ellipsis">by <a href="https://steamcommunity.com/id/visualdon">VISUALDON</a></div>
+        </div>
+        <div class="workshopItem">
+            <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3836835109&amp;searchtext=neon">
+                <div class="workshopItemPreviewHolder">
+                    <img class="workshopItemPreviewImage" src="https://images.steamusercontent.com/ugc/12029503426841588107/55D3C512ABC08C98A8C4789F0361EC97375CF4E2/?imw=200&amp;imh=112" />
+                </div>
+            </a>
+            <div class="workshopItemTitle">Edgerunners</div>
+            <div class="workshopItemAuthorName">by <a href="https://steamcommunity.com/id/kingsley">Kingsley</a></div>
+        </div>
+        "#;
+
+        let items = parse_steam_workshop_html(html);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "3840297439");
+        assert_eq!(items[0].title, "MEMORIES & Neon");
+        assert_eq!(items[0].author.as_deref(), Some("VISUALDON"));
+        assert!(items[0]
+            .thumbnail_url
+            .contains("8C8BD0CC872AC37053673D3FDC8822696D209F64"));
+        assert_eq!(items[1].id, "3836835109");
+        assert_eq!(items[1].title, "Edgerunners");
+        assert_eq!(items[1].author.as_deref(), Some("Kingsley"));
+    }
+
+    #[test]
+    fn test_parse_steam_workshop_modern_react_html() {
+        let html = r#"
+        <div class="JnRpQcV2qgY- Panel">
+            <div class="UNowfeldbNg- Panel">
+                <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851678152" class="SxMdVrGe9aY-">
+                    <img src="https://images.steamusercontent.com/ugc/9779063386713605983/69F7795BBEBC8BD659B24865733AA7864019A43D/?ima=fit&amp;imw=322&amp;imh=322" alt="Talia Yang [Cyberpunk] | 4K" loading="lazy" class=""/>
+                </a>
+            </div>
+        </div>
+        "#;
+
+        let items = parse_steam_workshop_html(html);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "3851678152");
+        assert_eq!(items[0].title, "Talia Yang [Cyberpunk] | 4K");
+        assert!(items[0]
+            .thumbnail_url
+            .contains("69F7795BBEBC8BD659B24865733AA7864019A43D"));
+    }
+
+    #[test]
+    fn test_curated_items_have_unique_verified_ugc_thumbnails() {
+        let items = get_curated_steam_workshop_items();
+        assert!(items.len() >= 6);
+        let hashes: HashSet<&str> = items
+            .iter()
+            .filter_map(|i| i.thumbnail_url.split('/').nth(5))
+            .collect();
+        assert_eq!(
+            hashes.len(),
+            items.len(),
+            "Each curated item must have its own distinct UGC hash"
+        );
+    }
+
+    #[test]
+    fn test_parse_project_json_image_and_web() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_wp_img_web_{}", uuid::Uuid::new_v4()));
+
+        // Image project
+        let img_dir = temp_dir.join("img_item");
+        fs::create_dir_all(&img_dir).unwrap();
+        fs::write(
+            img_dir.join("project.json"),
+            r#"{"title": "Mountain Peak", "file": "peak.png", "type": "image"}"#,
+        )
+        .unwrap();
+        fs::write(img_dir.join("peak.png"), b"png bytes").unwrap();
+
+        let img_item = parse_workshop_directory(&img_dir).expect("Should parse image project");
+        assert_eq!(img_item.item_type, "image");
+        assert!(!img_item.is_compatible_video);
+        assert!(img_item.preview_path.is_some());
+        assert!(img_item.file_path.ends_with("peak.png"));
+
+        // Web project
+        let web_dir = temp_dir.join("web_item");
+        fs::create_dir_all(&web_dir).unwrap();
+        fs::write(
+            web_dir.join("project.json"),
+            r#"{"title": "Shader Clock", "file": "index.html", "type": "web", "preview": "preview.jpg"}"#,
+        )
+        .unwrap();
+        fs::write(web_dir.join("index.html"), b"<html></html>").unwrap();
+        fs::write(web_dir.join("preview.jpg"), b"jpg bytes").unwrap();
+
+        let web_item = parse_workshop_directory(&web_dir).expect("Should parse web project");
+        assert_eq!(web_item.item_type, "web");
+        assert!(!web_item.is_compatible_video);
+        assert!(web_item.file_path.ends_with("index.html"));
+        assert!(web_item.preview_path.is_some());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_import_workshop_folder_unstructured_and_errors() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_wp_import_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        // Missing folder
+        assert!(import_workshop_folder(&temp_dir.join("does_not_exist")).is_err());
+
+        // Empty folder
+        let empty_dir = temp_dir.join("empty");
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert!(import_workshop_folder(&empty_dir).is_err());
+
+        // Unstructured web folder (index.html only)
+        let web_dir = temp_dir.join("my_web_wp");
+        fs::create_dir_all(&web_dir).unwrap();
+        fs::write(web_dir.join("index.html"), b"<html><body>hi</body></html>").unwrap();
+        let web_item = import_workshop_folder(&web_dir).expect("Should import unstructured web");
+        assert_eq!(web_item.item_type, "web");
+        assert!(web_item.file_path.ends_with("index.html"));
+
+        // Unstructured image folder
+        let img_dir = temp_dir.join("my_img_wp");
+        fs::create_dir_all(&img_dir).unwrap();
+        fs::write(img_dir.join("aurora.webp"), b"webp").unwrap();
+        let img_item = import_workshop_folder(&img_dir).expect("Should import unstructured image");
+        assert_eq!(img_item.item_type, "image");
+        assert_eq!(img_item.title, "aurora");
+        assert!(img_item.preview_path.is_some());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_scan_directory_with_loose_images_and_web() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_wp_loose_all_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        fs::write(temp_dir.join("sunset.mp4"), b"v").unwrap();
+        fs::write(temp_dir.join("nebula.png"), b"i").unwrap();
+        fs::write(temp_dir.join("clock.html"), b"w").unwrap();
+        fs::write(temp_dir.join("readme.txt"), b"x").unwrap();
+
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        scan_directory_for_items(&temp_dir, &mut items, &mut seen);
+        assert_eq!(items.len(), 3);
+        assert!(items
+            .iter()
+            .any(|i| i.title == "sunset" && i.item_type == "video" && i.is_compatible_video));
+        assert!(items
+            .iter()
+            .any(|i| i.title == "nebula" && i.item_type == "image" && !i.is_compatible_video));
+        assert!(items
+            .iter()
+            .any(|i| i.title == "clock" && i.item_type == "web" && !i.is_compatible_video));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
