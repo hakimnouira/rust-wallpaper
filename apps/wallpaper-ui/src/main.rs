@@ -713,9 +713,7 @@ mod desktop {
                                 || format!("Downloading… {} bytes", received),
                                 |total| format!("Downloading… {} / {} bytes", received, total),
                             );
-                            let _ = tx.send(DownloadMessage::Progress {
-                                status,
-                            });
+                            let _ = tx.send(DownloadMessage::Progress { status });
                         }
                     },
                 ) {

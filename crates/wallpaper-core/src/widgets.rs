@@ -84,7 +84,10 @@ impl DesktopWidgetConfig {
         Self {
             id: kind.id().to_string(),
             kind,
-            enabled: matches!(kind, DesktopWidgetKind::Clock | DesktopWidgetKind::SystemMonitor),
+            enabled: matches!(
+                kind,
+                DesktopWidgetKind::Clock | DesktopWidgetKind::SystemMonitor
+            ),
             x,
             y,
             scale: 1.0,
