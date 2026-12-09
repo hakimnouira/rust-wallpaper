@@ -73,6 +73,29 @@ fn parse_cli_args() -> (Option<Duration>, Option<PerformanceProfile>) {
     (duration, profile)
 }
 
+#[cfg(windows)]
+fn enable_per_monitor_dpi_awareness() {
+    use windows::core::{s, w};
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    unsafe {
+        if let Ok(user32) = GetModuleHandleW(w!("user32.dll")) {
+            if let Some(proc_addr) = GetProcAddress(user32, s!("SetProcessDpiAwarenessContext")) {
+                let set_dpi_ctx: unsafe extern "system" fn(isize) -> BOOL =
+                    std::mem::transmute(proc_addr);
+                const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+                if set_dpi_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool() {
+                    info!("Enabled Per-Monitor DPI Awareness v2");
+                } else {
+                    let err = windows::core::Error::from_win32();
+                    warn!(%err, "SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) returned false");
+                }
+            }
+        }
+    }
+}
+
 pub fn run_daemon() -> anyhow::Result<()> {
     let (duration_limit, requested_profile) = parse_cli_args();
     run_daemon_with_options(duration_limit, requested_profile, None)
@@ -95,6 +118,7 @@ pub fn run_daemon_with_options(
 
     #[cfg(windows)]
     {
+        enable_per_monitor_dpi_awareness();
         unsafe {
             let _ =
                 windows::Win32::System::Console::SetConsoleCtrlHandler(Some(ctrl_handler), true);

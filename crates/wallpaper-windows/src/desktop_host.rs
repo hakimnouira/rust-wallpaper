@@ -44,6 +44,8 @@ pub enum DesktopHostError {
 pub enum DesktopHostKind {
     /// A background WorkerW window positioned behind desktop icons (standard Windows 10/11).
     WorkerW,
+    /// Windows 11 24H2/25H2 Raised Desktop: Progman directly hosts both SHELLDLL_DefView and a child WorkerW.
+    ProgmanRaised,
     /// Direct Progman window (fallback mode if WorkerW cannot be spawned).
     Progman,
 }
@@ -81,7 +83,7 @@ mod platform {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, IsWindow,
-        SendMessageTimeoutW, SMTO_NORMAL,
+        IsWindowVisible, SendMessageTimeoutW, HWND_BOTTOM, SMTO_NORMAL,
     };
 
     /// Represents an active Windows desktop host suitable for parenting wallpaper windows.
@@ -90,10 +92,26 @@ mod platform {
         pub hwnd: HWND,
         pub kind: DesktopHostKind,
         pub rect: RECT,
+        pub shell_view_hwnd: Option<HWND>,
         pub diagnostics: DesktopHostDiagnostics,
     }
 
     impl DesktopHost {
+        /// Returns the HWND after which wallpaper windows should be inserted in Z-order.
+        /// For `ProgmanRaised`, returns `SHELLDLL_DefView` so wallpaper windows sit directly behind
+        /// desktop icons and strictly above the child `WorkerW` inside `Progman`.
+        /// Otherwise returns `HWND_BOTTOM`.
+        #[inline]
+        pub fn insert_after_hwnd(&self) -> HWND {
+            if self.kind == DesktopHostKind::ProgmanRaised {
+                if let Some(view) = self.shell_view_hwnd {
+                    if !view.0.is_null() {
+                        return view;
+                    }
+                }
+            }
+            HWND_BOTTOM
+        }
         /// Converts screen coordinates to client coordinates relative to the desktop host window.
         #[inline]
         pub fn screen_to_client(&self, screen_x: i32, screen_y: i32) -> (i32, i32) {
@@ -228,45 +246,86 @@ mod platform {
 
         // 4. Identify the wallpaper host window
         let mut selected_host: Option<(HWND, DesktopHostKind)> = None;
+        let mut selected_shell_view: Option<HWND> = None;
 
-        if let Some(shell_container) = context.shell_container {
-            debug!(
-                shell_container = format_args!("0x{:X}", shell_container.0 as isize),
-                shell_view = format_args!(
-                    "0x{:X}",
-                    context.shell_view.map(|v| v.0 as isize).unwrap_or(0)
-                ),
-                "Found SHELLDLL_DefView desktop container"
+        // Windows 11 24H2/25H2 Raised Desktop: Progman directly contains BOTH SHELLDLL_DefView and a child WorkerW.
+        let progman_shell_view = unsafe {
+            FindWindowExW(
+                progman,
+                HWND::default(),
+                w!("SHELLDLL_DefView"),
+                PCWSTR::null(),
+            )
+        }
+        .ok()
+        .filter(|h| !h.0.is_null() && unsafe { IsWindow(*h).as_bool() });
+
+        let progman_child_workerw =
+            unsafe { FindWindowExW(progman, HWND::default(), w!("WorkerW"), PCWSTR::null()) }
+                .ok()
+                .filter(|h| !h.0.is_null() && unsafe { IsWindow(*h).as_bool() });
+
+        if let (Some(shell_view), Some(child_workerw)) = (progman_shell_view, progman_child_workerw)
+        {
+            info!(
+                progman = format_args!("0x{:X}", progman_raw),
+                shell_view = format_args!("0x{:X}", shell_view.0 as isize),
+                child_workerw = format_args!("0x{:X}", child_workerw.0 as isize),
+                "Detected Raised Desktop: Progman hosts both SHELLDLL_DefView and child WorkerW"
             );
+            selected_host = Some((progman, DesktopHostKind::ProgmanRaised));
+            selected_shell_view = Some(shell_view);
+        }
 
-            // In standard Windows 10/11, the WorkerW directly behind the SHELLDLL_DefView container
-            // is the dedicated wallpaper rendering host.
-            let workerw_behind = unsafe {
-                FindWindowExW(
-                    HWND::default(),
-                    shell_container,
-                    w!("WorkerW"),
-                    PCWSTR::null(),
-                )
-            }
-            .ok();
+        if selected_host.is_none() {
+            if let Some(shell_container) = context.shell_container {
+                debug!(
+                    shell_container = format_args!("0x{:X}", shell_container.0 as isize),
+                    shell_view = format_args!(
+                        "0x{:X}",
+                        context.shell_view.map(|v| v.0 as isize).unwrap_or(0)
+                    ),
+                    "Found SHELLDLL_DefView desktop container"
+                );
 
-            if let Some(workerw) = workerw_behind {
-                if !workerw.0.is_null() && unsafe { IsWindow(workerw).as_bool() } {
-                    selected_host = Some((workerw, DesktopHostKind::WorkerW));
+                // In standard Windows 10/11 23H2, the visible WorkerW behind the SHELLDLL_DefView container
+                // is the dedicated wallpaper rendering host.
+                let mut after = shell_container;
+                while let Ok(workerw) =
+                    unsafe { FindWindowExW(HWND::default(), after, w!("WorkerW"), PCWSTR::null()) }
+                {
+                    if workerw.0.is_null() {
+                        break;
+                    }
+                    let mut r = RECT::default();
+                    let is_valid_size = unsafe {
+                        IsWindow(workerw).as_bool()
+                            && IsWindowVisible(workerw).as_bool()
+                            && GetWindowRect(workerw, &mut r).is_ok()
+                            && (r.right - r.left) >= 200
+                            && (r.bottom - r.top) >= 200
+                    };
+                    if is_valid_size {
+                        selected_host = Some((workerw, DesktopHostKind::WorkerW));
+                        break;
+                    }
+                    after = workerw;
                 }
             }
         }
 
-        // Fallback: If no sibling WorkerW was found, check if a WorkerW without SHELLDLL_DefView exists
+        // Fallback: If no sibling WorkerW was found, check if a visible, full-sized WorkerW without SHELLDLL_DefView exists
         if selected_host.is_none() {
             for win in &context.workerw_list {
-                if !win.has_shelldll {
+                if !win.has_shelldll && win.rect.2 >= 200 && win.rect.3 >= 200 {
                     let candidate = HWND(win.hwnd as *mut core::ffi::c_void);
-                    if unsafe { IsWindow(candidate).as_bool() } {
+                    if unsafe {
+                        IsWindow(candidate).as_bool() && IsWindowVisible(candidate).as_bool()
+                    } {
                         debug!(
                             fallback_workerw = format_args!("0x{:X}", win.hwnd),
-                            "Selecting fallback WorkerW without SHELLDLL_DefView"
+                            rect = ?win.rect,
+                            "Selecting visible fallback WorkerW without SHELLDLL_DefView"
                         );
                         selected_host = Some((candidate, DesktopHostKind::WorkerW));
                         break;
@@ -316,6 +375,7 @@ mod platform {
             hwnd: host_hwnd,
             kind: host_kind,
             rect: host_rect,
+            shell_view_hwnd: selected_shell_view,
             diagnostics,
         })
     }
@@ -335,11 +395,23 @@ pub struct DesktopHost {
     pub hwnd: isize,
     pub kind: DesktopHostKind,
     pub rect: (i32, i32, i32, i32),
+    pub shell_view_hwnd: Option<isize>,
     pub diagnostics: DesktopHostDiagnostics,
 }
 
 #[cfg(not(windows))]
 impl DesktopHost {
+    pub fn insert_after_hwnd(&self) -> isize {
+        if self.kind == DesktopHostKind::ProgmanRaised {
+            if let Some(view) = self.shell_view_hwnd {
+                if view != 0 {
+                    return view;
+                }
+            }
+        }
+        1 // HWND_BOTTOM
+    }
+
     pub fn screen_to_client(&self, screen_x: i32, screen_y: i32) -> (i32, i32) {
         (screen_x - self.rect.0, screen_y - self.rect.1)
     }
@@ -372,6 +444,9 @@ mod tests {
                     right: 1920,
                     bottom: 1080,
                 },
+                shell_view_hwnd: Some(windows::Win32::Foundation::HWND(
+                    0x3000 as *mut core::ffi::c_void,
+                )),
                 diagnostics: DesktopHostDiagnostics {
                     progman_hwnd: 0x1000,
                     shell_container_hwnd: Some(0x2000),
@@ -398,6 +473,7 @@ mod tests {
                 hwnd: 0x1234,
                 kind: DesktopHostKind::WorkerW,
                 rect: host_rect,
+                shell_view_hwnd: Some(0x3000),
                 diagnostics: DesktopHostDiagnostics {
                     progman_hwnd: 0x1000,
                     shell_container_hwnd: Some(0x2000),

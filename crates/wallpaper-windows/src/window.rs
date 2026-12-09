@@ -38,8 +38,8 @@ mod platform {
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsWindow,
         RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE,
         GWL_STYLE, HWND_BOTTOM, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-        SW_HIDE, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT, WM_SETFOCUS,
-        WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+        SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT,
+        WM_SETFOCUS, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     };
 
@@ -178,6 +178,7 @@ mod platform {
     pub struct WallpaperWindow {
         pub hwnd: HWND,
         pub host_hwnd: HWND,
+        pub insert_after_hwnd: HWND,
         pub device_name: String,
         pub client_x: i32,
         pub client_y: i32,
@@ -188,10 +189,45 @@ mod platform {
     }
 
     impl WallpaperWindow {
+        #[inline]
+        fn effective_insert_after(&self) -> HWND {
+            if self.insert_after_hwnd.0.is_null() {
+                HWND_BOTTOM
+            } else {
+                self.insert_after_hwnd
+            }
+        }
+
         /// Creates and attaches a borderless wallpaper window directly into `host_hwnd`.
         #[allow(clippy::too_many_arguments)] // Mirrors Win32 window geometry and host parameters.
         pub fn create(
             host_hwnd: HWND,
+            device_name: String,
+            client_x: i32,
+            client_y: i32,
+            width: u32,
+            height: u32,
+            is_primary: bool,
+            bg_color: COLORREF,
+        ) -> Result<Self, WindowError> {
+            Self::create_with_insert_after(
+                host_hwnd,
+                HWND_BOTTOM,
+                device_name,
+                client_x,
+                client_y,
+                width,
+                height,
+                is_primary,
+                bg_color,
+            )
+        }
+
+        /// Creates a borderless wallpaper window targeting `host_hwnd` with an explicit Z-order sibling.
+        #[allow(clippy::too_many_arguments)] // Mirrors Win32 window geometry and host parameters.
+        pub fn create_with_insert_after(
+            host_hwnd: HWND,
+            insert_after_hwnd: HWND,
             device_name: String,
             client_x: i32,
             client_y: i32,
@@ -269,9 +305,16 @@ mod platform {
                 "Wallpaper window attached to desktop host"
             );
 
+            let insert_after = if insert_after_hwnd.0.is_null() {
+                HWND_BOTTOM
+            } else {
+                insert_after_hwnd
+            };
+
             let win = WallpaperWindow {
                 hwnd,
                 host_hwnd,
+                insert_after_hwnd: insert_after,
                 device_name,
                 client_x,
                 client_y,
@@ -408,10 +451,10 @@ mod platform {
                         ))
                     })?;
 
-                // 3. Apply frame refresh and ensure bottom z-order
+                // 3. Apply frame refresh and ensure proper z-order (behind SHELLDLL_DefView on Raised Desktop, else HWND_BOTTOM)
                 SetWindowPos(
                     self.hwnd,
-                    HWND_BOTTOM,
+                    self.effective_insert_after(),
                     self.client_x,
                     self.client_y,
                     self.width as i32,
@@ -420,6 +463,7 @@ mod platform {
                 )
                 .map_err(|e| WindowError::ApiError(format!("SetWindowPos failed: {e}")))?;
 
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 let _ = InvalidateRect(self.hwnd, None, true);
                 Ok(())
             }
@@ -479,7 +523,7 @@ mod platform {
             unsafe {
                 let _ = SetWindowPos(
                     self.hwnd,
-                    HWND_BOTTOM,
+                    self.effective_insert_after(),
                     client_x,
                     client_y,
                     width as i32,

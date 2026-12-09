@@ -202,8 +202,9 @@ impl WallpaperManager {
                     }
 
                     // Reconnection must create a valid new window
-                    let win = WallpaperWindow::create(
+                    let win = WallpaperWindow::create_with_insert_after(
                         self.host.hwnd,
+                        self.host.insert_after_hwnd(),
                         dev.clone(),
                         client_x,
                         client_y,
@@ -286,8 +287,9 @@ impl WallpaperManager {
                     }
 
                     // Recreate wallpaper window
-                    let win = WallpaperWindow::create(
+                    let win = WallpaperWindow::create_with_insert_after(
                         self.host.hwnd,
+                        self.host.insert_after_hwnd(),
                         dev.clone(),
                         client_x,
                         client_y,
@@ -315,6 +317,7 @@ impl WallpaperManager {
                         }
                     }
                 } else if let Some(existing) = self.windows.get_mut(&dev) {
+                    existing.insert_after_hwnd = self.host.insert_after_hwnd();
                     if existing.client_x != client_x
                         || existing.client_y != client_y
                         || existing.width != monitor.width
@@ -335,8 +338,9 @@ impl WallpaperManager {
                         "Creating wallpaper window for monitor"
                     );
 
-                    let win = WallpaperWindow::create(
+                    let win = WallpaperWindow::create_with_insert_after(
                         self.host.hwnd,
+                        self.host.insert_after_hwnd(),
                         dev.clone(),
                         client_x,
                         client_y,
@@ -642,6 +646,27 @@ impl WallpaperManager {
             return Err(WallpaperManagerError::Window(attach_err));
         }
 
+        #[cfg(windows)]
+        if let Some(child_hwnd) = win.find_child_hwnd() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    child_hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                );
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                    child_hwnd,
+                    windows::Win32::Foundation::HWND::default(),
+                    0,
+                    0,
+                    win.width as i32,
+                    win.height as i32,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+                );
+            }
+        }
+
         self.players.insert(device.to_string(), player);
         self.active_sources
             .insert(device.to_string(), (video_path, config));
@@ -762,14 +787,17 @@ impl WallpaperManager {
         }
 
         let (client_x, client_y) = self.host.screen_to_client(min_x, min_y);
+        let insert_after = self.host.insert_after_hwnd();
         let span_win = if let Some(win) = self.windows.get_mut(SPAN_DEVICE_NAME) {
+            win.insert_after_hwnd = insert_after;
             win.update_geometry(client_x, client_y, width, height);
             win.show();
             win
         } else {
             let bg = color_to_colorref(18, 20, 24);
-            let win = WallpaperWindow::create(
+            let win = WallpaperWindow::create_with_insert_after(
                 self.host.hwnd,
+                insert_after,
                 SPAN_DEVICE_NAME.to_string(),
                 client_x,
                 client_y,
