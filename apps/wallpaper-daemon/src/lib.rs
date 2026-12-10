@@ -380,7 +380,9 @@ pub fn run_daemon_with_options(
             }
             widget_overlay.pump_messages();
             desktop_shell.pump_messages();
-            desktop_shell.refresh_dock_if_hovered(&widgets_config);
+            if let Ok(stats_guard) = shared_stats.read() {
+                desktop_shell.tick_animations(&widgets_config, &stats_guard);
+            }
             let moved_widgets = widget_overlay.take_moved_positions();
             let moved_groups = desktop_shell.take_moved_groups();
             if !moved_widgets.is_empty() || !moved_groups.is_empty() {
@@ -784,9 +786,15 @@ pub fn run_daemon_with_options(
                 info!("Scheduled run duration reached; shutting down");
                 break;
             }
-            // Most work is event-driven; use 25 ms when Audio Visualizer is active (~30 fps),
-            // otherwise 50 ms idle wait to minimize wakeups when the desktop is quiet.
-            let sleep_ms = if audio_capture.is_enabled() { 25 } else { 50 };
+            // Most work is event-driven; use 16 ms (~60 fps) during shell animations,
+            // 25 ms when Audio Visualizer is active (~30 fps), otherwise 50 ms idle wait.
+            let sleep_ms = if desktop_shell.is_animating() {
+                16
+            } else if audio_capture.is_enabled() {
+                25
+            } else {
+                50
+            };
             std::thread::sleep(Duration::from_millis(sleep_ms));
         }
 

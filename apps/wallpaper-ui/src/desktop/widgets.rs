@@ -548,6 +548,10 @@ impl DesktopApp {
                     let next = !mac_active;
                     state.settings.mac_dock.enabled = next;
                     state.settings.mac_top_bar.enabled = next;
+                    state.settings.mac_dock.hide_windows_taskbar = next;
+                    if next {
+                        state.settings.mac_dock.position = wallpaper_core::MacDockPosition::Top;
+                    }
                     let _ = state.settings.save();
                     if snapshot.connected {
                         self.send(
@@ -577,6 +581,23 @@ impl DesktopApp {
                         .checkbox(
                             &mut state.settings.mac_dock.magnification,
                             "Hover Magnification",
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Dock Position:");
+                    mac_changed |= ui
+                        .selectable_value(
+                            &mut state.settings.mac_dock.position,
+                            wallpaper_core::MacDockPosition::Top,
+                            "Top (Default)",
+                        )
+                        .changed();
+                    mac_changed |= ui
+                        .selectable_value(
+                            &mut state.settings.mac_dock.position,
+                            wallpaper_core::MacDockPosition::Bottom,
+                            "Bottom",
                         )
                         .changed();
                 });

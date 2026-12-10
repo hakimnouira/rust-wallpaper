@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wallpaper_core::telemetry::SystemStats;
 use wallpaper_core::widgets::{
-    AppGroupWidgetConfig, MacDockConfig, MacTopBarConfig, WidgetOverlaySettings, WidgetThemePreset,
+    AppGroupWidgetConfig, MacDockConfig, MacDockPosition, MacTopBarConfig, WidgetOverlaySettings,
+    WidgetThemePreset,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,21 +186,39 @@ pub fn render_mac_top_bar(
     buf
 }
 
-/// Renders the macOS Floating Glass Dock into a premultiplied BGRA `PixelBuffer`.
-pub fn render_mac_dock(
+#[derive(Debug, Clone, Default)]
+pub struct DockAnimState {
+    pub scales: Vec<f32>,
+    pub bounce_offsets: Vec<f32>,
+    pub hovered_idx: Option<usize>,
+    pub tooltip_idx: Option<usize>,
+    pub tooltip_alpha: f32,
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+/// Renders the macOS Floating Glass Dock into a premultiplied BGRA `PixelBuffer`
+/// with smooth per-icon scale, click bounce, and tooltip fade animation state.
+pub fn render_mac_dock_animated(
     cfg: &MacDockConfig,
     fonts: &OverlayFonts,
     light_mode: bool,
-    hovered_idx: Option<usize>,
+    anim: &DockAnimState,
 ) -> PixelBuffer {
     let n = cfg.items.len().max(1);
     let icon_sz = cfg.icon_size.clamp(32, 68);
     let slot_w = icon_sz as f32 + 16.0;
     let pad_x = 16.0;
-    let top_pad = 26.0;
-    let dock_h = icon_sz as f32 + 22.0;
+    let dock_h = icon_sz as f32 + 24.0;
+    let apron = 30.0;
     let width = ((n as f32) * slot_w + pad_x * 2.0).ceil().max(120.0) as u32;
-    let height = (top_pad + dock_h + 6.0).ceil() as u32;
+    let height = (dock_h + apron + 6.0).ceil() as u32;
+
+    let is_top = cfg.position == MacDockPosition::Top;
+    let pill_y = if is_top { 4.0 } else { apron };
 
     let mut buf = PixelBuffer::new(width, height);
     let op = cfg.opacity.clamp(0.3, 1.0);
@@ -207,35 +226,45 @@ pub fn render_mac_dock(
         (
             [244, 247, 252, scale_alpha(205, op)],
             [255, 255, 255, scale_alpha(175, op)],
-            [15, 23, 42, 230],
-            [248, 250, 252, 255],
+            [15, 23, 42, scale_alpha(230, anim.tooltip_alpha)],
+            [248, 250, 252, scale_alpha(255, anim.tooltip_alpha)],
         )
     } else {
         (
             [14, 19, 30, scale_alpha(198, op)],
             [255, 255, 255, scale_alpha(52, op)],
-            [15, 23, 42, 235],
-            [248, 250, 252, 255],
+            [15, 23, 42, scale_alpha(235, anim.tooltip_alpha)],
+            [248, 250, 252, scale_alpha(255, anim.tooltip_alpha)],
         )
     };
 
-    buf.fill_rounded_rect(1.0, top_pad, width as f32 - 2.0, dock_h, 18.0, bg);
-    buf.stroke_rounded_rect(1.0, top_pad, width as f32 - 2.0, dock_h, 18.0, 1.2, border);
+    buf.fill_rounded_rect(1.0, pill_y, width as f32 - 2.0, dock_h, 18.0, bg);
+    buf.stroke_rounded_rect(1.0, pill_y, width as f32 - 2.0, dock_h, 18.0, 1.2, border);
 
     let bold = fonts.bold.as_ref().or(fonts.regular.as_ref());
     for (idx, item) in cfg.items.iter().enumerate() {
-        let is_hov = hovered_idx == Some(idx) && cfg.magnification;
-        let draw_sz = if is_hov {
-            (icon_sz + 8).min(76)
-        } else {
-            icon_sz
-        };
+        let scale = anim
+            .scales
+            .get(idx)
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(1.0, 1.45);
+        let bounce = anim
+            .bounce_offsets
+            .get(idx)
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(0.0, 18.0);
+        let is_hov = anim.hovered_idx == Some(idx) && cfg.magnification;
+        let draw_sz = ((icon_sz as f32) * scale).round().clamp(24.0, 92.0) as u32;
+        let extra = draw_sz as f32 - icon_sz as f32;
+
         let cx = pad_x + (idx as f32 + 0.5) * slot_w;
         let ix = (cx - draw_sz as f32 * 0.5).round() as i32;
-        let iy = if is_hov {
-            (top_pad + 4.0) as i32
+        let iy = if is_top {
+            (pill_y + 10.0 + bounce).round() as i32
         } else {
-            (top_pad + 9.0) as i32
+            (pill_y + 10.0 - extra * 0.55 - bounce).round() as i32
         };
 
         if let Some((iw, ih, rgba)) =
@@ -245,28 +274,70 @@ pub fn render_mac_dock(
         }
 
         // Subtle dock indicator dot
+        let dot_y = if is_top {
+            pill_y + 5.0
+        } else {
+            pill_y + dock_h - 5.0
+        };
         fill_circle_px(
             &mut buf,
             cx,
-            top_pad + dock_h - 6.0,
-            2.2,
+            dot_y,
+            if is_hov { 2.6 } else { 2.1 },
             if is_hov {
                 [56, 189, 248, 255]
             } else {
                 [226, 232, 240, 180]
             },
         );
+    }
 
-        if hovered_idx == Some(idx) {
-            let lbl: String = item.name.chars().take(18).collect();
-            let lw = (lbl.len() as f32 * 6.8 + 16.0).max(52.0);
-            let tx = (cx - lw * 0.5).clamp(2.0, width as f32 - lw - 2.0);
-            buf.fill_rounded_rect(tx, 2.0, lw, 20.0, 6.0, tip_bg);
-            draw_text(&mut buf, bold, &lbl, tx + 8.0, 4.5, 11.5, tip_fg);
+    if let Some(tidx) = anim.tooltip_idx {
+        if anim.tooltip_alpha > 0.04 {
+            if let Some(item) = cfg.items.get(tidx) {
+                let cx = pad_x + (tidx as f32 + 0.5) * slot_w;
+                let lbl: String = item.name.chars().take(18).collect();
+                let lw = (lbl.len() as f32 * 6.8 + 16.0).max(52.0);
+                let tx = (cx - lw * 0.5).clamp(2.0, width as f32 - lw - 2.0);
+                let tip_y = if is_top { pill_y + dock_h + 6.0 } else { 4.0 };
+                buf.fill_rounded_rect(tx, tip_y, lw, 20.0, 6.0, tip_bg);
+                draw_text(&mut buf, bold, &lbl, tx + 8.0, tip_y + 2.5, 11.5, tip_fg);
+            }
         }
     }
 
     buf
+}
+
+/// Renders the macOS Floating Glass Dock into a premultiplied BGRA `PixelBuffer`.
+pub fn render_mac_dock(
+    cfg: &MacDockConfig,
+    fonts: &OverlayFonts,
+    light_mode: bool,
+    hovered_idx: Option<usize>,
+) -> PixelBuffer {
+    let n = cfg.items.len();
+    let mut scales = vec![1.0f32; n];
+    if let Some(h) = hovered_idx {
+        if cfg.magnification {
+            for (i, s) in scales.iter_mut().enumerate() {
+                *s = match h.abs_diff(i) {
+                    0 => 1.36,
+                    1 => 1.18,
+                    2 => 1.06,
+                    _ => 1.0,
+                };
+            }
+        }
+    }
+    let anim = DockAnimState {
+        scales,
+        bounce_offsets: vec![0.0; n],
+        hovered_idx,
+        tooltip_idx: hovered_idx,
+        tooltip_alpha: if hovered_idx.is_some() { 1.0 } else { 0.0 },
+    };
+    render_mac_dock_animated(cfg, fonts, light_mode, &anim)
 }
 
 pub fn app_group_dimensions(cfg: &AppGroupWidgetConfig) -> (u32, u32) {
@@ -279,12 +350,15 @@ pub fn app_group_dimensions(cfg: &AppGroupWidgetConfig) -> (u32, u32) {
     (w, h)
 }
 
-/// Renders a Custom Desktop App Group Widget (Fences / macOS App Library folder).
-pub fn render_app_group_buffer(
+/// Renders a Custom Desktop App Group Widget (Fences / macOS App Library folder)
+/// with optional hover highlight and click-launch pulse animation.
+pub fn render_app_group_buffer_animated(
     cfg: &AppGroupWidgetConfig,
     fonts: &OverlayFonts,
     preset: WidgetThemePreset,
     light_mode: bool,
+    hovered_idx: Option<usize>,
+    flash_idx: Option<(usize, f32)>,
 ) -> PixelBuffer {
     let s = cfg.scale.clamp(0.6, 2.0);
     let op = cfg.opacity.clamp(0.25, 1.0);
@@ -388,25 +462,61 @@ pub fn render_app_group_buffer(
         let cx = pad + col as f32 * cell_w;
         let cy = top_y + row as f32 * cell_h;
 
+        let is_hov = hovered_idx == Some(idx);
+        let flash_amp = flash_idx
+            .filter(|(fi, _)| *fi == idx)
+            .map(|(_, a)| a.clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        let cur_tile_bg = if flash_amp > 0.01 {
+            [
+                ar,
+                ag,
+                ab,
+                scale_alpha((44.0 + 70.0 * flash_amp).round() as u8, op),
+            ]
+        } else if is_hov {
+            [ar, ag, ab, scale_alpha(48, op)]
+        } else {
+            tile_bg
+        };
+
         buf.fill_rounded_rect(
             cx + 3.0 * s,
             cy,
             cell_w - 6.0 * s,
             cell_h - 6.0 * s,
             10.0 * s,
-            tile_bg,
+            cur_tile_bg,
         );
-        let ix = (cx + (cell_w - icon_sz as f32) * 0.5).round() as i32;
-        let iy = (cy + 6.0 * s).round() as i32;
-        if let Some((iw, ih, rgba)) =
-            extract_file_icon_rgba(&item.target_path, item.custom_icon_path.as_deref(), icon_sz)
-        {
+        if is_hov || flash_amp > 0.01 {
+            buf.stroke_rounded_rect(
+                cx + 3.0 * s,
+                cy,
+                cell_w - 6.0 * s,
+                cell_h - 6.0 * s,
+                10.0 * s,
+                1.2 * s,
+                [ar, ag, ab, scale_alpha(180, op)],
+            );
+        }
+        let draw_icon_sz = if is_hov {
+            (icon_sz + 4).min(76)
+        } else {
+            icon_sz
+        };
+        let ix = (cx + (cell_w - draw_icon_sz as f32) * 0.5).round() as i32;
+        let iy = (cy + 6.0 * s - if is_hov { 2.0 * s } else { 0.0 }).round() as i32;
+        if let Some((iw, ih, rgba)) = extract_file_icon_rgba(
+            &item.target_path,
+            item.custom_icon_path.as_deref(),
+            draw_icon_sz,
+        ) {
             blit_rgba_rounded(
                 &mut buf,
                 ix,
                 iy,
-                icon_sz,
-                icon_sz,
+                draw_icon_sz,
+                draw_icon_sz,
                 iw,
                 ih,
                 &rgba,
@@ -427,6 +537,16 @@ pub fn render_app_group_buffer(
     }
 
     buf
+}
+
+/// Renders a Custom Desktop App Group Widget (Fences / macOS App Library folder).
+pub fn render_app_group_buffer(
+    cfg: &AppGroupWidgetConfig,
+    fonts: &OverlayFonts,
+    preset: WidgetThemePreset,
+    light_mode: bool,
+) -> PixelBuffer {
+    render_app_group_buffer_animated(cfg, fonts, preset, light_mode, None, None)
 }
 
 #[cfg(windows)]
@@ -472,7 +592,11 @@ mod platform {
         grid_size: i32,
         targets: Vec<String>,
         hovered_dock_idx: Option<usize>,
+        clicked_dock_idx: Option<usize>,
         dock_hover_dirty: bool,
+        hovered_group_idx: Option<usize>,
+        clicked_group_idx: Option<usize>,
+        group_hover_dirty: bool,
         tracking_leave: bool,
         moved_groups: Arc<Mutex<Vec<(String, i32, i32)>>>,
         actions: Arc<Mutex<Vec<ShellAction>>>,
@@ -494,6 +618,15 @@ mod platform {
         fonts: OverlayFonts,
         taskbar_hidden_by_us: bool,
         restore_taskbar_on_exit: bool,
+        dock_scales: Vec<f32>,
+        dock_bounce_t: Vec<f32>,
+        dock_tooltip_alpha: f32,
+        dock_tooltip_idx: Option<usize>,
+        dock_slide: f32,
+        top_bar_slide: f32,
+        group_flash: HashMap<String, (usize, f32)>,
+        last_anim_instant: std::time::Instant,
+        animating: bool,
     }
 
     impl Default for DesktopShellManager {
@@ -514,6 +647,15 @@ mod platform {
                 fonts: OverlayFonts::load_system(),
                 taskbar_hidden_by_us: false,
                 restore_taskbar_on_exit: true,
+                dock_scales: Vec::new(),
+                dock_bounce_t: Vec::new(),
+                dock_tooltip_alpha: 0.0,
+                dock_tooltip_idx: None,
+                dock_slide: 1.0,
+                top_bar_slide: 1.0,
+                group_flash: HashMap::new(),
+                last_anim_instant: std::time::Instant::now(),
+                animating: false,
             }
         }
 
@@ -548,37 +690,269 @@ mod platform {
             Vec::new()
         }
 
-        pub fn refresh_dock_if_hovered(&mut self, settings: &WidgetOverlaySettings) {
-            if !settings.mac_dock.enabled {
-                return;
-            }
-            let Some(win) = self.dock.as_mut() else {
-                return;
-            };
-            let (dirty, hovered) = unsafe {
-                if win.user_data_ptr.is_null() || !(*win.user_data_ptr).dock_hover_dirty {
-                    (false, None)
+        pub fn is_animating(&self) -> bool {
+            self.animating
+        }
+
+        fn dock_target_xy(
+            settings: &WidgetOverlaySettings,
+            screen_w: i32,
+            screen_h: i32,
+            buf_w: u32,
+            buf_h: u32,
+            slide: f32,
+        ) -> (i32, i32) {
+            let dx = ((screen_w - buf_w as i32) / 2).max(0);
+            let eased = ease_out_cubic(slide);
+            let dy = if settings.mac_dock.position == MacDockPosition::Top {
+                let base_y = if settings.mac_top_bar.enabled {
+                    settings.mac_top_bar.height.clamp(24, 40) as i32 + 4
                 } else {
-                    (*win.user_data_ptr).dock_hover_dirty = false;
-                    (true, (*win.user_data_ptr).hovered_dock_idx)
-                }
+                    6
+                };
+                let slide_y = ((1.0 - eased) * -(buf_h as f32 + base_y as f32)).round() as i32;
+                base_y + slide_y
+            } else {
+                let base_y = (screen_h - buf_h as i32 - 8).max(0);
+                let slide_y = ((1.0 - eased) * (buf_h as f32 + 12.0)).round() as i32;
+                base_y + slide_y
             };
-            if !dirty {
-                return;
+            (dx, dy)
+        }
+
+        fn build_dock_anim_state(
+            scales: &[f32],
+            bounce_t: &[f32],
+            tooltip_idx: Option<usize>,
+            tooltip_alpha: f32,
+            hovered: Option<usize>,
+        ) -> DockAnimState {
+            let bounce_offsets = bounce_t
+                .iter()
+                .map(|&t| t * ((1.0 - t) * std::f32::consts::PI * 2.0).sin().abs() * 14.0)
+                .collect();
+            DockAnimState {
+                scales: scales.to_vec(),
+                bounce_offsets,
+                hovered_idx: hovered,
+                tooltip_idx,
+                tooltip_alpha,
             }
+        }
+
+        pub fn tick_animations(
+            &mut self,
+            settings: &WidgetOverlaySettings,
+            stats: &SystemStats,
+        ) -> bool {
+            let now = std::time::Instant::now();
+            let dt = now
+                .saturating_duration_since(self.last_anim_instant)
+                .as_secs_f32()
+                .clamp(0.001, 0.08);
+            self.last_anim_instant = now;
+
+            let mut any_moving = false;
             let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
             let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
-            let buf = render_mac_dock(
-                &settings.mac_dock,
-                &self.fonts,
-                settings.light_mode,
-                hovered,
-            );
-            let dx = ((screen_w - buf.width as i32) / 2).max(0);
-            let dy = (screen_h - buf.height as i32 - 8).max(0);
-            win.last_x = dx;
-            win.last_y = dy;
-            present_layered_buffer(win.hwnd, dx, dy, &buf);
+
+            // 1. Top Bar slide-in animation
+            if settings.mac_top_bar.enabled {
+                if let Some(win) = self.top_bar.as_ref() {
+                    if self.top_bar_slide < 1.0 {
+                        self.top_bar_slide = (self.top_bar_slide + dt * 3.8).min(1.0);
+                        let buf = render_mac_top_bar(
+                            &settings.mac_top_bar,
+                            stats,
+                            &self.fonts,
+                            screen_w as u32,
+                            settings.light_mode,
+                        );
+                        let slide_y = ((1.0 - ease_out_cubic(self.top_bar_slide))
+                            * -(buf.height as f32))
+                            .round() as i32;
+                        present_layered_buffer(win.hwnd, 0, slide_y, &buf);
+                        if self.top_bar_slide < 1.0 {
+                            any_moving = true;
+                        }
+                    }
+                }
+            }
+
+            // 2. Dock spring wave, bounce, tooltip fade, & slide-in
+            if settings.mac_dock.enabled {
+                if let Some(win) = self.dock.as_mut() {
+                    let n = settings.mac_dock.items.len();
+                    if self.dock_scales.len() != n {
+                        self.dock_scales.resize(n, 1.0);
+                    }
+                    if self.dock_bounce_t.len() != n {
+                        self.dock_bounce_t.resize(n, 0.0);
+                    }
+
+                    let (hovered, clicked) = unsafe {
+                        if win.user_data_ptr.is_null() {
+                            (None, None)
+                        } else {
+                            (*win.user_data_ptr).dock_hover_dirty = false;
+                            let h = (*win.user_data_ptr).hovered_dock_idx;
+                            let c = (*win.user_data_ptr).clicked_dock_idx.take();
+                            (h, c)
+                        }
+                    };
+                    if let Some(ci) = clicked {
+                        if let Some(slot) = self.dock_bounce_t.get_mut(ci) {
+                            *slot = 1.0;
+                        }
+                    }
+
+                    let mut dock_dirty = false;
+                    if self.dock_slide < 1.0 {
+                        self.dock_slide = (self.dock_slide + dt * 3.8).min(1.0);
+                        dock_dirty = true;
+                        if self.dock_slide < 1.0 {
+                            any_moving = true;
+                        }
+                    }
+
+                    let smooth = 1.0 - (-dt * 18.0).exp();
+                    for i in 0..n {
+                        let target = if let Some(h) = hovered {
+                            if settings.mac_dock.magnification {
+                                match h.abs_diff(i) {
+                                    0 => 1.36,
+                                    1 => 1.18,
+                                    2 => 1.06,
+                                    _ => 1.0,
+                                }
+                            } else {
+                                1.0
+                            }
+                        } else {
+                            1.0
+                        };
+                        let cur = &mut self.dock_scales[i];
+                        if (*cur - target).abs() > 0.004 {
+                            *cur += (target - *cur) * smooth;
+                            if (*cur - target).abs() <= 0.004 {
+                                *cur = target;
+                            } else {
+                                any_moving = true;
+                            }
+                            dock_dirty = true;
+                        } else if (*cur - target).abs() > 0.0 {
+                            *cur = target;
+                            dock_dirty = true;
+                        }
+
+                        let bt = &mut self.dock_bounce_t[i];
+                        if *bt > 0.0 {
+                            *bt = (*bt - dt * 1.6).max(0.0);
+                            dock_dirty = true;
+                            if *bt > 0.0 {
+                                any_moving = true;
+                            }
+                        }
+                    }
+
+                    if let Some(h) = hovered {
+                        self.dock_tooltip_idx = Some(h);
+                        if self.dock_tooltip_alpha < 1.0 {
+                            self.dock_tooltip_alpha = (self.dock_tooltip_alpha + dt * 7.0).min(1.0);
+                            dock_dirty = true;
+                            if self.dock_tooltip_alpha < 1.0 {
+                                any_moving = true;
+                            }
+                        }
+                    } else if self.dock_tooltip_alpha > 0.0 {
+                        self.dock_tooltip_alpha = (self.dock_tooltip_alpha - dt * 7.0).max(0.0);
+                        dock_dirty = true;
+                        if self.dock_tooltip_alpha <= 0.0 {
+                            self.dock_tooltip_idx = None;
+                        } else {
+                            any_moving = true;
+                        }
+                    }
+
+                    if dock_dirty {
+                        let anim = Self::build_dock_anim_state(
+                            &self.dock_scales,
+                            &self.dock_bounce_t,
+                            self.dock_tooltip_idx,
+                            self.dock_tooltip_alpha,
+                            hovered,
+                        );
+                        let buf = render_mac_dock_animated(
+                            &settings.mac_dock,
+                            &self.fonts,
+                            settings.light_mode,
+                            &anim,
+                        );
+                        let (dx, dy) = Self::dock_target_xy(
+                            settings,
+                            screen_w,
+                            screen_h,
+                            buf.width,
+                            buf.height,
+                            self.dock_slide,
+                        );
+                        win.last_x = dx;
+                        win.last_y = dy;
+                        present_layered_buffer(win.hwnd, dx, dy, &buf);
+                    }
+                }
+            }
+
+            // 3. App Group hover + click flash animation
+            for grp in &settings.app_groups {
+                if !grp.enabled {
+                    continue;
+                }
+                let Some(win) = self.groups.get_mut(&grp.id) else {
+                    continue;
+                };
+                let (hover_dirty, hovered, clicked) = unsafe {
+                    if win.user_data_ptr.is_null() {
+                        (false, None, None)
+                    } else {
+                        let hd = (*win.user_data_ptr).group_hover_dirty;
+                        (*win.user_data_ptr).group_hover_dirty = false;
+                        let h = (*win.user_data_ptr).hovered_group_idx;
+                        let c = (*win.user_data_ptr).clicked_group_idx.take();
+                        (hd, h, c)
+                    }
+                };
+                if let Some(ci) = clicked {
+                    self.group_flash.insert(grp.id.clone(), (ci, 1.0));
+                }
+                let mut flash_dirty = false;
+                let mut active_flash = None;
+                if let Some((fi, amp)) = self.group_flash.get_mut(&grp.id) {
+                    *amp = (*amp - dt * 3.2).max(0.0);
+                    flash_dirty = true;
+                    if *amp > 0.0 {
+                        active_flash = Some((*fi, *amp));
+                        any_moving = true;
+                    }
+                }
+                if active_flash.is_none() && flash_dirty {
+                    self.group_flash.remove(&grp.id);
+                }
+                if hover_dirty || flash_dirty {
+                    let buf = render_app_group_buffer_animated(
+                        grp,
+                        &self.fonts,
+                        settings.theme_preset,
+                        settings.light_mode,
+                        hovered,
+                        active_flash,
+                    );
+                    present_layered_buffer(win.hwnd, grp.x, grp.y, &buf);
+                }
+            }
+
+            self.animating = any_moving;
+            any_moving
         }
 
         pub fn sync(
@@ -604,6 +978,8 @@ mod platform {
             // 1. macOS Top Menu Bar
             if settings.mac_top_bar.enabled && !fullscreen_active {
                 if self.top_bar.is_none() {
+                    self.top_bar_slide = 0.0;
+                    self.animating = true;
                     self.top_bar = create_shell_win(
                         ShellWindowKind::TopBar,
                         0,
@@ -627,21 +1003,25 @@ mod platform {
                         screen_w,
                         settings.light_mode,
                     );
-                    present_layered_buffer(win.hwnd, 0, 0, &buf);
+                    let slide_y = ((1.0 - ease_out_cubic(self.top_bar_slide))
+                        * -(buf.height as f32))
+                        .round() as i32;
+                    present_layered_buffer(win.hwnd, 0, slide_y, &buf);
                     unsafe {
                         let _ = ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
                         let _ = SetWindowPos(
                             win.hwnd,
                             HWND_TOPMOST,
                             0,
+                            slide_y,
                             0,
                             0,
-                            0,
-                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                            SWP_NOACTIVATE | SWP_NOSIZE,
                         );
                     }
                 }
             } else if let Some(win) = self.top_bar.take() {
+                self.top_bar_slide = 0.0;
                 unsafe {
                     let _ = DestroyWindow(win.hwnd);
                 }
@@ -655,7 +1035,16 @@ mod platform {
                     .iter()
                     .map(|i| i.target_path.clone())
                     .collect();
+                let n = targets.len();
+                if self.dock_scales.len() != n {
+                    self.dock_scales.resize(n, 1.0);
+                }
+                if self.dock_bounce_t.len() != n {
+                    self.dock_bounce_t.resize(n, 0.0);
+                }
                 if self.dock.is_none() {
+                    self.dock_slide = 0.0;
+                    self.animating = true;
                     self.dock = create_shell_win(
                         ShellWindowKind::Dock,
                         0,
@@ -682,14 +1071,27 @@ mod platform {
                             None
                         }
                     };
-                    let buf = render_mac_dock(
+                    let anim = Self::build_dock_anim_state(
+                        &self.dock_scales,
+                        &self.dock_bounce_t,
+                        self.dock_tooltip_idx,
+                        self.dock_tooltip_alpha,
+                        hovered,
+                    );
+                    let buf = render_mac_dock_animated(
                         &settings.mac_dock,
                         &self.fonts,
                         settings.light_mode,
-                        hovered,
+                        &anim,
                     );
-                    let dx = ((screen_w as i32 - buf.width as i32) / 2).max(0);
-                    let dy = (screen_h as i32 - buf.height as i32 - 8).max(0);
+                    let (dx, dy) = Self::dock_target_xy(
+                        settings,
+                        screen_w as i32,
+                        screen_h as i32,
+                        buf.width,
+                        buf.height,
+                        self.dock_slide,
+                    );
                     win.last_x = dx;
                     win.last_y = dy;
                     present_layered_buffer(win.hwnd, dx, dy, &buf);
@@ -707,6 +1109,7 @@ mod platform {
                     }
                 }
             } else if let Some(win) = self.dock.take() {
+                self.dock_slide = 0.0;
                 unsafe {
                     let _ = DestroyWindow(win.hwnd);
                 }
@@ -740,7 +1143,7 @@ mod platform {
                     }
                 }
                 if let Some(win) = self.groups.get_mut(&grp.id) {
-                    unsafe {
+                    let hovered_grp = unsafe {
                         if !win.user_data_ptr.is_null() {
                             (*win.user_data_ptr).scale = grp.scale;
                             (*win.user_data_ptr).columns = grp.columns;
@@ -754,13 +1157,19 @@ mod platform {
                                 let next = if grp.locked { cur | bit } else { cur & !bit };
                                 SetWindowLongPtrW(win.hwnd, GWL_EXSTYLE, next);
                             }
+                            (*win.user_data_ptr).hovered_group_idx
+                        } else {
+                            None
                         }
-                    }
-                    let buf = render_app_group_buffer(
+                    };
+                    let flash = self.group_flash.get(&grp.id).copied();
+                    let buf = render_app_group_buffer_animated(
                         grp,
                         &self.fonts,
                         settings.theme_preset,
                         settings.light_mode,
+                        hovered_grp,
+                        flash,
                     );
                     present_layered_buffer(win.hwnd, grp.x, grp.y, &buf);
                     unsafe {
@@ -870,7 +1279,11 @@ mod platform {
                 grid_size: grid_size.max(4),
                 targets,
                 hovered_dock_idx: None,
+                clicked_dock_idx: None,
                 dock_hover_dirty: false,
+                hovered_group_idx: None,
+                clicked_group_idx: None,
+                group_hover_dirty: false,
                 tracking_leave: false,
                 moved_groups,
                 actions,
@@ -910,37 +1323,88 @@ mod platform {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ShellUserData;
         match msg {
             WM_MOUSEMOVE => {
-                if !ptr.is_null() && matches!((*ptr).kind, ShellWindowKind::Dock) {
-                    if !(*ptr).tracking_leave {
-                        let mut tme = TRACKMOUSEEVENT {
-                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE,
-                            hwndTrack: hwnd,
-                            dwHoverTime: 0,
-                        };
-                        let _ = TrackMouseEvent(&mut tme);
-                        (*ptr).tracking_leave = true;
-                    }
+                if !ptr.is_null() {
                     let lx = (lparam.0 & 0xFFFF) as i16 as f32;
-                    let slot_w = (*ptr).icon_size.clamp(32, 68) as f32 + 16.0;
-                    let idx = ((lx - 16.0) / slot_w).floor() as isize;
-                    let next = if idx >= 0 && (idx as usize) < (*ptr).targets.len() {
-                        Some(idx as usize)
-                    } else {
-                        None
-                    };
-                    if (*ptr).hovered_dock_idx != next {
-                        (*ptr).hovered_dock_idx = next;
-                        (*ptr).dock_hover_dirty = true;
+                    let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    match &(*ptr).kind {
+                        ShellWindowKind::Dock => {
+                            if !(*ptr).tracking_leave {
+                                let mut tme = TRACKMOUSEEVENT {
+                                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                    dwFlags: TME_LEAVE,
+                                    hwndTrack: hwnd,
+                                    dwHoverTime: 0,
+                                };
+                                let _ = TrackMouseEvent(&mut tme);
+                                (*ptr).tracking_leave = true;
+                            }
+                            let slot_w = (*ptr).icon_size.clamp(32, 68) as f32 + 16.0;
+                            let idx = ((lx - 16.0) / slot_w).floor() as isize;
+                            let next = if idx >= 0 && (idx as usize) < (*ptr).targets.len() {
+                                Some(idx as usize)
+                            } else {
+                                None
+                            };
+                            if (*ptr).hovered_dock_idx != next {
+                                (*ptr).hovered_dock_idx = next;
+                                (*ptr).dock_hover_dirty = true;
+                            }
+                        }
+                        ShellWindowKind::AppGroup(_) => {
+                            if !(*ptr).locked {
+                                if !(*ptr).tracking_leave {
+                                    let mut tme = TRACKMOUSEEVENT {
+                                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                        dwFlags: TME_LEAVE,
+                                        hwndTrack: hwnd,
+                                        dwHoverTime: 0,
+                                    };
+                                    let _ = TrackMouseEvent(&mut tme);
+                                    (*ptr).tracking_leave = true;
+                                }
+                                let s = (*ptr).scale.clamp(0.6, 2.0);
+                                let sx = lx / s;
+                                let sy = ly / s;
+                                let next = if sy >= 38.0 && sx >= 14.0 {
+                                    let cols = (*ptr).columns.clamp(2, 6) as usize;
+                                    let col = ((sx - 14.0) / 74.0).floor() as usize;
+                                    let row = ((sy - 38.0) / 74.0).floor() as usize;
+                                    let idx = row * cols + col;
+                                    if col < cols && idx < (*ptr).targets.len() {
+                                        Some(idx)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if (*ptr).hovered_group_idx != next {
+                                    (*ptr).hovered_group_idx = next;
+                                    (*ptr).group_hover_dirty = true;
+                                }
+                            }
+                        }
+                        ShellWindowKind::TopBar => {}
                     }
                 }
             }
             WM_MOUSELEAVE_MSG => {
-                if !ptr.is_null() && matches!((*ptr).kind, ShellWindowKind::Dock) {
+                if !ptr.is_null() {
                     (*ptr).tracking_leave = false;
-                    if (*ptr).hovered_dock_idx.is_some() {
-                        (*ptr).hovered_dock_idx = None;
-                        (*ptr).dock_hover_dirty = true;
+                    match &(*ptr).kind {
+                        ShellWindowKind::Dock => {
+                            if (*ptr).hovered_dock_idx.is_some() {
+                                (*ptr).hovered_dock_idx = None;
+                                (*ptr).dock_hover_dirty = true;
+                            }
+                        }
+                        ShellWindowKind::AppGroup(_) => {
+                            if (*ptr).hovered_group_idx.is_some() {
+                                (*ptr).hovered_group_idx = None;
+                                (*ptr).group_hover_dirty = true;
+                            }
+                        }
+                        ShellWindowKind::TopBar => {}
                     }
                 }
             }
@@ -954,6 +1418,7 @@ mod platform {
                             let idx = ((lx - 16.0) / slot_w).floor() as isize;
                             if idx >= 0 {
                                 if let Some(target) = (&(*ptr).targets).get(idx as usize) {
+                                    (*ptr).clicked_dock_idx = Some(idx as usize);
                                     if let Ok(mut q) = (*ptr).actions.lock() {
                                         q.push(ShellAction::Launch(target.clone()));
                                     }
@@ -985,6 +1450,7 @@ mod platform {
                                     if col < cols {
                                         let idx = row * cols + col;
                                         if let Some(target) = (&(*ptr).targets).get(idx) {
+                                            (*ptr).clicked_group_idx = Some(idx);
                                             if let Ok(mut q) = (*ptr).actions.lock() {
                                                 q.push(ShellAction::Launch(target.clone()));
                                             }
@@ -1062,7 +1528,16 @@ mod platform {
         pub fn poll_shell_actions(&mut self) -> Vec<ShellAction> {
             Vec::new()
         }
-        pub fn refresh_dock_if_hovered(&mut self, _settings: &WidgetOverlaySettings) {}
+        pub fn is_animating(&self) -> bool {
+            false
+        }
+        pub fn tick_animations(
+            &mut self,
+            _settings: &WidgetOverlaySettings,
+            _stats: &SystemStats,
+        ) -> bool {
+            false
+        }
         pub fn sync(
             &mut self,
             _settings: &WidgetOverlaySettings,
@@ -1098,9 +1573,19 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
+        assert_eq!(dock_cfg.position, MacDockPosition::Top);
         let dock_buf = render_mac_dock(&dock_cfg, &fonts, false, Some(1));
         assert!(dock_buf.width > 200);
         assert!(dock_buf.height > 60);
+
+        let dock_bottom_cfg = MacDockConfig {
+            enabled: true,
+            position: MacDockPosition::Bottom,
+            ..Default::default()
+        };
+        let dock_bottom_buf = render_mac_dock(&dock_bottom_cfg, &fonts, false, Some(1));
+        assert_eq!(dock_buf.width, dock_bottom_buf.width);
+        assert_eq!(dock_buf.height, dock_bottom_buf.height);
 
         let bar_cfg = MacTopBarConfig {
             enabled: true,

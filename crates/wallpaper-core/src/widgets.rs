@@ -328,10 +328,20 @@ pub fn default_mac_dock_items() -> Vec<AppShortcutEntry> {
     ]
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MacDockPosition {
+    #[default]
+    Top,
+    Bottom,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MacDockConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub position: MacDockPosition,
     #[serde(default = "default_dock_icon_size")]
     pub icon_size: u32,
     #[serde(default = "default_dock_opacity")]
@@ -349,6 +359,7 @@ impl Default for MacDockConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            position: MacDockPosition::Top,
             icon_size: 46,
             opacity: 0.88,
             magnification: true,

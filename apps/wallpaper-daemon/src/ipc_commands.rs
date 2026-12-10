@@ -1314,9 +1314,12 @@ pub(super) fn dispatch_ipc(
             widgets_config.mac_dock.enabled = enabled;
             widgets_config.mac_top_bar.enabled = enabled;
             if enabled {
+                widgets_config.mac_dock.position = wallpaper_core::MacDockPosition::Top;
+                widgets_config.mac_dock.hide_windows_taskbar = true;
                 let _ = wallpaper_windows::set_desktop_icons_hidden(true);
                 icon_policy.daemon_hid_icons = true;
             } else {
+                widgets_config.mac_dock.hide_windows_taskbar = false;
                 let _ = wallpaper_windows::set_desktop_icons_hidden(false);
                 icon_policy.daemon_hid_icons = false;
             }
