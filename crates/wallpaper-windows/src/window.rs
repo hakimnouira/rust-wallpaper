@@ -37,10 +37,10 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsWindow,
         RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE,
-        GWL_STYLE, HWND_BOTTOM, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-        SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT,
-        WM_SETFOCUS, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        GWL_STYLE, HWND_BOTTOM, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND,
+        WM_MOUSEACTIVATE, WM_PAINT, WM_SETFOCUS, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+        WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     };
 
     const WINDOW_CLASS_NAME: PCWSTR = w!("RustWallpaperWindow");
@@ -541,10 +541,19 @@ mod platform {
             }
         }
 
-        /// Shows the wallpaper window.
+        /// Shows the wallpaper window while preserving its Z-order behind desktop icons.
         pub fn show(&self) {
             unsafe {
-                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    self.effective_insert_after(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
         }
 

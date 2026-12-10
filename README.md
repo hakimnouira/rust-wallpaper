@@ -135,13 +135,13 @@ graph TD
 
 ### Option 1: One-Click Windows Installer (Recommended)
 
-1. Download [**`RustWallpaper-0.5.1-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.1/RustWallpaper-0.5.1-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v0.5.1).
-2. Double-click `RustWallpaper-0.5.1-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard.
+1. Download [**`RustWallpaper-0.5.2-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.2/RustWallpaper-0.5.2-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v0.5.2).
+2. Double-click `RustWallpaper-0.5.2-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard.
 3. Launch **Rust Wallpaper** from your Start Menu or Desktop shortcut!
 
 ### Option 2: Portable Mode
 
-Download and extract [**`RustWallpaper-0.5.1-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.1/RustWallpaper-0.5.1-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
+Download and extract [**`RustWallpaper-0.5.2-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.2/RustWallpaper-0.5.2-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
 
 ---
 

@@ -249,7 +249,13 @@ impl WallpaperManager {
                         "Existing wallpaper window has become invalid or stale; reconciling player and window"
                     );
 
-                    // Reconcile MPV player associated with this stale monitor
+                    // Reconcile MPV / scene / web players associated with this stale monitor
+                    if let Some(mut scene) = self.scene_players.remove(&dev) {
+                        scene.stop();
+                    }
+                    if let Some(mut web) = self.web_players.remove(&dev) {
+                        let _ = web.stop();
+                    }
                     let has_player = self.players.contains_key(&dev);
                     if has_player {
                         self.record_lifecycle_event(&format!("player_stop_attempt:{dev}"));
@@ -422,6 +428,12 @@ impl WallpaperManager {
             for dev in disconnected_devs {
                 info!(device = %dev, "Display disconnected: stopping video player and reconciling window");
 
+                if let Some(mut scene) = self.scene_players.remove(&dev) {
+                    scene.stop();
+                }
+                if let Some(mut web) = self.web_players.remove(&dev) {
+                    let _ = web.stop();
+                }
                 let has_player = self.players.contains_key(&dev);
                 if has_player {
                     self.record_lifecycle_event(&format!("player_stop_attempt:{dev}"));
@@ -561,6 +573,9 @@ impl WallpaperManager {
         if let Some(mut existing_web) = self.web_players.remove(device) {
             let _ = existing_web.stop();
         }
+        if let Some(mut existing_scene) = self.scene_players.remove(device) {
+            existing_scene.stop();
+        }
         if self.static_players.remove(device).is_some() {
             if let Some(win) = self.windows.get_mut(device) {
                 win.clear_static_image();
@@ -674,6 +689,7 @@ impl WallpaperManager {
                 );
             }
         }
+        win.show();
 
         self.players.insert(device.to_string(), player);
         self.active_sources

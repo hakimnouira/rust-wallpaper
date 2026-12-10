@@ -37,9 +37,9 @@ use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY
 use windows::Win32::System::Threading::{GetCurrentProcess, CREATE_NO_WINDOW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExA, DefWindowProcA, DestroyWindow, GetCursorPos, MoveWindow, RegisterClassExA,
-    SetWindowPos, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, WNDCLASSEXA, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DISABLED, WS_POPUP,
-    WS_VISIBLE,
+    SetWindowPos, ShowWindow, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, HWND_BOTTOM, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, WNDCLASSEXA, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_DISABLED, WS_POPUP, WS_VISIBLE,
 };
 
 const SCENE_GL_CLASS: PCSTR = s!("RustWallpaperSceneGL");
@@ -389,7 +389,9 @@ impl NativeScenePlayer {
         }
         if self.child_hwnd_raw != 0 {
             unsafe {
-                let _ = DestroyWindow(HWND(self.child_hwnd_raw as *mut std::ffi::c_void));
+                let hwnd = HWND(self.child_hwnd_raw as *mut std::ffi::c_void);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = DestroyWindow(hwnd);
             }
             self.child_hwnd_raw = 0;
         }
