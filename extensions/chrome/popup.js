@@ -22,17 +22,24 @@ document.addEventListener("DOMContentLoaded", async () => {
   const globalOverlayToggle = document.getElementById("globalOverlayToggle");
   const siteOverlayToggle = document.getElementById("siteOverlayToggle");
   const autoImportZipToggle = document.getElementById("autoImportZipToggle");
+  const autoImportIconPacksToggle = document.getElementById("autoImportIconPacksToggle");
   const deleteZipAfterImportToggle = document.getElementById("deleteZipAfterImportToggle");
+  const iconPackCard = document.getElementById("iconPackCard");
+  const iconPackTitle = document.getElementById("iconPackTitle");
+  const importIconPackBtn = document.getElementById("importIconPackBtn");
+  const iconPackFeedback = document.getElementById("iconPackFeedback");
   const siteHostLabel = document.getElementById("siteHostLabel");
   const historyList = document.getElementById("historyList");
   const clearHistoryBtn = document.getElementById("clearHistoryBtn");
 
   let activeHostname = "";
+  let activeIconPackInfo = null;
   let currentSettings = {
     hoverBadgesEnabled: true,
     disabledHosts: [],
     targetMonitor: "all",
     autoImportZipDownloads: true,
+    autoImportIconPacks: true,
     deleteZipAfterImport: false,
   };
 
@@ -77,6 +84,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       autoImportZipToggle.checked =
         currentSettings.autoImportZipDownloads !== undefined
           ? Boolean(currentSettings.autoImportZipDownloads)
+          : true;
+    }
+    if (autoImportIconPacksToggle) {
+      autoImportIconPacksToggle.checked =
+        currentSettings.autoImportIconPacks !== undefined
+          ? Boolean(currentSettings.autoImportIconPacks)
           : true;
     }
     if (deleteZipAfterImportToggle) {
@@ -176,35 +189,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     } catch (_) {}
   });
 
-  if (autoImportZipToggle) {
-    autoImportZipToggle.addEventListener("change", async () => {
-      const enabled = autoImportZipToggle.checked;
+  if (autoImportIconPacksToggle) {
+    autoImportIconPacksToggle.addEventListener("change", async () => {
+      const enabled = autoImportIconPacksToggle.checked;
       try {
         const res = await chrome.runtime.sendMessage({
           action: "UPDATE_SETTINGS",
-          settings: { autoImportZipDownloads: enabled },
+          settings: { autoImportIconPacks: enabled },
         });
         if (res && res.success && res.settings) {
           currentSettings = res.settings;
         } else {
-          currentSettings.autoImportZipDownloads = enabled;
-        }
-      } catch (_) {}
-    });
-  }
-
-  if (deleteZipAfterImportToggle) {
-    deleteZipAfterImportToggle.addEventListener("change", async () => {
-      const enabled = deleteZipAfterImportToggle.checked;
-      try {
-        const res = await chrome.runtime.sendMessage({
-          action: "UPDATE_SETTINGS",
-          settings: { deleteZipAfterImport: enabled },
-        });
-        if (res && res.success && res.settings) {
-          currentSettings = res.settings;
-        } else {
-          currentSettings.deleteZipAfterImport = enabled;
+          currentSettings.autoImportIconPacks = enabled;
         }
       } catch (_) {}
     });
@@ -517,6 +513,135 @@ document.addEventListener("DOMContentLoaded", async () => {
     } catch (_) {}
   });
 
+  // --- Icon Pack Page Card ---
+
+  function isFallbackIconPackUrl(rawUrl) {
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      const path = parsed.pathname.toLowerCase();
+      if (host.includes("vsthemes.org") && path.includes("/icon/")) return true;
+      if (host.includes("icon-icons.com")) return true;
+      if (host.includes("icons8.com")) return true;
+      if (host.includes("flaticon.com")) return true;
+      if (host.includes("deviantart.com") && path.includes("icon")) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  async function detectActiveIconPackPage(activeTab) {
+    if (!iconPackCard || !activeTab || !activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
+      return;
+    }
+
+    let info = null;
+    if (typeof activeTab.id === "number") {
+      try {
+        const res = await chrome.tabs.sendMessage(activeTab.id, {
+          action: "CHECK_ICON_PACK_PAGE",
+        });
+        if (res && res.isIconPackPage) {
+          info = {
+            tabId: activeTab.id,
+            pageUrl: activeTab.url,
+            archiveUrl: res.archiveUrl || null,
+            title: res.title || activeTab.title || "Icon Pack",
+          };
+        }
+      } catch (_) {}
+    }
+
+    if (!info && isFallbackIconPackUrl(activeTab.url)) {
+      info = {
+        tabId: activeTab.id ?? null,
+        pageUrl: activeTab.url,
+        archiveUrl: null,
+        title: activeTab.title || "Icon Pack",
+      };
+    }
+
+    if (info) {
+      activeIconPackInfo = info;
+      if (iconPackTitle) {
+        iconPackTitle.textContent = info.title;
+      }
+      iconPackCard.style.display = "block";
+    }
+  }
+
+  if (importIconPackBtn) {
+    importIconPackBtn.addEventListener("click", async () => {
+      if (!activeIconPackInfo) return;
+      importIconPackBtn.disabled = true;
+      if (iconPackFeedback) {
+        iconPackFeedback.textContent = "Importing icon pack...";
+        iconPackFeedback.className = "msg-feedback";
+      }
+
+      try {
+        let res = null;
+        if (activeIconPackInfo.archiveUrl) {
+          res = await chrome.runtime.sendMessage({
+            action: "IMPORT_ICON_PACK_URL",
+            url: activeIconPackInfo.archiveUrl,
+            page_url: activeIconPackInfo.pageUrl,
+            title: activeIconPackInfo.title,
+          });
+        } else if (typeof activeIconPackInfo.tabId === "number") {
+          try {
+            const tabRes = await chrome.tabs.sendMessage(activeIconPackInfo.tabId, {
+              action: "TRIGGER_ICON_PACK_IMPORT",
+            });
+            if (tabRes && tabRes.method === "download" && tabRes.success) {
+              if (iconPackFeedback) {
+                iconPackFeedback.textContent = "Download started — will auto-import on completion.";
+                iconPackFeedback.className = "msg-feedback success";
+              }
+              return;
+            }
+            res = (tabRes && tabRes.response) || tabRes;
+          } catch (_) {
+            res = await chrome.runtime.sendMessage({
+              action: "IMPORT_ICON_PACK_URL",
+              url: activeIconPackInfo.pageUrl,
+              page_url: activeIconPackInfo.pageUrl,
+              title: activeIconPackInfo.title,
+            });
+          }
+        }
+
+        if (res && res.success) {
+          const packName = (res.data && res.data.name) || activeIconPackInfo.title;
+          const count =
+            res.data && typeof res.data.icon_count === "number" ? res.data.icon_count : 0;
+          if (iconPackFeedback) {
+            iconPackFeedback.textContent = `Imported ${packName} (${count} icons)`;
+            iconPackFeedback.className = "msg-feedback success";
+          }
+        } else if (res && res.daemonOffline) {
+          setDaemonStatus(false);
+          if (iconPackFeedback) {
+            iconPackFeedback.textContent = "RustWallpaper desktop app is offline.";
+            iconPackFeedback.className = "msg-feedback error";
+          }
+        } else {
+          if (iconPackFeedback) {
+            iconPackFeedback.textContent = (res && res.error) || "Failed to import icon pack.";
+            iconPackFeedback.className = "msg-feedback error";
+          }
+        }
+      } catch (_) {
+        if (iconPackFeedback) {
+          iconPackFeedback.textContent = "Error contacting RustWallpaper bridge.";
+          iconPackFeedback.className = "msg-feedback error";
+        }
+      } finally {
+        importIconPackBtn.disabled = false;
+      }
+    });
+  }
+
   // --- Live Updates & Initial Load ---
 
   chrome.runtime.onMessage.addListener((message) => {
@@ -536,6 +661,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       ) {
         urlInput.value = activeTab.url;
       }
+      await detectActiveIconPackPage(activeTab);
     }
   } catch (_) {}
 

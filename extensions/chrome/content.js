@@ -138,7 +138,7 @@
 
   function removeAllBadges() {
     const badges = document.querySelectorAll(
-      `.${BADGE_CLASS}, #RustWallpaperSteamBtn, #RustWallpaperPinterestBtn`
+      `.${BADGE_CLASS}, #RustWallpaperSteamBtn, #RustWallpaperPinterestBtn, #RustWallpaperIconPackBtn`
     );
     badges.forEach((el) => el.remove());
 
@@ -1210,6 +1210,25 @@
       return false;
     }
 
+    if (message.action === "CHECK_ICON_PACK_PAGE") {
+      const archiveLink = findDirectIconPackArchiveLink();
+      sendResponse({
+        isIconPackPage: isIconPackPage(),
+        archiveUrl: archiveLink ? archiveLink.href : null,
+        title: deriveIconPackPageTitle(),
+      });
+      return false;
+    }
+
+    if (message.action === "TRIGGER_ICON_PACK_IMPORT") {
+      void (async () => {
+        const btn = document.getElementById("RustWallpaperIconPackBtn");
+        const result = await triggerIconPackImport(btn);
+        sendResponse(result);
+      })();
+      return true;
+    }
+
     return false;
   });
 
@@ -1334,6 +1353,199 @@
     anchor.parentElement.insertBefore(btn, anchor.nextSibling);
   }
 
+  // --- Icon Pack Page Detection & 1-Click Import ---
+
+  const ICON_PACK_ARCHIVE_RE = /\.(zip|rar|7z)(\?.*)?$/i;
+
+  function createIconPackSvg(size = 16) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "rust-wp-icon");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+
+    const rects = [
+      [3, 3, 7, 7],
+      [14, 3, 7, 7],
+      [14, 14, 7, 7],
+      [3, 14, 7, 7],
+    ];
+    for (const [x, y, w, h] of rects) {
+      const r = document.createElementNS(SVG_NS, "rect");
+      r.setAttribute("x", String(x));
+      r.setAttribute("y", String(y));
+      r.setAttribute("width", String(w));
+      r.setAttribute("height", String(h));
+      r.setAttribute("rx", "1.5");
+      svg.appendChild(r);
+    }
+    return svg;
+  }
+
+  function findDirectIconPackArchiveLink() {
+    const links = document.querySelectorAll("a[href]");
+    let fallback = null;
+    for (const a of links) {
+      if (!a.href || !/^https?:\/\//i.test(a.href)) continue;
+      if (!ICON_PACK_ARCHIVE_RE.test(a.href)) continue;
+      const text = (a.textContent || "").toLowerCase();
+      if (/icon|pack|download|ico|curs/i.test(`${a.href} ${text}`)) {
+        return a;
+      }
+      if (!fallback) fallback = a;
+    }
+    return fallback;
+  }
+
+  function findIconPackDownloadTrigger() {
+    const candidates = document.querySelectorAll(
+      "a[href*='download'], a.download-button, a.btn-download, a[download], button.download-button, button.btn-download, button[data-download]"
+    );
+    for (const el of candidates) {
+      if (el.id === "RustWallpaperIconPackBtn") continue;
+      if (el.offsetParent === null && el.tagName !== "A") continue;
+      return el;
+    }
+    return null;
+  }
+
+  function isIconPackPage() {
+    const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+    if (host.includes("vsthemes.org") && path.includes("/icon/")) return true;
+    if (host.includes("icon-icons.com")) return true;
+    if (host.includes("icons8.com")) return true;
+    if (host.includes("flaticon.com")) return true;
+    if (
+      host.includes("deviantart.com") &&
+      (path.includes("icon") || /\bicons?\b/i.test(document.title || ""))
+    ) {
+      return true;
+    }
+
+    if (
+      findDirectIconPackArchiveLink() &&
+      /\bicons?\b|icon[-_ ]?pack/i.test(`${document.title || ""} ${window.location.href}`)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function deriveIconPackPageTitle() {
+    const h1 = document.querySelector("h1, .entry-title");
+    const raw = (h1 && h1.textContent && h1.textContent.trim()) || document.title || "Icon Pack";
+    return (
+      raw
+        .replace(/\s*[-|–]\s*(vsthemes|deviantart|icons8|icon-icons|flaticon).*$/i, "")
+        .trim() || "Icon Pack"
+    );
+  }
+
+  async function triggerIconPackImport(btn = null) {
+    const archiveLink = findDirectIconPackArchiveLink();
+    const title = deriveIconPackPageTitle();
+
+    if (archiveLink && archiveLink.href) {
+      if (btn) showStatus(btn, "Importing...", null);
+      showToast("Importing icon pack into RustWallpaper...", "info");
+      try {
+        const response = await chrome.runtime.sendMessage({
+          action: "IMPORT_ICON_PACK_URL",
+          url: archiveLink.href,
+          page_url: window.location.href,
+          title,
+          fromPage: true,
+        });
+        if (response && response.success) {
+          if (btn) showStatus(btn, "Imported!", true);
+          return { success: true, method: "direct", response };
+        }
+        if (response && response.daemonOffline) {
+          if (btn) showStatus(btn, "App Offline", false);
+          daemonOnline = false;
+        } else if (btn) {
+          showStatus(btn, (response && response.error) || "Failed", false);
+        }
+        return { success: false, method: "direct", response };
+      } catch (_) {
+        if (btn) showStatus(btn, "Offline", false);
+        return { success: false, method: "direct" };
+      }
+    }
+
+    const dlTrigger = findIconPackDownloadTrigger();
+    if (dlTrigger) {
+      if (btn) showStatus(btn, "Downloading...", true);
+      showToast("Starting download — RustWallpaper will auto-import on completion.", "info");
+      dlTrigger.click();
+      return { success: true, method: "download" };
+    }
+
+    if (btn) showStatus(btn, "Importing...", null);
+    showToast("Sending icon pack page to RustWallpaper...", "info");
+    try {
+      const response = await chrome.runtime.sendMessage({
+        action: "IMPORT_ICON_PACK_URL",
+        url: window.location.href,
+        page_url: window.location.href,
+        title,
+        fromPage: true,
+      });
+      if (response && response.success) {
+        if (btn) showStatus(btn, "Imported!", true);
+        return { success: true, method: "page", response };
+      }
+      if (response && response.daemonOffline) {
+        if (btn) showStatus(btn, "App Offline", false);
+        daemonOnline = false;
+      } else if (btn) {
+        showStatus(btn, (response && response.error) || "Failed", false);
+      }
+      return { success: false, method: "page", response };
+    } catch (_) {
+      if (btn) showStatus(btn, "Offline", false);
+      return { success: false, method: "page" };
+    }
+  }
+
+  function scanIconPackPage() {
+    const existing = document.getElementById("RustWallpaperIconPackBtn");
+    if (!isBadgesAllowed() || !isIconPackPage()) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing || !document.body) return;
+
+    const btn = document.createElement("button");
+    btn.id = "RustWallpaperIconPackBtn";
+    btn.className = "rust-wp-icon-pack-btn";
+    btn.type = "button";
+    btn.title = "Import this icon pack into RustWallpaper";
+    btn.dataset.defaultLabel = "Import Icon Pack to RustWallpaper";
+
+    const svg = createIconPackSvg(16);
+    const label = document.createElement("span");
+    label.className = "rust-wp-label";
+    label.textContent = "Import Icon Pack to RustWallpaper";
+
+    btn.appendChild(svg);
+    btn.appendChild(label);
+
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void triggerIconPackImport(btn);
+    });
+
+    document.body.appendChild(btn);
+  }
+
   // --- Main Batched Scan ---
 
   async function scanAll() {
@@ -1353,6 +1565,7 @@
 
       scanDesktopHut();
       scanWallpaperSites();
+      scanIconPackPage();
       await scanSteamWorkshop();
       await scanPinterest();
       await scanTikTok();

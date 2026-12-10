@@ -8,6 +8,16 @@ fn open_folder(path: Option<std::path::PathBuf>) {
     let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
 }
 
+fn sanitize_hotkey_input(value: &mut String) {
+    if let Some(ch) = value.chars().rev().find(|c| c.is_ascii_alphanumeric()) {
+        let upper = ch.to_ascii_uppercase();
+        value.clear();
+        value.push(upper);
+    } else {
+        value.clear();
+    }
+}
+
 fn fullscreen_label(mode: FullscreenPauseMode) -> &'static str {
     match mode {
         FullscreenPauseMode::Never => "Never pause for windows",
@@ -31,7 +41,7 @@ impl DesktopApp {
         if let Some(error) = &snapshot.last_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
-        ui.small("Closing the window keeps Rust Wallpaper running in the notification area. Right-click its tray icon to show the app or fully quit.");
+        ui.small("Closing the window (X) quits both the UI and wallpaper daemon. Click 'Tray' in the top bar to keep Rust Wallpaper running in the notification area.");
         ui.horizontal(|ui| {
             if ui.button("Open logs").clicked() {
                 open_folder(wallpaper_daemon::logging::logs_dir());
@@ -39,10 +49,82 @@ impl DesktopApp {
             if ui.button("Open data folder").clicked() {
                 open_folder(wallpaper_daemon::logging::data_dir());
             }
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new("Quit Rust Wallpaper")
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(190, 48, 56)),
+                )
+                .on_hover_text("Stop the wallpaper daemon and exit the application completely")
+                .clicked()
+            {
+                self.quitting = true;
+                let tray = self.tray_icon.take();
+                initiate_full_shutdown(&self.shutdown_flag, tray);
+            }
         });
         if let Some(logs) = wallpaper_daemon::logging::logs_dir() {
             ui.small(format!("Logs: {}", logs.display()));
         }
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label("Resource Usage & Memory Control");
+        ui.small("Monitor live RAM & GPU texture footprint and trim working-set memory on demand.");
+        ui.add_space(4.0);
+        card_frame(&self.theme).show(ui, |ui| {
+            #[cfg(windows)]
+            let ui_ram_bytes = wallpaper_windows::get_current_process_ram_bytes();
+            #[cfg(not(windows))]
+            let ui_ram_bytes = 0_u64;
+            let players_ram_bytes: u64 = snapshot.players.iter().map(|p| p.memory_bytes).sum();
+
+            ui.columns(4, |cols| {
+                cols[0].small("Daemon RAM");
+                cols[0].strong(format_file_size(snapshot.daemon_ram_bytes));
+
+                cols[1].small("UI RAM");
+                cols[1].strong(format_file_size(ui_ram_bytes));
+
+                cols[2].small("Active Players RAM");
+                cols[2].strong(format_file_size(players_ram_bytes));
+
+                cols[3].small("Loaded GPU Textures");
+                cols[3].strong(format!(
+                    "{} ({})",
+                    self.textures.len(),
+                    format_file_size(self.current_cache_bytes as u64)
+                ));
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Trim RAM Now")
+                    .on_hover_text("Flush UI GPU textures, clear icon cache, and trim UI + daemon working sets")
+                    .clicked()
+                {
+                    self.textures.clear();
+                    self.current_cache_bytes = 0;
+                    self.visible_thumbnails.clear();
+                    widgets::clear_icon_pack_preview_textures();
+                    #[cfg(windows)]
+                    {
+                        wallpaper_windows::clear_icon_cache();
+                        wallpaper_windows::trim_process_working_set();
+                    }
+                    if snapshot.connected {
+                        self.send(Command::TrimMemory, "Trimmed UI & daemon memory…");
+                    } else {
+                        self.notice = "Trimmed UI memory and texture cache.".into();
+                    }
+                }
+                ui.small("Tip: Minimizing to Tray also flushes all UI GPU textures automatically.");
+            });
+        });
         ui.separator();
         ui.label("Performance profile (Fullscreen & Power Saving)");
         ui.horizontal(|ui| {
@@ -416,34 +498,70 @@ impl DesktopApp {
                 let mut hotkeys_changed = false;
                 ui.label("Next Wallpaper:");
                 ui.label("Alt +");
-                hotkeys_changed |= ui
-                    .add(egui::TextEdit::singleline(&mut self.hotkey_next_char).desired_width(24.0))
-                    .changed();
+                let next_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.hotkey_next_char).desired_width(24.0),
+                );
+                if next_resp.changed() {
+                    sanitize_hotkey_input(&mut self.hotkey_next_char);
+                    if !self.hotkey_next_char.is_empty() {
+                        hotkeys_changed = true;
+                    }
+                }
+                if next_resp.lost_focus() && self.hotkey_next_char.is_empty() {
+                    self.hotkey_next_char = "N".into();
+                    hotkeys_changed = true;
+                }
                 ui.add_space(12.0);
 
                 ui.label("Pause / Resume:");
                 ui.label("Alt +");
-                hotkeys_changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.hotkey_pause_char).desired_width(24.0),
-                    )
-                    .changed();
+                let pause_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.hotkey_pause_char).desired_width(24.0),
+                );
+                if pause_resp.changed() {
+                    sanitize_hotkey_input(&mut self.hotkey_pause_char);
+                    if !self.hotkey_pause_char.is_empty() {
+                        hotkeys_changed = true;
+                    }
+                }
+                if pause_resp.lost_focus() && self.hotkey_pause_char.is_empty() {
+                    self.hotkey_pause_char = "W".into();
+                    hotkeys_changed = true;
+                }
                 ui.add_space(12.0);
 
                 ui.label("Mute / Unmute:");
                 ui.label("Alt +");
-                hotkeys_changed |= ui
-                    .add(egui::TextEdit::singleline(&mut self.hotkey_mute_char).desired_width(24.0))
-                    .changed();
+                let mute_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.hotkey_mute_char).desired_width(24.0),
+                );
+                if mute_resp.changed() {
+                    sanitize_hotkey_input(&mut self.hotkey_mute_char);
+                    if !self.hotkey_mute_char.is_empty() {
+                        hotkeys_changed = true;
+                    }
+                }
+                if mute_resp.lost_focus() && self.hotkey_mute_char.is_empty() {
+                    self.hotkey_mute_char = "M".into();
+                    hotkeys_changed = true;
+                }
                 ui.add_space(12.0);
 
                 ui.label("Hide Icons:");
                 ui.label("Alt +");
-                hotkeys_changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.hotkey_icons_char).desired_width(24.0),
-                    )
-                    .changed();
+                let icons_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.hotkey_icons_char).desired_width(24.0),
+                );
+                if icons_resp.changed() {
+                    sanitize_hotkey_input(&mut self.hotkey_icons_char);
+                    if !self.hotkey_icons_char.is_empty() {
+                        hotkeys_changed = true;
+                    }
+                }
+                if icons_resp.lost_focus() && self.hotkey_icons_char.is_empty() {
+                    self.hotkey_icons_char = "H".into();
+                    hotkeys_changed = true;
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Reset to Defaults").clicked() {
@@ -533,7 +651,13 @@ impl DesktopApp {
         ui.add_space(4.0);
         let mut icons_hidden = snapshot.desktop_icons_hidden;
         if ui
-            .checkbox(&mut icons_hidden, "Hide Windows Desktop Icons (Alt+H)")
+            .checkbox(
+                &mut icons_hidden,
+                format!(
+                    "Hide Windows Desktop Icons (Alt+{})",
+                    self.hotkey_icons_char
+                ),
+            )
             .changed()
         {
             self.send(

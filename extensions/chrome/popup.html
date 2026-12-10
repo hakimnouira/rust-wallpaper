@@ -235,6 +235,20 @@
       background: #8f8fff;
     }
 
+    .card.icon-pack-card {
+      border-color: rgba(34, 211, 238, 0.38);
+      background: linear-gradient(135deg, #12141c, #161b2a);
+    }
+
+    .btn-cyan {
+      background: linear-gradient(135deg, #7c7cff, #06b6d4);
+      color: #0a0b0e;
+    }
+
+    .btn-cyan:hover {
+      filter: brightness(1.08);
+    }
+
     .btn-secondary {
       background: #0a0b0e;
       color: #e5e7eb;
@@ -442,7 +456,7 @@
     <div class="brand">
       <img src="icons/icon-48.png" alt="RustWallpaper">
       <span class="brand-title">RustWallpaper</span>
-      <span class="version-pill">v1.2.0</span>
+      <span class="version-pill">v1.4.0</span>
     </div>
     <div class="header-right">
       <div id="statusBadge" class="status-badge">
@@ -505,6 +519,15 @@
     </div>
   </div>
 
+  <div id="iconPackCard" class="card icon-pack-card" style="display: none;">
+    <div class="card-header">
+      <span class="section-title" style="color: #22d3ee;">Icon Pack Detected</span>
+    </div>
+    <div id="iconPackTitle" class="media-title" style="margin-bottom: 8px;">Icon Pack</div>
+    <button id="importIconPackBtn" class="btn btn-cyan" type="button">Import Icon Pack</button>
+    <div id="iconPackFeedback" class="msg-feedback"></div>
+  </div>
+
   <div class="card">
     <div class="card-header">
       <span class="section-title">Detected Media on This Page</span>
@@ -558,6 +581,16 @@
       </div>
       <label class="switch">
         <input type="checkbox" id="autoImportZipToggle" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="toggle-label">Auto-Import Icon Packs</div>
+        <div class="toggle-sub">Auto-import downloaded .zip, .rar, .7z icon packs</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="autoImportIconPacksToggle" checked>
         <span class="slider"></span>
       </label>
     </div>

@@ -5,6 +5,7 @@
 //! [`TrayAction`] values and keeps the icon alive for the lifetime of the app.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -49,6 +50,7 @@ const MENU_TOGGLE_AUTOSTART: usize = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
+    #[allow(dead_code)]
     Quit,
     NextWallpaper,
     TogglePause,
@@ -102,6 +104,8 @@ struct TrayState {
     sender: Sender<TrayAction>,
     ctx: eframe::egui::Context,
     shared: Arc<Mutex<TraySharedStatus>>,
+    shutdown_flag: Arc<AtomicBool>,
+    on_quit: Arc<dyn Fn() + Send + Sync>,
 }
 
 // The tray state is initialized once when the app starts. The window procedure
@@ -118,6 +122,8 @@ impl TrayIcon {
     pub fn start(
         ctx: eframe::egui::Context,
         sender: Sender<TrayAction>,
+        shutdown_flag: Arc<AtomicBool>,
+        on_quit: Arc<dyn Fn() + Send + Sync>,
         hotkey_next: &str,
         hotkey_pause: &str,
         hotkey_mute: &str,
@@ -136,6 +142,8 @@ impl TrayIcon {
                 sender,
                 ctx,
                 shared: Arc::clone(&shared),
+                shutdown_flag,
+                on_quit,
             })
             .is_err()
         {
@@ -457,7 +465,15 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
     match selected {
         MENU_SHOW => notify(TrayAction::Show),
-        MENU_QUIT => notify(TrayAction::Quit),
+        MENU_QUIT => {
+            unregister_hotkeys(hwnd);
+            remove_icon(hwnd);
+            let _ = DestroyWindow(hwnd);
+            if let Some(state) = TRAY_STATE.get() {
+                state.shutdown_flag.store(true, Ordering::SeqCst);
+                (state.on_quit)();
+            }
+        }
         MENU_NEXT => notify(TrayAction::NextWallpaper),
         MENU_TOGGLE_PAUSE => notify(TrayAction::TogglePause),
         MENU_TOGGLE_MUTE => notify(TrayAction::ToggleMute),

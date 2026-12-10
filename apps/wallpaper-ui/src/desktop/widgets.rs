@@ -1,4 +1,6 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wallpaper_core::telemetry::{SystemStats, TelemetrySampler};
@@ -15,6 +17,14 @@ struct WidgetsTabState {
     new_todo_text: String,
     desktop_shortcuts: Vec<wallpaper_windows::DesktopShortcutInfo>,
     shortcuts_loaded: bool,
+    imported_packs: Vec<wallpaper_core::ImportedIconPack>,
+    packs_loaded: bool,
+    packs_refresh_at: Option<Instant>,
+    expanded_pack_id: Option<String>,
+    pack_page: usize,
+    selected_pack_icon: Option<wallpaper_core::ImportedIconEntry>,
+    pack_preview_textures: HashMap<PathBuf, egui::TextureHandle>,
+    pack_preview_failed: HashSet<PathBuf>,
 }
 
 impl WidgetsTabState {
@@ -35,6 +45,14 @@ impl WidgetsTabState {
             new_todo_text: String::new(),
             desktop_shortcuts: Vec::new(),
             shortcuts_loaded: false,
+            imported_packs: Vec::new(),
+            packs_loaded: false,
+            packs_refresh_at: None,
+            expanded_pack_id: None,
+            pack_page: 0,
+            selected_pack_icon: None,
+            pack_preview_textures: HashMap::new(),
+            pack_preview_failed: HashSet::new(),
         }
     }
 
@@ -49,6 +67,30 @@ impl WidgetsTabState {
 fn tab_state() -> &'static Mutex<WidgetsTabState> {
     static STATE: OnceLock<Mutex<WidgetsTabState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(WidgetsTabState::new()))
+}
+
+pub(super) fn clear_icon_pack_preview_textures() {
+    if let Ok(mut state) = tab_state().try_lock() {
+        if !state.pack_preview_textures.is_empty() || !state.pack_preview_failed.is_empty() {
+            state.pack_preview_textures.clear();
+            state.pack_preview_failed.clear();
+        }
+    }
+}
+
+fn load_icon_preview_texture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let bytes = std::fs::read(path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let thumb = if img.width() > 48 || img.height() > 48 {
+        img.thumbnail(48, 48)
+    } else {
+        img
+    };
+    let rgba = thumb.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    let tex_name = format!("icon_pack_preview:{}", path.display());
+    Some(ctx.load_texture(tex_name, color_image, egui::TextureOptions::LINEAR))
 }
 
 fn open_preview_url(url: &str) {
@@ -113,6 +155,15 @@ impl DesktopApp {
             {
                 state.desktop_shortcuts = wallpaper_windows::scan_desktop_shortcuts();
             }
+        }
+        if !state.packs_loaded
+            || state
+                .packs_refresh_at
+                .is_some_and(|at| Instant::now() >= at)
+        {
+            state.packs_loaded = true;
+            state.packs_refresh_at = None;
+            state.imported_packs = wallpaper_core::list_imported_icon_packs();
         }
 
         let accent = accent_color(&self.theme);
@@ -914,6 +965,351 @@ impl DesktopApp {
                             }
                         }
                     });
+                }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Imported Icon Pack Library (VSThemes / .zip / .rar / .7z)")
+                        .strong(),
+                );
+                ui.small("Tip: Download icon packs from vsthemes.org with the Browser Companion Extension — .zip, .rar, and .7z icon packs are auto-imported here.");
+                ui.add_space(4.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("+ Import Icon Pack (.zip/.rar/.7z)…").clicked() {
+                        if let Some(archive) = rfd::FileDialog::new()
+                            .add_filter("Icon Pack Archives", &["zip", "rar", "7z"])
+                            .pick_file()
+                        {
+                            let path_str = archive.to_string_lossy().to_string();
+                            if snapshot.connected {
+                                self.send(
+                                    Command::ImportIconPack {
+                                        path: path_str,
+                                        name: None,
+                                        source_url: None,
+                                    },
+                                    "Importing icon pack archive…",
+                                );
+                                state.packs_refresh_at =
+                                    Some(Instant::now() + Duration::from_millis(900));
+                            } else {
+                                match wallpaper_core::import_icon_pack_archive(&archive, None, None, false) {
+                                    Ok(Some(pack)) => {
+                                        state.imported_packs =
+                                            wallpaper_core::list_imported_icon_packs();
+                                        self.notice = format!(
+                                            "Imported icon pack '{}' ({} icons).",
+                                            pack.name, pack.icon_count
+                                        );
+                                    }
+                                    Ok(None) => {
+                                        self.notice =
+                                            "Archive contained no supported icons.".into();
+                                    }
+                                    Err(e) => {
+                                        self.notice = format!("Icon pack import failed: {e}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("🔄 Refresh Packs").clicked() {
+                        state.imported_packs = wallpaper_core::list_imported_icon_packs();
+                        self.notice = format!(
+                            "Refreshed icon packs ({} available).",
+                            state.imported_packs.len()
+                        );
+                    }
+                    if ui.button("↺ Restore All Windows Defaults").clicked() {
+                        if snapshot.connected {
+                            self.send(
+                                Command::RestoreAllIcons,
+                                "Restoring all Windows system & shortcut icons to defaults…",
+                            );
+                        } else {
+                            #[cfg(windows)]
+                            {
+                                match wallpaper_windows::restore_all_icons(&mut state.settings) {
+                                    Ok((shortcuts, widgets_restored)) => {
+                                        let _ = state.settings.save();
+                                        self.notice = format!(
+                                            "Restored Windows system icons, {shortcuts} shortcuts, and {widgets_restored} dock/group icons."
+                                        );
+                                    }
+                                    Err(e) => self.notice = format!("Restore error: {e}"),
+                                }
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                if state.imported_packs.is_empty() {
+                    ui.small("No imported icon packs yet. Click '+ Import Icon Pack' or download one via the browser extension.");
+                } else {
+                    const PAGE_SIZE: usize = 24;
+                    let packs_snapshot = state.imported_packs.clone();
+                    let mut pack_to_delete: Option<String> = None;
+
+                    for pack in &packs_snapshot {
+                        let is_expanded = state.expanded_pack_id.as_deref() == Some(&pack.id);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&pack.name);
+                            ui.small(format!("({} icons)", pack.icon_count));
+                            if ui.small_button("Auto-Match & Apply").clicked() {
+                                if snapshot.connected {
+                                    self.send(
+                                        Command::ApplyIconPack {
+                                            pack_id: pack.id.clone(),
+                                        },
+                                        &format!("Auto-matching & applying '{}'…", pack.name),
+                                    );
+                                } else {
+                                    #[cfg(windows)]
+                                    {
+                                        match wallpaper_windows::apply_imported_icon_pack(
+                                            pack,
+                                            &mut state.settings,
+                                        ) {
+                                            Ok(report) => {
+                                                let _ = state.settings.save();
+                                                self.notice = format!(
+                                                    "Applied '{}': {} system, {} shortcuts.",
+                                                    pack.name,
+                                                    report.system_matched,
+                                                    report.shortcuts_matched
+                                                );
+                                            }
+                                            Err(e) => {
+                                                self.notice = format!("Apply failed: {e}");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let browse_lbl = if is_expanded {
+                                "Collapse"
+                            } else {
+                                "Browse & Pick"
+                            };
+                            if ui.small_button(browse_lbl).clicked() {
+                                state.pack_preview_textures.clear();
+                                state.pack_preview_failed.clear();
+                                state.selected_pack_icon = None;
+                                state.pack_page = 0;
+                                if is_expanded {
+                                    state.expanded_pack_id = None;
+                                } else {
+                                    state.expanded_pack_id = Some(pack.id.clone());
+                                }
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                pack_to_delete = Some(pack.id.clone());
+                            }
+                        });
+
+                        if state.expanded_pack_id.as_deref() == Some(&pack.id) {
+                            let total_icons = pack.icons.len();
+                            let total_pages = total_icons.div_ceil(PAGE_SIZE).max(1);
+                            if state.pack_page >= total_pages {
+                                state.pack_page = total_pages - 1;
+                            }
+                            let start = state.pack_page * PAGE_SIZE;
+                            let end = (start + PAGE_SIZE).min(total_icons);
+                            let page_entries = &pack.icons[start..end];
+
+                            // Lazy-load up to 4 thumbnails per frame for the active page only.
+                            let mut decoded_this_frame = 0usize;
+                            let mut any_pending = false;
+                            for entry in page_entries {
+                                let p = PathBuf::from(&entry.file_path);
+                                if !state.pack_preview_textures.contains_key(&p)
+                                    && !state.pack_preview_failed.contains(&p)
+                                {
+                                    if decoded_this_frame < 4 {
+                                        decoded_this_frame += 1;
+                                        if let Some(tex) =
+                                            load_icon_preview_texture(ui.ctx(), &p)
+                                        {
+                                            state.pack_preview_textures.insert(p, tex);
+                                        } else {
+                                            state.pack_preview_failed.insert(p);
+                                        }
+                                    } else {
+                                        any_pending = true;
+                                    }
+                                }
+                            }
+                            if any_pending {
+                                ui.ctx().request_repaint();
+                            }
+
+                            ui.indent(format!("pack_gallery_{}", pack.id), |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(state.pack_page > 0, egui::Button::new("◀ Prev"))
+                                        .clicked()
+                                    {
+                                        state.pack_page -= 1;
+                                        state.pack_preview_textures.clear();
+                                        state.pack_preview_failed.clear();
+                                    }
+                                    ui.small(format!(
+                                        "Page {} / {} ({}–{} of {})",
+                                        state.pack_page + 1,
+                                        total_pages,
+                                        start + 1,
+                                        end,
+                                        total_icons
+                                    ));
+                                    if ui
+                                        .add_enabled(
+                                            state.pack_page + 1 < total_pages,
+                                            egui::Button::new("Next ▶"),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.pack_page += 1;
+                                        state.pack_preview_textures.clear();
+                                        state.pack_preview_failed.clear();
+                                    }
+                                });
+
+                                ui.horizontal_wrapped(|ui| {
+                                    for entry in page_entries {
+                                        let p = PathBuf::from(&entry.file_path);
+                                        let selected = state
+                                            .selected_pack_icon
+                                            .as_ref()
+                                            .is_some_and(|s| s.file_path == entry.file_path);
+                                        let btn_resp = if let Some(tex) =
+                                            state.pack_preview_textures.get(&p)
+                                        {
+                                            ui.add(
+                                                egui::Button::image_and_text(
+                                                    egui::load::SizedTexture::new(
+                                                        tex.id(),
+                                                        egui::vec2(32.0, 32.0),
+                                                    ),
+                                                    &entry.name,
+                                                )
+                                                .selected(selected),
+                                            )
+                                        } else {
+                                            ui.add(
+                                                egui::Button::new(&entry.name).selected(selected),
+                                            )
+                                        };
+                                        if btn_resp
+                                            .on_hover_text("Click to assign to a System Icon or Desktop Shortcut")
+                                            .clicked()
+                                        {
+                                            state.selected_pack_icon = Some(entry.clone());
+                                        }
+                                    }
+                                });
+
+                                if let Some(chosen) = state.selected_pack_icon.clone() {
+                                    ui.add_space(4.0);
+                                    card_frame(&self.theme).show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.strong(format!("Assign '{}':", chosen.name));
+                                            for kind in wallpaper_windows::SystemIconKind::ALL {
+                                                if ui.small_button(kind.label()).clicked() {
+                                                    #[cfg(windows)]
+                                                    {
+                                                        match wallpaper_windows::set_system_icon(
+                                                            kind,
+                                                            Path::new(&chosen.file_path),
+                                                        ) {
+                                                            Ok(()) => {
+                                                                self.notice = format!(
+                                                                    "Assigned '{}' to {}!",
+                                                                    chosen.name,
+                                                                    kind.label()
+                                                                );
+                                                                state.selected_pack_icon = None;
+                                                            }
+                                                            Err(e) => {
+                                                                self.notice = format!(
+                                                                    "Failed to set system icon: {e}"
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if !state.desktop_shortcuts.is_empty() {
+                                                let mut clear_selected = false;
+                                                egui::ComboBox::from_id_salt("assign_pack_icon_sc")
+                                                    .selected_text("Assign to Shortcut…")
+                                                    .show_ui(ui, |ui| {
+                                                        for sc in &state.desktop_shortcuts {
+                                                            if ui.selectable_label(false, &sc.name).clicked() {
+                                                                #[cfg(windows)]
+                                                                {
+                                                                    match wallpaper_windows::set_shortcut_icon(
+                                                                        &sc.lnk_path,
+                                                                        Path::new(&chosen.file_path),
+                                                                    ) {
+                                                                        Ok(()) => {
+                                                                            self.notice = format!(
+                                                                                "Assigned '{}' to '{}'!",
+                                                                                chosen.name, sc.name
+                                                                            );
+                                                                            clear_selected = true;
+                                                                        }
+                                                                        Err(e) => {
+                                                                            self.notice = format!(
+                                                                                "Failed to update shortcut: {e}"
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                if clear_selected {
+                                                    state.selected_pack_icon = None;
+                                                }
+                                            }
+                                            if ui.small_button("Cancel").clicked() {
+                                                state.selected_pack_icon = None;
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        }
+                    }
+
+                    if let Some(del_id) = pack_to_delete {
+                        if state.expanded_pack_id.as_deref() == Some(del_id.as_str()) {
+                            state.expanded_pack_id = None;
+                            state.pack_preview_textures.clear();
+                            state.pack_preview_failed.clear();
+                            state.selected_pack_icon = None;
+                        }
+                        if snapshot.connected {
+                            self.send(
+                                Command::DeleteIconPack {
+                                    pack_id: del_id.clone(),
+                                },
+                                "Deleting icon pack…",
+                            );
+                            state.imported_packs.retain(|p| p.id != del_id);
+                            state.packs_refresh_at =
+                                Some(Instant::now() + Duration::from_millis(600));
+                        } else if let Err(e) = wallpaper_core::delete_imported_icon_pack(&del_id) {
+                            self.notice = format!("Delete failed: {e}");
+                        } else {
+                            state.imported_packs.retain(|p| p.id != del_id);
+                            self.notice = "Deleted icon pack.".into();
+                        }
+                    }
                 }
             });
 

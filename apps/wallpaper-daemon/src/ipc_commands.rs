@@ -1,4 +1,4 @@
-﻿#![cfg(windows)]
+#![cfg(windows)]
 
 use super::*;
 use wallpaper_core::{FullscreenPauseMode, PlaybackSettings};
@@ -920,6 +920,11 @@ pub(super) fn dispatch_ipc(
                     WallpaperManager::scale_for_quality(quality),
                 );
             }
+            runtime.lifecycle.registry_mut().apply_playback_defaults(
+                target_fps,
+                ram_budget_mb,
+                quality,
+            );
             Response::Accepted
         }
         Command::GetPerformanceSettings => {
@@ -1127,6 +1132,7 @@ pub(super) fn dispatch_ipc(
                 desktop_icons_hidden: wallpaper_windows::are_desktop_icons_hidden(),
                 desktop_icons_auto_hide: icon_policy.auto_hide_when_active,
                 desktop_icons_restore_on_exit: icon_policy.restore_on_exit,
+                daemon_ram_bytes: wallpaper_windows::get_current_process_ram_bytes(),
             }))
         }
         Command::SetFavorite {
@@ -1327,6 +1333,84 @@ pub(super) fn dispatch_ipc(
             let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
             desktop_shell.sync(widgets_config, &stats_snapshot, false);
             Response::WidgetsConfig(widgets_config.clone())
+        }
+        Command::TrimMemory => {
+            wallpaper_windows::clear_icon_cache();
+            wallpaper_windows::trim_process_working_set();
+            Response::MemoryTrimmed {
+                daemon_ram_bytes: wallpaper_windows::get_current_process_ram_bytes(),
+            }
+        }
+        Command::ListIconPacks => Response::IconPacks(wallpaper_core::list_imported_icon_packs()),
+        Command::ImportIconPack {
+            path,
+            name,
+            source_url,
+        } => {
+            match wallpaper_core::import_icon_pack_archive(
+                std::path::Path::new(&path),
+                name.as_deref(),
+                source_url.as_deref(),
+                false,
+            ) {
+                Ok(Some(pack)) => Response::IconPackImported(pack),
+                Ok(None) => {
+                    return failure(
+                        ErrorCode::InvalidRequest,
+                        "archive did not contain any supported icon files".into(),
+                    );
+                }
+                Err(err) => return failure(ErrorCode::InvalidRequest, err.to_string()),
+            }
+        }
+        Command::ApplyIconPack { pack_id } => {
+            let Some(pack) = wallpaper_core::list_imported_icon_packs()
+                .into_iter()
+                .find(|p| p.id == pack_id)
+            else {
+                return failure(
+                    ErrorCode::NotFound,
+                    format!("icon pack '{pack_id}' was not found"),
+                );
+            };
+            let report = match wallpaper_windows::apply_imported_icon_pack(&pack, widgets_config) {
+                Ok(r) => r,
+                Err(err) => return failure(ErrorCode::RuntimeFailure, err),
+            };
+            if let Err(err) = widgets_config.save() {
+                warn!(%err, "Failed to persist widget overlay settings after applying icon pack");
+            }
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            desktop_shell.sync(widgets_config, &stats_snapshot, false);
+            Response::IconPackApplied {
+                system_matched: report.system_matched,
+                shortcuts_matched: report.shortcuts_matched,
+                dock_matched: report.dock_matched,
+                groups_matched: report.groups_matched,
+            }
+        }
+        Command::DeleteIconPack { pack_id } => {
+            match wallpaper_core::delete_imported_icon_pack(&pack_id) {
+                Ok(()) => Response::Accepted,
+                Err(wallpaper_core::IconPackImportError::NotFound(id)) => {
+                    return failure(
+                        ErrorCode::NotFound,
+                        format!("icon pack '{id}' was not found"),
+                    )
+                }
+                Err(err) => return failure(ErrorCode::InvalidRequest, err.to_string()),
+            }
+        }
+        Command::RestoreAllIcons => {
+            if let Err(err) = wallpaper_windows::restore_all_icons(widgets_config) {
+                return failure(ErrorCode::RuntimeFailure, err);
+            }
+            if let Err(err) = widgets_config.save() {
+                warn!(%err, "Failed to persist widget overlay settings after restoring icons");
+            }
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            desktop_shell.sync(widgets_config, &stats_snapshot, false);
+            Response::Accepted
         }
     };
 

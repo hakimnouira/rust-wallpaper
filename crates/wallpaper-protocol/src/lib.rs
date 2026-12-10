@@ -192,6 +192,26 @@ pub enum Command {
     ApplyMacLayoutPreset {
         enabled: bool,
     },
+    /// Trim daemon working-set memory and return updated RAM usage.
+    TrimMemory,
+    /// List all imported custom icon packs.
+    ListIconPacks,
+    /// Import an icon pack archive (`.zip`, `.rar`, `.7z`).
+    ImportIconPack {
+        path: String,
+        name: Option<String>,
+        source_url: Option<String>,
+    },
+    /// Apply an imported icon pack across system icons, shortcuts, dock, and app groups.
+    ApplyIconPack {
+        pack_id: String,
+    },
+    /// Delete an imported icon pack by ID.
+    DeleteIconPack {
+        pack_id: String,
+    },
+    /// Restore Windows system icons, backed-up shortcuts, and dock/group icons.
+    RestoreAllIcons,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +276,8 @@ pub struct DashboardSnapshot {
     pub desktop_icons_auto_hide: bool,
     #[serde(default)]
     pub desktop_icons_restore_on_exit: bool,
+    #[serde(default)]
+    pub daemon_ram_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +367,17 @@ pub enum Response {
         hidden: bool,
         auto_hide_when_active: bool,
         restore_on_exit: bool,
+    },
+    MemoryTrimmed {
+        daemon_ram_bytes: u64,
+    },
+    IconPacks(Vec<wallpaper_core::ImportedIconPack>),
+    IconPackImported(wallpaper_core::ImportedIconPack),
+    IconPackApplied {
+        system_matched: usize,
+        shortcuts_matched: usize,
+        dock_matched: usize,
+        groups_matched: usize,
     },
     Accepted,
     Error {
@@ -585,6 +618,7 @@ mod tests {
             desktop_icons_hidden: false,
             desktop_icons_auto_hide: false,
             desktop_icons_restore_on_exit: true,
+            daemon_ram_bytes: 0,
         };
         let resp =
             ResponseEnvelope::new(Uuid::new_v4(), Response::DashboardSnapshot(Box::new(snap)));

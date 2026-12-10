@@ -2,6 +2,7 @@
 
 pub mod filter;
 pub mod health;
+pub mod icon_packs;
 pub mod library;
 pub mod monitors;
 pub mod online;
@@ -17,6 +18,11 @@ pub mod zip_wallpaper;
 pub use filter::{
     AspectRatioFilter, CodecFilter, LibraryQuery, ResolutionFilter, SortDirection, SortKey,
     StatusFilter,
+};
+pub use icon_packs::{
+    delete_imported_icon_pack, import_icon_pack_archive, is_icon_pack_archive_ext,
+    list_imported_icon_packs, match_icon_for_name, IconPackImportError, ImportedIconEntry,
+    ImportedIconPack,
 };
 pub use library::{LibraryError, WallpaperLibrary};
 pub use online::{

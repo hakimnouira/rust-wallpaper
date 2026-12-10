@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   autoImportZipDownloads: true,
   autoApplyZipDownloads: true,
   deleteZipAfterImport: false,
+  autoImportIconPacks: true,
 };
 
 const RESTRICTED_URL_RE = /^(chrome|brave|edge|opera|vivaldi|about|chrome-extension|devtools|view-source):/i;
@@ -428,6 +429,9 @@ async function getSettings() {
     "hoverBadgesEnabled",
     "disabledHosts",
     "targetMonitor",
+    "autoImportZipDownloads",
+    "deleteZipAfterImport",
+    "autoImportIconPacks",
   ]);
   return {
     hoverBadgesEnabled:
@@ -441,6 +445,18 @@ async function getSettings() {
       typeof stored.targetMonitor === "string" && !stored.targetMonitor.startsWith("hw:")
         ? stored.targetMonitor
         : DEFAULT_SETTINGS.targetMonitor,
+    autoImportZipDownloads:
+      typeof stored.autoImportZipDownloads === "boolean"
+        ? stored.autoImportZipDownloads
+        : DEFAULT_SETTINGS.autoImportZipDownloads,
+    deleteZipAfterImport:
+      typeof stored.deleteZipAfterImport === "boolean"
+        ? stored.deleteZipAfterImport
+        : DEFAULT_SETTINGS.deleteZipAfterImport,
+    autoImportIconPacks:
+      typeof stored.autoImportIconPacks === "boolean"
+        ? stored.autoImportIconPacks
+        : DEFAULT_SETTINGS.autoImportIconPacks,
   };
 }
 
@@ -458,6 +474,18 @@ async function updateSettings(patch) {
       typeof patch.targetMonitor === "string"
         ? patch.targetMonitor
         : current.targetMonitor,
+    autoImportZipDownloads:
+      typeof patch.autoImportZipDownloads === "boolean"
+        ? patch.autoImportZipDownloads
+        : current.autoImportZipDownloads,
+    deleteZipAfterImport:
+      typeof patch.deleteZipAfterImport === "boolean"
+        ? patch.deleteZipAfterImport
+        : current.deleteZipAfterImport,
+    autoImportIconPacks:
+      typeof patch.autoImportIconPacks === "boolean"
+        ? patch.autoImportIconPacks
+        : current.autoImportIconPacks,
   };
   await chrome.storage.local.set(next);
   return next;
@@ -644,6 +672,95 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "IMPORT_ICON_PACK_URL") {
+    void (async () => {
+      const tabId = sender.tab ? sender.tab.id : message.tabId ?? null;
+      const showToast = Boolean(sender.tab || message.fromPage);
+      const packUrl = message.url;
+      if (!packUrl) {
+        sendResponse({ success: false, error: "Missing icon pack URL." });
+        return;
+      }
+
+      let { daemonOnline = false, lastHealthCheck = 0 } = await getSessionState([
+        "daemonOnline",
+        "lastHealthCheck",
+      ]);
+      if (!daemonOnline && Date.now() - lastHealthCheck > 5000) {
+        daemonOnline = await checkDaemonHealth();
+      }
+      if (!daemonOnline) {
+        if (showToast) {
+          await sendToastToTab(tabId, "RustWallpaper desktop app is offline.", "error");
+        }
+        sendResponse({
+          success: false,
+          error: "RustWallpaper daemon is not running. Please start the desktop app.",
+          daemonOffline: true,
+        });
+        return;
+      }
+
+      if (showToast) {
+        await sendToastToTab(tabId, "Importing icon pack into RustWallpaper...", "info");
+      }
+
+      try {
+        const payload = {
+          url: packUrl,
+          page_url: message.page_url || "",
+          title: message.title || "Icon Pack",
+        };
+        const { ok, status, data } = await postLocalJsonWithRetry(
+          "/api/icon-pack",
+          payload,
+          120000
+        );
+        if (!ok || !data || data.success === false) {
+          const errMsg = (data && (data.message || data.error)) || `Server responded with ${status}`;
+          if (showToast) {
+            await sendToastToTab(tabId, errMsg, "error");
+          }
+          sendResponse({ success: false, error: errMsg });
+          return;
+        }
+
+        const packName = data.name || payload.title;
+        const iconCount =
+          typeof data.icon_count === "number"
+            ? data.icon_count
+            : Array.isArray(data.icons)
+            ? data.icons.length
+            : 0;
+        notifyUser(
+          "Icon Pack Imported",
+          `${packName} · ${iconCount} icons — Open Widgets tab to apply`
+        );
+        if (showToast) {
+          await sendToastToTab(
+            tabId,
+            `Icon Pack Imported: ${packName} (${iconCount} icons)`,
+            "success"
+          );
+        }
+        sendResponse({ success: true, data });
+      } catch (err) {
+        const isOffline =
+          err &&
+          (err.name === "AbortError" ||
+            (err.message && (err.message.includes("Failed to fetch") || err.message.includes("NetworkError"))));
+        const errMsg = isOffline
+          ? "RustWallpaper daemon is offline. Please start the desktop app."
+          : (err && err.message) || "Failed to import icon pack.";
+        if (showToast) {
+          await sendToastToTab(tabId, errMsg, "error");
+        }
+        sendResponse({ success: false, error: errMsg, daemonOffline: isOffline });
+      }
+    })();
+    return true;
+  }
+
   if (message.action === "CLEAR_HISTORY") {
     void (async () => {
       await chrome.storage.local.set({ wallpaperHistory: [] });
@@ -688,14 +805,138 @@ function isLikelyWallpaperZipDownload(item) {
   return /wallpaper|live[-_ ]?wallpaper|scene[-_ ]?pkg/i.test(`${filenameLower} ${sources}`);
 }
 
-function deriveTitleFromDownload(item) {
+const ICON_PACK_ARCHIVE_RE = /\.(zip|rar|7z)$/i;
+
+function isLikelyIconPackDownload(item) {
+  if (!item || !item.filename) return false;
+  const filenameLower = item.filename.toLowerCase();
+  if (!ICON_PACK_ARCHIVE_RE.test(filenameLower)) return false;
+
+  const sources = [item.finalUrl || "", item.url || "", item.referrer || ""]
+    .join(" ")
+    .toLowerCase();
+
+  if (
+    sources.includes("vsthemes.org/en/icon") ||
+    /vsthemes\.org\/[^/]+\/icon\//i.test(sources) ||
+    sources.includes("icon-icons.com") ||
+    sources.includes("icons8.com") ||
+    sources.includes("flaticon.com") ||
+    sources.includes("deviantart.com")
+  ) {
+    return true;
+  }
+
+  return /(?:icon|ico|pack|curs)/i.test(filenameLower);
+}
+
+function deriveTitleFromDownload(item, fallback = "Web Wallpaper") {
   const rawPath = (item && item.filename) || "";
   const baseName = rawPath.split(/[\\/]/).pop() || "";
-  let stem = baseName.replace(/\.zip$/i, "");
+  let stem = baseName.replace(/\.(zip|rar|7z)$/i, "");
   stem = stem.replace(/^[a-z0-9]{8,12}-/i, "");
   const cleaned = stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
-  if (!cleaned) return "Web Wallpaper";
+  if (!cleaned) return fallback;
   return cleaned.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+async function postLocalJsonWithRetry(endpoint, payload, timeoutMs = 120000) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const token = await getAuthToken(attempt > 0);
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const resp = await fetch(`${API_BASE}${endpoint}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (resp.status === 401 && attempt === 0) {
+        await setSessionState({ authToken: null });
+        continue;
+      }
+
+      const data = await resp.json().catch(() => ({}));
+      return { ok: resp.ok, status: resp.status, data };
+    } catch (err) {
+      lastError = err;
+      if (err && err.name === "AbortError") {
+        throw err;
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+  if (lastError) throw lastError;
+  return { ok: false, status: 0, data: {} };
+}
+
+async function cleanupCompletedDownload(downloadId, shouldDelete) {
+  if (!shouldDelete || !chrome.downloads) return;
+  try {
+    await chrome.downloads.removeFile(downloadId);
+  } catch (_) {}
+  try {
+    await chrome.downloads.erase({ id: downloadId });
+  } catch (_) {}
+}
+
+async function notifyIconPackImported(resData, fallbackName) {
+  const packName = (resData && resData.name) || fallbackName || "Icon Pack";
+  const iconCount =
+    resData && typeof resData.icon_count === "number"
+      ? resData.icon_count
+      : Array.isArray(resData && resData.icons)
+      ? resData.icons.length
+      : 0;
+
+  notifyUser(
+    "Icon Pack Imported",
+    `${packName} · ${iconCount} icons — Open Widgets tab to apply`
+  );
+
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (activeTab && activeTab.id) {
+      await sendToastToTab(
+        activeTab.id,
+        `Icon Pack Imported: ${packName} (${iconCount} icons)`,
+        "success"
+      );
+    }
+  } catch (_) {}
+}
+
+async function tryImportLocalIconPack(item, downloadId, deleteAfterImport) {
+  const iconPayload = {
+    path: item.filename,
+    name: deriveTitleFromDownload(item, "Icon Pack"),
+    source_url: item.finalUrl || item.url || "",
+    referrer: item.referrer || "",
+    only_if_icon_pack: true,
+  };
+
+  const { ok, data: resData } = await postLocalJsonWithRetry(
+    "/api/icon-pack/import-local",
+    iconPayload,
+    120000
+  );
+  if (resData && resData.ignored) {
+    return { imported: false, ignored: true };
+  }
+  if (!ok || !resData || resData.success === false) {
+    return { imported: false, ignored: false };
+  }
+
+  await notifyIconPackImported(resData, iconPayload.name);
+  await cleanupCompletedDownload(downloadId, deleteAfterImport);
+  return { imported: true, ignored: false };
 }
 
 async function handleCompletedDownload(downloadId) {
@@ -704,24 +945,38 @@ async function handleCompletedDownload(downloadId) {
       "autoImportZipDownloads",
       "autoApplyZipDownloads",
       "deleteZipAfterImport",
+      "autoImportIconPacks",
       "targetMonitor",
     ]);
-    const autoImport =
+    const autoImportZip =
       stored.autoImportZipDownloads !== undefined
         ? Boolean(stored.autoImportZipDownloads)
         : DEFAULT_SETTINGS.autoImportZipDownloads;
+    const autoImportIconPacks =
+      stored.autoImportIconPacks !== undefined
+        ? Boolean(stored.autoImportIconPacks)
+        : DEFAULT_SETTINGS.autoImportIconPacks;
     const deleteZipAfterImport =
       stored.deleteZipAfterImport !== undefined
         ? Boolean(stored.deleteZipAfterImport)
         : DEFAULT_SETTINGS.deleteZipAfterImport;
-    if (!autoImport) return;
+    if (!autoImportZip && !autoImportIconPacks) return;
 
     const { processedDownloadIds = [] } = await getSessionState(["processedDownloadIds"]);
     if (processedDownloadIds.includes(downloadId)) return;
 
     const results = await chrome.downloads.search({ id: downloadId });
     const item = results && results[0];
-    if (!item || !item.filename || !isLikelyWallpaperZipDownload(item)) {
+    if (!item || !item.filename || !ICON_PACK_ARCHIVE_RE.test(item.filename)) {
+      return;
+    }
+
+    const isZip = /\.zip$/i.test(item.filename);
+    const likelyIconPack = isLikelyIconPackDownload(item);
+    if (!likelyIconPack && !isZip) {
+      return;
+    }
+    if (likelyIconPack && !autoImportIconPacks && !(isZip && autoImportZip)) {
       return;
     }
 
@@ -734,103 +989,96 @@ async function handleCompletedDownload(downloadId) {
     }
     if (!daemonOnline) return;
 
-    const autoApply =
-      stored.autoApplyZipDownloads !== undefined
-        ? Boolean(stored.autoApplyZipDownloads)
-        : DEFAULT_SETTINGS.autoApplyZipDownloads;
-    const rawMonitor = stored.targetMonitor || null;
-    const cleanMonitor =
-      rawMonitor && rawMonitor !== "all" && !(typeof rawMonitor === "string" && rawMonitor.startsWith("hw:"))
-        ? rawMonitor
-        : null;
+    if (likelyIconPack && autoImportIconPacks) {
+      const iconResult = await tryImportLocalIconPack(item, downloadId, deleteZipAfterImport);
+      if (iconResult.imported || !isZip || !autoImportZip || !isLikelyWallpaperZipDownload(item)) {
+        return;
+      }
+    }
 
-    const payload = {
-      path: item.filename,
-      source_url: item.finalUrl || item.url || "",
-      referrer: item.referrer || "",
-      title: deriveTitleFromDownload(item),
-      monitor: cleanMonitor,
-      apply: autoApply,
-      only_if_wallpaper_zip: true,
-    };
+    if (!isZip) return;
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 120000);
-      try {
-        const token = await getAuthToken(attempt > 0);
-        const headers = { "Content-Type": "application/json" };
-        if (token) headers["Authorization"] = `Bearer ${token}`;
+    if (autoImportZip) {
+      const autoApply =
+        stored.autoApplyZipDownloads !== undefined
+          ? Boolean(stored.autoApplyZipDownloads)
+          : DEFAULT_SETTINGS.autoApplyZipDownloads;
+      const rawMonitor = stored.targetMonitor || null;
+      const cleanMonitor =
+        rawMonitor && rawMonitor !== "all" && !(typeof rawMonitor === "string" && rawMonitor.startsWith("hw:"))
+          ? rawMonitor
+          : null;
 
-        const resp = await fetch(`${API_BASE}/api/import-local`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
+      const payload = {
+        path: item.filename,
+        source_url: item.finalUrl || item.url || "",
+        referrer: item.referrer || "",
+        title: deriveTitleFromDownload(item),
+        monitor: cleanMonitor,
+        apply: autoApply,
+        only_if_wallpaper_zip: true,
+      };
 
-        if (resp.status === 401 && attempt === 0) {
-          await setSessionState({ authToken: null });
-          continue;
-        }
+      const { ok, data: resData } = await postLocalJsonWithRetry(
+        "/api/import-local",
+        payload,
+        120000
+      );
 
-        const resData = await resp.json().catch(() => ({}));
-        if (resData && resData.ignored) {
-          return;
-        }
-        if (!resp.ok || !resData || !resData.success) {
-          return;
-        }
-
-        const mediaType =
-          resData.media_type === "image"
-            ? "Image"
-            : resData.media_type === "scene"
-            ? "4K Scene"
-            : "Video";
-        const resolution = resData.resolution || "Resolution unavailable";
-        const resolvedTitle = resData.title || payload.title;
-        const applied = resData.applied === true;
-        const summary = `${resolvedTitle} · ${mediaType} · ${resolution}`;
-
-        notifyUser(
-          applied ? "Wallpaper Imported from ZIP" : "Wallpaper Saved from ZIP",
-          summary
-        );
-
-        try {
-          const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-          if (activeTab && activeTab.id) {
-            await sendToastToTab(
-              activeTab.id,
-              applied ? `ZIP imported & applied: ${resolvedTitle}` : `ZIP saved to library: ${resolvedTitle}`,
-              "success"
-            );
-          }
-        } catch (_) {}
-
-        await saveToHistory({
-          url: item.finalUrl || item.url || resData.source || item.filename,
-          resolvedSource: resData.source || null,
-          title: resolvedTitle,
-          mediaType: resData.media_type || "video",
-          resolution,
-          width: resData.width || null,
-          height: resData.height || null,
-          timestamp: Date.now(),
-        });
-        if (deleteZipAfterImport && chrome.downloads) {
-          try {
-            await chrome.downloads.removeFile(downloadId);
-          } catch (_) {}
-          try {
-            await chrome.downloads.erase({ id: downloadId });
-          } catch (_) {}
+      if (resData && resData.ignored) {
+        if (autoImportIconPacks) {
+          await tryImportLocalIconPack(item, downloadId, deleteZipAfterImport);
         }
         return;
-      } finally {
-        clearTimeout(timeoutId);
       }
+
+      if (!ok || !resData || !resData.success) {
+        return;
+      }
+
+      const mediaType =
+        resData.media_type === "image"
+          ? "Image"
+          : resData.media_type === "scene"
+          ? "4K Scene"
+          : "Video";
+      const resolution = resData.resolution || "Resolution unavailable";
+      const resolvedTitle = resData.title || payload.title;
+      const applied = resData.applied === true;
+      const summary = `${resolvedTitle} · ${mediaType} · ${resolution}`;
+
+      notifyUser(
+        applied ? "Wallpaper Imported from ZIP" : "Wallpaper Saved from ZIP",
+        summary
+      );
+
+      try {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (activeTab && activeTab.id) {
+          await sendToastToTab(
+            activeTab.id,
+            applied ? `ZIP imported & applied: ${resolvedTitle}` : `ZIP saved to library: ${resolvedTitle}`,
+            "success"
+          );
+        }
+      } catch (_) {}
+
+      await saveToHistory({
+        url: item.finalUrl || item.url || resData.source || item.filename,
+        resolvedSource: resData.source || null,
+        title: resolvedTitle,
+        mediaType: resData.media_type || "video",
+        resolution,
+        width: resData.width || null,
+        height: resData.height || null,
+        timestamp: Date.now(),
+      });
+      await cleanupCompletedDownload(downloadId, deleteZipAfterImport);
+      return;
+    }
+
+    if (autoImportIconPacks) {
+      await tryImportLocalIconPack(item, downloadId, deleteZipAfterImport);
     }
   } catch (_) {}
 }

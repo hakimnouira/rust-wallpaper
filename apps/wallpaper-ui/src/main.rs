@@ -57,6 +57,7 @@ mod desktop {
         desktop_icons_hidden: bool,
         desktop_icons_auto_hide: bool,
         desktop_icons_restore_on_exit: bool,
+        daemon_ram_bytes: u64,
         last_updated: Option<Instant>,
     }
 
@@ -215,6 +216,7 @@ mod desktop {
         quit_after: Option<Instant>,
         window_visible: bool,
         visibility_flag: Arc<AtomicBool>,
+        shutdown_flag: Arc<AtomicBool>,
         autostart_enabled: bool,
         autostart_delay_secs: u32,
         direct_url_input: String,
@@ -250,6 +252,7 @@ mod desktop {
             theme: UiTheme,
             prefs: UiPrefs,
             visibility_flag: Arc<AtomicBool>,
+            shutdown_flag: Arc<AtomicBool>,
         ) -> Self {
             let (download_tx, download_rx) = mpsc::channel();
 
@@ -358,6 +361,7 @@ mod desktop {
                 quit_after: None,
                 window_visible: visibility_flag.load(Ordering::Relaxed),
                 visibility_flag,
+                shutdown_flag,
                 #[cfg(windows)]
                 autostart_enabled: wallpaper_windows::is_autostart_enabled(),
                 #[cfg(not(windows))]
@@ -912,12 +916,9 @@ mod desktop {
                     crate::tray::TrayAction::Quit => {
                         if !self.quitting {
                             self.quitting = true;
-                            self.quit_after = Some(Instant::now() + Duration::from_millis(750));
-                            self.send(Command::Quit, "Quitting Rust Wallpaper…");
-                            self.window_visible = false;
-                            self.visibility_flag.store(false, Ordering::Relaxed);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                            ctx.request_repaint_after(Duration::from_millis(100));
+                            let tray = self.tray_icon.take();
+                            initiate_full_shutdown(&self.shutdown_flag, tray);
                         }
                     }
                 }
@@ -934,24 +935,12 @@ mod desktop {
                 }
             }
 
-            // The window close button minimizes to the notification area. A real
-            // exit is available from the tray menu (or after a tray quit request).
+            // Clicking the window X button cleanly quits both the UI and the daemon.
             if ctx.input(|input| input.viewport().close_requested()) && !self.quitting {
-                if self.tray_icon.is_some() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                    self.window_visible = false;
-                    self.visibility_flag.store(false, Ordering::Relaxed);
-                    self.notice = "Rust Wallpaper is still running in the notification area. Right-click its icon to quit.".into();
-                } else {
-                    // If Windows refused to create the tray icon, closing must still
-                    // be able to stop the daemon instead of leaving it orphaned.
-                    self.quitting = true;
-                    self.quit_after = Some(Instant::now());
-                    self.window_visible = false;
-                    self.visibility_flag.store(false, Ordering::Relaxed);
-                    self.send(Command::Quit, "Quitting Rust Wallpaper…");
-                }
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                let tray = self.tray_icon.take();
+                initiate_full_shutdown(&self.shutdown_flag, tray);
             }
 
             // Drain background direct-URL download progress/completions
@@ -1187,6 +1176,17 @@ mod desktop {
                             {
                                 self.window_visible = false;
                                 self.visibility_flag.store(false, Ordering::SeqCst);
+                                self.textures.clear();
+                                self.current_cache_bytes = 0;
+                                self.visible_thumbnails.clear();
+                                self.cached_filtered_indices.clear();
+                                self.cached_filter_key = None;
+                                widgets::clear_icon_pack_preview_textures();
+                                #[cfg(windows)]
+                                {
+                                    wallpaper_windows::clear_icon_cache();
+                                    wallpaper_windows::trim_process_working_set();
+                                }
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                             }
 
@@ -1430,6 +1430,10 @@ mod desktop {
                     });
                 });
 
+            if self.page != Page::Widgets {
+                widgets::clear_icon_pack_preview_textures();
+            }
+
             egui::CentralPanel::default().show(ctx, |ui| match self.page {
                 Page::Overview => self.render_overview(ui, &snapshot),
                 Page::Library => self.render_library(ui, &snapshot),
@@ -1491,7 +1495,13 @@ mod desktop {
                         };
                         ui.small(left_msg);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.small("Alt+W Next  ·  Alt+M Mute  ·  Ctrl+K Search");
+                            ui.small(format!(
+                                "Alt+{} Next  ·  Alt+{} Pause  ·  Alt+{} Mute  ·  Alt+{} Icons  ·  Ctrl+K Search",
+                                self.hotkey_next_char,
+                                self.hotkey_pause_char,
+                                self.hotkey_mute_char,
+                                self.hotkey_icons_char,
+                            ));
                         });
                     });
                 });
@@ -1586,9 +1596,37 @@ mod desktop {
             .ok();
     }
 
+    pub(super) fn initiate_full_shutdown(
+        shutdown_flag: &Arc<AtomicBool>,
+        tray_icon: Option<crate::tray::TrayIcon>,
+    ) -> ! {
+        static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+        shutdown_flag.store(true, Ordering::SeqCst);
+        if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+            // Another thread is already performing the synchronous daemon quit.
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        drop(tray_icon);
+        if let Ok(rt) = Builder::new_current_thread().enable_all().build() {
+            rt.block_on(async {
+                let _ = timeout(Duration::from_millis(1200), async {
+                    if let Ok(mut client) = IpcClient::connect().await {
+                        let req = RequestEnvelope::new(Command::Quit);
+                        let _ = client.request(&req).await;
+                    }
+                })
+                .await;
+            });
+        }
+        std::process::exit(0);
+    }
+
     fn spawn_worker(
         snapshot: Arc<Mutex<Arc<Snapshot>>>,
         visibility: Arc<AtomicBool>,
+        shutdown_flag: Arc<AtomicBool>,
     ) -> mpsc::Sender<Command> {
         let (tx, rx) = mpsc::channel::<Command>();
         std::thread::Builder::new()
@@ -1611,6 +1649,9 @@ mod desktop {
                     let mut attempted_autostart = false;
                     let mut was_active = true;
                     loop {
+                        if shutdown_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
                         let active = visibility.load(Ordering::Relaxed);
                         if active && !was_active {
                             next_refresh = Instant::now();
@@ -1629,6 +1670,9 @@ mod desktop {
                                     next_refresh = Instant::now();
                                 }
                                 Err(error) => {
+                                    if shutdown_flag.load(Ordering::SeqCst) {
+                                        break;
+                                    }
                                     if !attempted_autostart {
                                         attempted_autostart = true;
                                         ensure_daemon_started();
@@ -1724,6 +1768,7 @@ mod desktop {
                                             desktop_icons_auto_hide: dash.desktop_icons_auto_hide,
                                             desktop_icons_restore_on_exit: dash
                                                 .desktop_icons_restore_on_exit,
+                                            daemon_ram_bytes: dash.daemon_ram_bytes,
                                             last_updated: Some(Instant::now()),
                                         };
                                         if let Ok(mut state) = snapshot.lock() {
@@ -1764,6 +1809,9 @@ mod desktop {
                                     *state = Arc::new(next);
                                 }
                             }
+                        }
+                        if shutdown_flag.load(Ordering::SeqCst) {
+                            break;
                         }
                         tokio::time::sleep(if active {
                             Duration::from_millis(40)
@@ -1811,7 +1859,8 @@ mod desktop {
         let prefs = UiPrefs::load();
         let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
         let visibility = Arc::new(AtomicBool::new(!start_hidden));
-        let commands = spawn_worker(snapshot.clone(), visibility.clone());
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let commands = spawn_worker(snapshot.clone(), visibility.clone(), shutdown_flag.clone());
         let (tray_tx, tray_rx) = mpsc::channel();
 
         let icon_data = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
@@ -1849,9 +1898,13 @@ mod desktop {
             Box::new(move |cc| {
                 configure_fonts(&cc.egui_ctx);
                 theme.apply(&cc.egui_ctx);
+                let tray_shutdown_flag = shutdown_flag.clone();
+                let tray_quit_flag = shutdown_flag.clone();
                 let tray_icon = crate::tray::TrayIcon::start(
                     cc.egui_ctx.clone(),
                     tray_tx,
+                    tray_shutdown_flag,
+                    Arc::new(move || initiate_full_shutdown(&tray_quit_flag, None)),
                     &prefs.hotkey_next_char,
                     &prefs.hotkey_pause_char,
                     &prefs.hotkey_mute_char,
@@ -1863,7 +1916,14 @@ mod desktop {
                 })
                 .ok();
                 Ok(Box::new(DesktopApp::new(
-                    snapshot, commands, tray_rx, tray_icon, theme, prefs, visibility,
+                    snapshot,
+                    commands,
+                    tray_rx,
+                    tray_icon,
+                    theme,
+                    prefs,
+                    visibility,
+                    shutdown_flag,
                 )))
             }),
         );

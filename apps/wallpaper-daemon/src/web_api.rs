@@ -244,6 +244,7 @@ async fn handle_connection(
     if path.starts_with("/api/wallpaper")
         || path.starts_with("/api/action")
         || path.starts_with("/api/import-local")
+        || path.starts_with("/api/icon-pack")
     {
         let expected = get_or_create_api_token();
         let expected_ext_origin = format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID);
@@ -315,6 +316,17 @@ async fn handle_connection(
         ("POST", "/api/import-local") | ("POST", "/api/import-local/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
             handle_import_local(&mut stream, &tx, &body_str, allowed_origin).await?;
+        }
+        ("GET", "/api/icon-packs") | ("GET", "/api/icon-packs/") => {
+            handle_list_icon_packs(&mut stream, allowed_origin).await?;
+        }
+        ("POST", "/api/icon-pack/import-local") | ("POST", "/api/icon-pack/import-local/") => {
+            let body_str = String::from_utf8_lossy(&body_bytes);
+            handle_import_local_icon_pack(&mut stream, &body_str, allowed_origin).await?;
+        }
+        ("POST", "/api/icon-pack") | ("POST", "/api/icon-pack/") => {
+            let body_str = String::from_utf8_lossy(&body_bytes);
+            handle_download_icon_pack(&mut stream, &body_str, allowed_origin).await?;
         }
         ("POST", "/api/action") | ("POST", "/api/action/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
@@ -958,6 +970,465 @@ async fn handle_import_local(
     .await
 }
 
+const MAX_ICON_PACK_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+const MAX_ICON_PACK_HTML_BYTES: u64 = 10 * 1024 * 1024;
+const ICON_PACK_DOWNLOAD_TIMEOUT_SECS: u64 = 30;
+
+async fn handle_list_icon_packs(
+    stream: &mut TcpStream,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let packs = tokio::task::spawn_blocking(wallpaper_core::list_imported_icon_packs)
+        .await
+        .unwrap_or_default();
+    let list: Vec<serde_json::Value> = packs
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                "name": p.name,
+                "icon_count": p.icon_count,
+                "source_url": p.source_url,
+            })
+        })
+        .collect();
+    let payload = serde_json::Value::Array(list);
+    send_json_response(stream, 200, "OK", &payload, allowed_origin).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ImportLocalIconPackRequest {
+    path: String,
+    name: Option<String>,
+    source_url: Option<String>,
+    referrer: Option<String>,
+    only_if_icon_pack: Option<bool>,
+}
+
+async fn handle_import_local_icon_pack(
+    stream: &mut TcpStream,
+    body: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let req: ImportLocalIconPackRequest = match serde_json::from_str(body) {
+        Ok(r) => r,
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "Bad Request",
+                "message": format!("Invalid JSON body: {e}")
+            });
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    let src_path = PathBuf::from(req.path.trim());
+    if !src_path.is_file() {
+        let json = serde_json::json!({
+            "error": "Not Found",
+            "message": format!("Local file not found: {}", src_path.display())
+        });
+        send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    if !wallpaper_core::is_icon_pack_archive_ext(&src_path) {
+        let json = serde_json::json!({
+            "error": "Unsupported File Type",
+            "message": format!("Expected .zip, .rar, or .7z archive: {}", src_path.display())
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let only_if_icon_pack = req.only_if_icon_pack.unwrap_or(false);
+    let name = req.name.filter(|s| !s.trim().is_empty());
+    let source_url = req
+        .source_url
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| req.referrer.filter(|s| !s.trim().is_empty()));
+
+    match tokio::task::spawn_blocking(move || {
+        wallpaper_core::import_icon_pack_archive(
+            &src_path,
+            name.as_deref(),
+            source_url.as_deref(),
+            only_if_icon_pack,
+        )
+    })
+    .await
+    {
+        Ok(Ok(Some(pack))) => {
+            let json = serde_json::json!({
+                "success": true,
+                "pack_id": pack.id,
+                "name": pack.name,
+                "icon_count": pack.icon_count,
+            });
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+        }
+        Ok(Ok(None)) => {
+            let json = serde_json::json!({
+                "success": false,
+                "ignored": true,
+            });
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+        }
+        Ok(Err(err)) => {
+            let json = serde_json::json!({
+                "error": "Icon Pack Import Failed",
+                "message": err.to_string(),
+            });
+            send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+        }
+        Err(err) => {
+            let json = serde_json::json!({
+                "error": "Icon Pack Import Failed",
+                "message": format!("Icon pack import worker failed: {err}"),
+            });
+            send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DownloadIconPackRequest {
+    url: Option<String>,
+    page_url: Option<String>,
+    title: Option<String>,
+}
+
+fn archive_ext_from_url(url: &str) -> Option<&'static str> {
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    let lower = without_query.to_ascii_lowercase();
+    if lower.ends_with(".zip") {
+        Some("zip")
+    } else if lower.ends_with(".rar") {
+        Some("rar")
+    } else if lower.ends_with(".7z") {
+        Some("7z")
+    } else {
+        None
+    }
+}
+
+fn detect_archive_ext_from_magic(path: &Path) -> Option<&'static str> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 8];
+    let n = std::io::Read::read(&mut file, &mut buf).ok()?;
+    if n >= 4 && buf[..4] == [0x50, 0x4B, 0x03, 0x04] {
+        Some("zip")
+    } else if n >= 6 && buf[..6] == [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07] {
+        Some("rar")
+    } else if n >= 6 && buf[..6] == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
+        Some("7z")
+    } else {
+        None
+    }
+}
+
+fn is_probably_html_file(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 256];
+    let Ok(n) = std::io::Read::read(&mut f, &mut buf) else {
+        return false;
+    };
+    let s = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+    s.contains("<!doctype") || s.contains("<html") || s.contains("<head") || s.contains("<body")
+}
+
+fn resolve_relative_url(base_url: &str, candidate: &str) -> Option<String> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("javascript:")
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("data:")
+    {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Some(trimmed.to_string());
+    }
+    let scheme_end = base_url.find("://")?;
+    let scheme = &base_url[..scheme_end];
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        return Some(format!("{scheme}://{rest}"));
+    }
+    let after_scheme = &base_url[scheme_end + 3..];
+    let origin_end = after_scheme
+        .find('/')
+        .map(|i| scheme_end + 3 + i)
+        .unwrap_or(base_url.len());
+    let origin = &base_url[..origin_end];
+    if trimmed.starts_with('/') {
+        Some(format!("{origin}{trimmed}"))
+    } else {
+        let base_dir = base_url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(base_url)
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+            .unwrap_or(origin);
+        Some(format!("{base_dir}/{trimmed}"))
+    }
+}
+
+fn extract_archive_url_from_html(html: &str, base_url: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+    for attr in ["href=", "data-url=", "data-href="] {
+        let mut search_from = 0usize;
+        while let Some(rel_idx) = lower[search_from..].find(attr) {
+            let val_start = search_from + rel_idx + attr.len();
+            let rest = &html[val_start..];
+            let quote = rest.as_bytes().first().copied();
+            let raw_val = if quote == Some(b'"') || quote == Some(b'\'') {
+                let q = quote.unwrap() as char;
+                rest[1..].split(q).next().unwrap_or("")
+            } else {
+                rest.split([' ', '>', '\r', '\n']).next().unwrap_or("")
+            };
+            let decoded = raw_val.replace("&amp;", "&");
+            let val_lower = decoded.to_ascii_lowercase();
+            let score = if archive_ext_from_url(&val_lower).is_some() {
+                3
+            } else if val_lower.contains("download")
+                && (val_lower.contains(".zip")
+                    || val_lower.contains(".rar")
+                    || val_lower.contains(".7z")
+                    || val_lower.contains("download.php"))
+            {
+                2
+            } else {
+                0
+            };
+            if score > 0 {
+                if let Some(resolved) = resolve_relative_url(base_url, &decoded) {
+                    candidates.push((score, resolved));
+                }
+            }
+            search_from = val_start + 1;
+            if search_from >= html.len() {
+                break;
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.into_iter().next().map(|(_, u)| u)
+}
+
+async fn download_bounded_with_timeout(
+    url: String,
+    dest: PathBuf,
+    max_bytes: u64,
+    timeout_secs: u64,
+) -> Result<(), String> {
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_worker = cancelled.clone();
+    let mut handle = tokio::task::spawn_blocking(move || {
+        wallpaper_core::download_online_file_cancellable(
+            &url,
+            &dest,
+            &cancel_worker,
+            max_bytes,
+            |_, _| {},
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    });
+
+    match tokio::time::timeout(Duration::from_secs(timeout_secs), &mut handle).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => Err(format!("Download worker panicked: {e}")),
+        Err(_) => {
+            cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            handle.abort();
+            Err(format!("Download timed out after {timeout_secs}s"))
+        }
+    }
+}
+
+async fn handle_download_icon_pack(
+    stream: &mut TcpStream,
+    body: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let req: DownloadIconPackRequest = match serde_json::from_str(body) {
+        Ok(r) => r,
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "Bad Request",
+                "message": format!("Invalid JSON body: {e}")
+            });
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    let primary_url = req
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            req.page_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string);
+
+    let Some(target_url) = primary_url else {
+        let json = serde_json::json!({
+            "error": "Bad Request",
+            "message": "Either 'url' or 'page_url' is required"
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    };
+
+    if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
+        let json = serde_json::json!({
+            "error": "Bad Request",
+            "message": "URL must begin with http:// or https://"
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
+    let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
+    let _ = std::fs::create_dir_all(&downloads_dir);
+    let temp_id = uuid::Uuid::new_v4();
+
+    let mut archive_url = target_url.clone();
+    let mut temp_archive = downloads_dir.join(format!(
+        "icon_pack_{temp_id}.{}",
+        archive_ext_from_url(&archive_url).unwrap_or("bin")
+    ));
+
+    if let Err(err) = download_bounded_with_timeout(
+        archive_url.clone(),
+        temp_archive.clone(),
+        MAX_ICON_PACK_DOWNLOAD_BYTES,
+        ICON_PACK_DOWNLOAD_TIMEOUT_SECS,
+    )
+    .await
+    {
+        let _ = std::fs::remove_file(&temp_archive);
+        let json = serde_json::json!({
+            "error": "Download Failed",
+            "message": err
+        });
+        send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    // If the downloaded payload is an HTML page (e.g. vsthemes.org), extract the archive link and download it.
+    if archive_ext_from_url(&archive_url).is_none() || is_probably_html_file(&temp_archive) {
+        let html_bytes = std::fs::read(&temp_archive).unwrap_or_default();
+        let _ = std::fs::remove_file(&temp_archive);
+        let max_html = MAX_ICON_PACK_HTML_BYTES as usize;
+        let html = String::from_utf8_lossy(&html_bytes[..html_bytes.len().min(max_html)]);
+        let Some(discovered) = extract_archive_url_from_html(&html, &archive_url) else {
+            let json = serde_json::json!({
+                "error": "Icon Pack Not Found",
+                "message": "Could not find a .zip, .rar, or .7z download link on the page"
+            });
+            send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+            return Ok(());
+        };
+        archive_url = discovered;
+        temp_archive = downloads_dir.join(format!(
+            "icon_pack_{temp_id}.{}",
+            archive_ext_from_url(&archive_url).unwrap_or("bin")
+        ));
+        if let Err(err) = download_bounded_with_timeout(
+            archive_url.clone(),
+            temp_archive.clone(),
+            MAX_ICON_PACK_DOWNLOAD_BYTES,
+            ICON_PACK_DOWNLOAD_TIMEOUT_SECS,
+        )
+        .await
+        {
+            let _ = std::fs::remove_file(&temp_archive);
+            let json = serde_json::json!({
+                "error": "Download Failed",
+                "message": err
+            });
+            send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    }
+
+    // Ensure the temp file has a recognized archive extension via magic bytes if needed.
+    if !wallpaper_core::is_icon_pack_archive_ext(&temp_archive) {
+        if let Some(ext) = detect_archive_ext_from_magic(&temp_archive) {
+            let renamed = temp_archive.with_extension(ext);
+            if std::fs::rename(&temp_archive, &renamed).is_ok() {
+                temp_archive = renamed;
+            }
+        }
+    }
+
+    let source_url = req
+        .page_url
+        .filter(|s| !s.trim().is_empty())
+        .or(Some(target_url));
+    let title = req.title.filter(|s| !s.trim().is_empty());
+    let archive_for_worker = temp_archive.clone();
+    let import_res = tokio::task::spawn_blocking(move || {
+        wallpaper_core::import_icon_pack_archive(
+            &archive_for_worker,
+            title.as_deref(),
+            source_url.as_deref(),
+            false,
+        )
+    })
+    .await;
+    let _ = std::fs::remove_file(&temp_archive);
+
+    match import_res {
+        Ok(Ok(Some(pack))) => {
+            let json = serde_json::json!({
+                "success": true,
+                "pack_id": pack.id,
+                "name": pack.name,
+                "icon_count": pack.icon_count,
+            });
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+        }
+        Ok(Ok(None)) => {
+            let json = serde_json::json!({
+                "error": "Icon Pack Import Failed",
+                "message": "Archive did not contain any supported icon files"
+            });
+            send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+        }
+        Ok(Err(err)) => {
+            let json = serde_json::json!({
+                "error": "Icon Pack Import Failed",
+                "message": err.to_string()
+            });
+            send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+        }
+        Err(err) => {
+            let json = serde_json::json!({
+                "error": "Icon Pack Import Failed",
+                "message": format!("Icon pack import worker failed: {err}")
+            });
+            send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn import_and_respond(
     stream: &mut TcpStream,
     tx: &SyncSender<PendingRequest>,
@@ -1117,7 +1588,7 @@ async fn import_and_respond(
         "width": width,
         "height": height,
         "resolution": match (width, height) {
-            (Some(width), Some(height)) => format!("{width} × {height}"),
+            (Some(width), Some(height)) => format!("{width} Ã— {height}"),
             _ => "Resolution unavailable".to_string()
         },
         "source": final_dest.to_string_lossy(),
@@ -1395,7 +1866,7 @@ async fn handle_extension_install_page(
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>RustWallpaper Companion — Setup &amp; Test</title>
+  <title>RustWallpaper Companion â€” Setup &amp; Test</title>
   <style>
     :root {{
       --bg: #0A0B0E;
@@ -1553,7 +2024,7 @@ async fn handle_extension_install_page(
         const data = await res.json();
         const count = Array.isArray(data.monitors) ? data.monitors.length : 0;
         badge.className = 'pill pill-ok';
-        badge.textContent = 'Daemon Online · v' + (data.version || '?') + ' · ' + count + ' monitor(s)';
+        badge.textContent = 'Daemon Online Â· v' + (data.version || '?') + ' Â· ' + count + ' monitor(s)';
       }} catch (e) {{
         badge.className = 'pill pill-err';
         badge.textContent = 'Daemon Offline';
@@ -1812,5 +2283,43 @@ mod security_tests {
         ] {
             assert_eq!(sanitize_scene_rel_path(bad), None, "accepted {bad}");
         }
+    }
+
+    #[test]
+    fn extract_archive_url_from_html_finds_direct_and_relative_links() {
+        let html = r#"
+            <html><body>
+                <a href="/files/glass-icons.zip">Download</a>
+            </body></html>
+        "#;
+        assert_eq!(
+            extract_archive_url_from_html(html, "https://vsthemes.org/icons/123-glass.html"),
+            Some("https://vsthemes.org/files/glass-icons.zip".to_string())
+        );
+
+        let html_7z = r#"<a data-url="https://cdn.example.com/packs/neon.7z?dl=1">Get</a>"#;
+        assert_eq!(
+            extract_archive_url_from_html(html_7z, "https://vsthemes.org/icons/123"),
+            Some("https://cdn.example.com/packs/neon.7z?dl=1".to_string())
+        );
+    }
+
+    #[test]
+    fn icon_pack_requests_deserialize_correctly() {
+        let local: ImportLocalIconPackRequest =
+            serde_json::from_str(r#"{"path":"C:\\Downloads\\icons.rar","only_if_icon_pack":true}"#)
+                .unwrap();
+        assert_eq!(local.path, r"C:\Downloads\icons.rar");
+        assert_eq!(local.only_if_icon_pack, Some(true));
+
+        let remote: DownloadIconPackRequest = serde_json::from_str(
+            r#"{"url":"https://vsthemes.org/icons/pack.zip","title":"Glass"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            remote.url.as_deref(),
+            Some("https://vsthemes.org/icons/pack.zip")
+        );
+        assert_eq!(remote.title.as_deref(), Some("Glass"));
     }
 }

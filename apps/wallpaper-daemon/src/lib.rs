@@ -12,7 +12,7 @@ use wallpaper_core::monitors::{
     Assignment, MonitorLifecycle, MonitorRegistry, SqliteAssignmentStore,
 };
 use wallpaper_core::registration::RegistrationReport;
-use wallpaper_core::runtime::{parse_control_command, resolve_device, RuntimeState};
+use wallpaper_core::runtime::{parse_control_command, resolve_device, RuntimeEvent, RuntimeState};
 use wallpaper_core::supervisor::RuntimeSupervisor;
 use wallpaper_core::{
     HardwareAcceleration, PerformanceProfile, PlaybackConfig, PlaybackPolicy, WallpaperLibrary,
@@ -246,6 +246,12 @@ pub fn run_daemon_with_options(
         let playback_settings = ipc_commands::load_playback_settings(&library);
         let mut runtime_state = RuntimeState::new(PlaybackPolicy::for_profile(profile));
         runtime_state.set_playback_settings(playback_settings);
+        if let Some((on_battery, _)) = wallpaper_windows::query_power_status() {
+            runtime_state.apply_event(
+                RuntimeEvent::PowerSourceChanged { on_battery },
+                Instant::now(),
+            );
+        }
         let mut runtime = RuntimeSupervisor::new(runtime_state, lifecycle, HealthPolicy::default());
         let (target_fps, ram_budget_mb, quality) =
             ipc_commands::load_performance_settings(&library);
@@ -524,6 +530,15 @@ pub fn run_daemon_with_options(
                 let _ = pending.reply.send(response);
             }
 
+            if !RUNNING.load(Ordering::SeqCst)
+                || !external_running
+                    .as_ref()
+                    .map(|f| f.load(Ordering::SeqCst))
+                    .unwrap_or(true)
+            {
+                break;
+            }
+
             // 10-second initial peak RAM and CPU benchmark for wallpapers
             if let Some(ref mut bench) = active_benchmark {
                 if bench.started_at.elapsed() < Duration::from_secs(10) {
@@ -691,6 +706,11 @@ pub fn run_daemon_with_options(
                 );
             }
 
+            let any_widget_enabled = widgets_config.widgets.iter().any(|w| w.enabled);
+            let shell_active = any_widget_enabled
+                || widgets_config.mac_top_bar.enabled
+                || widgets_config.mac_dock.enabled;
+
             if now.saturating_duration_since(last_widget_tick) >= Duration::from_secs(1) {
                 last_widget_tick = now;
                 if let Some(p) =
@@ -712,31 +732,37 @@ pub fn run_daemon_with_options(
                         }
                     }
                 }
-                let mut stats = telemetry_sampler.sample();
-                let media_snap = if widgets_config
-                    .get(wallpaper_core::DesktopWidgetKind::MediaPlayer)
-                    .is_some_and(|w| w.enabled)
-                {
-                    media_monitor.snapshot()
+                let (stats, media_art) = if shell_active {
+                    let mut stats = telemetry_sampler.sample();
+                    let media_snap = if widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::MediaPlayer)
+                        .is_some_and(|w| w.enabled)
+                    {
+                        media_monitor.snapshot()
+                    } else {
+                        Default::default()
+                    };
+                    stats.media = media_snap.info;
+                    if audio_capture.is_enabled() {
+                        stats.audio_bars = audio_capture.bars();
+                    }
+                    if widgets_config.mac_top_bar.enabled {
+                        stats.active_window_title = wallpaper_windows::query_active_window_title();
+                    }
+                    if let Ok(mut guard) = shared_stats.write() {
+                        *guard = stats.clone();
+                    }
+                    (stats, media_snap.art_rgba)
                 } else {
-                    Default::default()
+                    let stats = shared_stats.read().map(|s| s.clone()).unwrap_or_default();
+                    (stats, None)
                 };
-                stats.media = media_snap.info;
-                if audio_capture.is_enabled() {
-                    stats.audio_bars = audio_capture.bars();
-                }
-                if widgets_config.mac_top_bar.enabled {
-                    stats.active_window_title = wallpaper_windows::query_active_window_title();
-                }
-                if let Ok(mut guard) = shared_stats.write() {
-                    *guard = stats.clone();
-                }
                 ipc_commands::sync_widgets_with_scene_clock_media(
                     &widgets_config,
                     manager.active_scene_has_clock(),
                     &mut widget_overlay,
                     &stats,
-                    media_snap.art_rgba.as_ref(),
+                    media_art.as_ref(),
                 );
                 let any_fs = runtime
                     .runtime
@@ -787,11 +813,14 @@ pub fn run_daemon_with_options(
                 break;
             }
             // Most work is event-driven; use 16 ms (~60 fps) during shell animations,
-            // 25 ms when Audio Visualizer is active (~30 fps), otherwise 50 ms idle wait.
+            // 25 ms when Audio Visualizer is active (~30 fps), 100 ms when completely
+            // quiet (no widgets/top bar/dock), otherwise 50 ms idle wait.
             let sleep_ms = if desktop_shell.is_animating() {
                 16
             } else if audio_capture.is_enabled() {
                 25
+            } else if !shell_active {
+                100
             } else {
                 50
             };

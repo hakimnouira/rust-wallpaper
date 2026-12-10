@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use wallpaper_core::{match_icon_for_name, ImportedIconPack, WidgetOverlaySettings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconPackTheme {
@@ -113,6 +114,9 @@ pub struct DesktopShortcutInfo {
     pub target_path: String,
 }
 
+const ICON_CACHE_MAX_ENTRIES: usize = 64;
+const ICON_CACHE_CANONICAL_SIZE: u32 = 64;
+
 fn icon_cache() -> &'static Mutex<HashMap<String, (u32, u32, Vec<u8>)>> {
     static CACHE: OnceLock<Mutex<HashMap<String, (u32, u32, Vec<u8>)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -122,6 +126,48 @@ pub fn clear_icon_cache() {
     if let Ok(mut g) = icon_cache().lock() {
         g.clear();
     }
+}
+
+/// Trims the current process's working set via Win32 `K32EmptyWorkingSet`.
+#[cfg(windows)]
+pub fn trim_process_working_set() {
+    use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_process_working_set() {}
+
+/// Returns the current process working set size in bytes via Win32 `K32GetProcessMemoryInfo`.
+#[cfg(windows)]
+pub fn get_current_process_ram_bytes() -> u64 {
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut pmc = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        if K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut pmc,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .as_bool()
+        {
+            pmc.WorkingSetSize as u64
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn get_current_process_ram_bytes() -> u64 {
+    0
 }
 
 /// Encodes an RGBA image buffer as a valid Windows `.ico` file containing a lossless PNG frame.
@@ -294,54 +340,81 @@ pub fn generate_icon_pack_files(
 }
 
 /// Extracts a 32-bit RGBA icon for an `.exe`, `.lnk`, folder, or custom image override.
+///
+/// Internally caches at a single canonical 64x64 size (capped at 64 entries) so animated
+/// dock magnification never explodes the cache across per-pixel sizes.
 pub fn extract_file_icon_rgba(
     target_path: &str,
     custom_icon: Option<&str>,
     size: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let sz = size.clamp(16, 128);
-    let key = format!("{}|{}|{}", target_path, custom_icon.unwrap_or(""), sz);
-    if let Ok(g) = icon_cache().lock() {
-        if let Some(cached) = g.get(&key) {
-            return Some(cached.clone());
-        }
-    }
+    let key = format!("{}|{}", target_path, custom_icon.unwrap_or(""));
 
-    let mut result: Option<(u32, u32, Vec<u8>)> = None;
-    if let Some(custom) = custom_icon.filter(|s| !s.trim().is_empty()) {
-        if let Ok(img) = image::open(custom) {
-            let rgba = img.resize_exact(sz, sz, FilterType::Lanczos3).to_rgba8();
-            result = Some((sz, sz, rgba.into_raw()));
-        }
-    }
+    let canonical = if let Ok(g) = icon_cache().lock() {
+        g.get(&key).cloned()
+    } else {
+        None
+    };
 
-    #[cfg(windows)]
-    if result.is_none() {
-        result = extract_win32_shgetfileinfo(target_path, sz);
-    }
-
-    if result.is_none() {
-        // Fallback crisp squircle icon (e.g. ms-settings: or URI targets)
-        let rgba = render_squircle_icon(
-            sz,
-            [56, 189, 248],
-            [37, 99, 235],
-            [147, 197, 253],
-            4,
-            [248, 250, 252],
-        );
-        result = Some((sz, sz, rgba));
-    }
-
-    if let Some(ref val) = result {
-        if let Ok(mut g) = icon_cache().lock() {
-            if g.len() > 256 {
-                g.clear();
+    let (cw, ch, cbytes) = match canonical {
+        Some(cached) => cached,
+        None => {
+            let mut result: Option<(u32, u32, Vec<u8>)> = None;
+            if let Some(custom) = custom_icon.filter(|s| !s.trim().is_empty()) {
+                if let Ok(img) = image::open(custom) {
+                    let rgba = img
+                        .resize_exact(
+                            ICON_CACHE_CANONICAL_SIZE,
+                            ICON_CACHE_CANONICAL_SIZE,
+                            FilterType::Lanczos3,
+                        )
+                        .to_rgba8();
+                    result = Some((
+                        ICON_CACHE_CANONICAL_SIZE,
+                        ICON_CACHE_CANONICAL_SIZE,
+                        rgba.into_raw(),
+                    ));
+                }
             }
-            g.insert(key, val.clone());
+
+            #[cfg(windows)]
+            if result.is_none() {
+                result = extract_win32_shgetfileinfo(target_path, ICON_CACHE_CANONICAL_SIZE);
+            }
+
+            if result.is_none() {
+                // Fallback crisp squircle icon (e.g. ms-settings: or URI targets)
+                let rgba = render_squircle_icon(
+                    ICON_CACHE_CANONICAL_SIZE,
+                    [56, 189, 248],
+                    [37, 99, 235],
+                    [147, 197, 253],
+                    4,
+                    [248, 250, 252],
+                );
+                result = Some((ICON_CACHE_CANONICAL_SIZE, ICON_CACHE_CANONICAL_SIZE, rgba));
+            }
+
+            let val = result?;
+            if let Ok(mut g) = icon_cache().lock() {
+                if g.len() >= ICON_CACHE_MAX_ENTRIES {
+                    g.clear();
+                }
+                g.insert(key, val.clone());
+            }
+            val
         }
+    };
+
+    if sz == cw && sz == ch {
+        Some((cw, ch, cbytes))
+    } else if let Some(img) = RgbaImage::from_raw(cw, ch, cbytes) {
+        let resized = image::imageops::resize(&img, sz, sz, FilterType::Triangle);
+        Some((sz, sz, resized.into_raw()))
+    } else {
+        None
     }
-    result
 }
 
 #[cfg(windows)]
@@ -738,11 +811,42 @@ pub fn scan_desktop_shortcuts() -> Vec<DesktopShortcutInfo> {
         .collect()
 }
 
-/// Changes a `.lnk` desktop shortcut's icon (auto-converting PNG/JPG to `.ico`).
+/// Changes a `.lnk` desktop shortcut's icon (auto-converting PNG/JPG to `.ico`),
+/// backing up the original `IconLocation` once to `%LOCALAPPDATA%\RustWallpaper\shortcut_icon_backup.json`.
 #[cfg(windows)]
 pub fn set_shortcut_icon(lnk_path: &Path, image_or_ico: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let backup_path = app_data_root().join("shortcut_icon_backup.json");
+    let mut backup: HashMap<String, String> = fs::read(&backup_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let lnk_key = lnk_path.to_string_lossy().to_string();
+    let lnk_esc = lnk_key.replace('\'', "''");
+
+    if !backup.contains_key(&lnk_key) {
+        let read_ps = format!(
+            "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{lnk_esc}'); Write-Output $s.IconLocation"
+        );
+        if let Ok(read_out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &read_ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if read_out.status.success() {
+                let orig = String::from_utf8_lossy(&read_out.stdout).trim().to_string();
+                backup.insert(lnk_key.clone(), orig);
+                if let Some(parent) = backup_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Ok(json) = serde_json::to_vec_pretty(&backup) {
+                    let _ = fs::write(&backup_path, json);
+                }
+            }
+        }
+    }
 
     let stem = lnk_path
         .file_stem()
@@ -757,7 +861,6 @@ pub fn set_shortcut_icon(lnk_path: &Path, image_or_ico: &Path) -> Result<(), Str
         .join(format!("lnk_{safe}.ico"));
     convert_image_to_ico(image_or_ico, &dest_ico)?;
 
-    let lnk_esc = lnk_path.to_string_lossy().replace('\'', "''");
     let ico_esc = dest_ico.to_string_lossy().replace('\'', "''");
     let ps = format!(
         "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{lnk_esc}'); $s.IconLocation = '{ico_esc},0'; $s.Save()"
@@ -778,6 +881,127 @@ pub fn set_shortcut_icon(lnk_path: &Path, image_or_ico: &Path) -> Result<(), Str
 #[cfg(not(windows))]
 pub fn set_shortcut_icon(_lnk_path: &Path, _image_or_ico: &Path) -> Result<(), String> {
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApplyIconPackReport {
+    pub system_matched: usize,
+    pub shortcuts_matched: usize,
+    pub dock_matched: usize,
+    pub groups_matched: usize,
+}
+
+/// Applies an imported icon pack across Windows System Icons, Desktop `.lnk` shortcuts,
+/// Mac Dock items, and App Group widget items.
+pub fn apply_imported_icon_pack(
+    pack: &ImportedIconPack,
+    widgets: &mut WidgetOverlaySettings,
+) -> Result<ApplyIconPackReport, String> {
+    let mut report = ApplyIconPackReport::default();
+
+    for kind in SystemIconKind::ALL {
+        if let Some(entry) = match_icon_for_name(pack, kind.label()) {
+            set_system_icon(kind, Path::new(&entry.file_path))?;
+            report.system_matched += 1;
+        }
+    }
+
+    for sc in scan_desktop_shortcuts() {
+        if let Some(entry) = match_icon_for_name(pack, &sc.name) {
+            set_shortcut_icon(&sc.lnk_path, Path::new(&entry.file_path))?;
+            report.shortcuts_matched += 1;
+        }
+    }
+
+    for item in &mut widgets.mac_dock.items {
+        if let Some(entry) =
+            match_icon_for_name(pack, &item.name).or_else(|| match_icon_for_name(pack, &item.id))
+        {
+            item.custom_icon_path = Some(entry.file_path.clone());
+            report.dock_matched += 1;
+        }
+    }
+
+    for group in &mut widgets.app_groups {
+        for item in &mut group.items {
+            if let Some(entry) = match_icon_for_name(pack, &item.name)
+                .or_else(|| match_icon_for_name(pack, &item.id))
+            {
+                item.custom_icon_path = Some(entry.file_path.clone());
+                report.groups_matched += 1;
+            }
+        }
+    }
+
+    clear_icon_cache();
+    Ok(report)
+}
+
+/// Restores Windows System Icons, backed-up Desktop `.lnk` shortcuts, and clears
+/// imported `icon_packs` paths from Mac Dock & App Groups.
+/// Returns `(system_restored, shortcuts_restored)`.
+pub fn restore_all_icons(widgets: &mut WidgetOverlaySettings) -> Result<(usize, usize), String> {
+    restore_default_system_icons()?;
+    let system_restored = SystemIconKind::ALL.len();
+    let mut shortcuts_restored = 0usize;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let backup_path = app_data_root().join("shortcut_icon_backup.json");
+        if let Ok(bytes) = fs::read(&backup_path) {
+            if let Ok(backup) = serde_json::from_slice::<HashMap<String, String>>(&bytes) {
+                for (lnk_str, orig_loc) in backup {
+                    if !Path::new(&lnk_str).exists() {
+                        continue;
+                    }
+                    let lnk_esc = lnk_str.replace('\'', "''");
+                    let loc_esc = orig_loc.replace('\'', "''");
+                    let ps = format!(
+                        "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{lnk_esc}'); $s.IconLocation = '{loc_esc}'; $s.Save()"
+                    );
+                    if let Ok(out) = std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                    {
+                        if out.status.success() {
+                            shortcuts_restored += 1;
+                        }
+                    }
+                }
+            }
+            let _ = fs::remove_file(&backup_path);
+        }
+        notify_shell_icons_changed();
+    }
+
+    for item in &mut widgets.mac_dock.items {
+        if item
+            .custom_icon_path
+            .as_deref()
+            .is_some_and(|p| p.contains("icon_packs"))
+        {
+            item.custom_icon_path = None;
+        }
+    }
+
+    for group in &mut widgets.app_groups {
+        for item in &mut group.items {
+            if item
+                .custom_icon_path
+                .as_deref()
+                .is_some_and(|p| p.contains("icon_packs"))
+            {
+                item.custom_icon_path = None;
+            }
+        }
+    }
+
+    clear_icon_cache();
+    Ok((system_restored, shortcuts_restored))
 }
 
 /// Changes Windows Explorer desktop icon size (`Small`, `Medium`, `Large`) natively.
