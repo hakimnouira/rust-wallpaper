@@ -171,6 +171,8 @@ pub struct DesktopWidgetConfig {
     pub pomodoro_is_break: bool,
     #[serde(default = "default_pomodoro_remaining")]
     pub pomodoro_remaining_secs: u32,
+    #[serde(default)]
+    pub media_compact: bool,
 }
 
 impl Default for DesktopWidgetConfig {
@@ -216,6 +218,7 @@ impl DesktopWidgetConfig {
             pomodoro_running: false,
             pomodoro_is_break: false,
             pomodoro_remaining_secs: 25 * 60,
+            media_compact: false,
         }
     }
 }
@@ -223,6 +226,166 @@ impl DesktopWidgetConfig {
 /// Persistent settings for all native floating desktop widget overlays.
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppShortcutEntry {
+    pub id: String,
+    pub name: String,
+    pub target_path: String,
+    #[serde(default)]
+    pub custom_icon_path: Option<String>,
+}
+
+fn default_group_cols() -> u32 {
+    4
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppGroupWidgetConfig {
+    pub id: String,
+    pub title: String,
+    pub enabled: bool,
+    pub x: i32,
+    pub y: i32,
+    #[serde(default = "default_group_cols")]
+    pub columns: u32,
+    #[serde(default = "default_scale")]
+    pub scale: f32,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    pub locked: bool,
+    #[serde(default = "default_accent")]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub items: Vec<AppShortcutEntry>,
+}
+
+impl Default for AppGroupWidgetConfig {
+    fn default() -> Self {
+        Self {
+            id: "group_apps".into(),
+            title: "Apps".into(),
+            enabled: false,
+            x: 720,
+            y: 60,
+            columns: 4,
+            scale: 1.0,
+            opacity: 0.90,
+            locked: false,
+            accent_hex: "#38BDF8".into(),
+            items: Vec::new(),
+        }
+    }
+}
+
+fn default_dock_icon_size() -> u32 {
+    46
+}
+fn default_dock_opacity() -> f32 {
+    0.88
+}
+fn default_top_bar_height() -> u32 {
+    28
+}
+fn default_top_bar_opacity() -> f32 {
+    0.85
+}
+
+pub fn default_mac_dock_items() -> Vec<AppShortcutEntry> {
+    vec![
+        AppShortcutEntry {
+            id: "explorer".into(),
+            name: "Finder (Explorer)".into(),
+            target_path: r"C:\Windows\explorer.exe".into(),
+            custom_icon_path: None,
+        },
+        AppShortcutEntry {
+            id: "terminal".into(),
+            name: "Terminal".into(),
+            target_path: r"C:\Windows\System32\cmd.exe".into(),
+            custom_icon_path: None,
+        },
+        AppShortcutEntry {
+            id: "notepad".into(),
+            name: "Notepad".into(),
+            target_path: r"C:\Windows\System32\notepad.exe".into(),
+            custom_icon_path: None,
+        },
+        AppShortcutEntry {
+            id: "calc".into(),
+            name: "Calculator".into(),
+            target_path: r"C:\Windows\System32\calc.exe".into(),
+            custom_icon_path: None,
+        },
+        AppShortcutEntry {
+            id: "settings".into(),
+            name: "Windows Settings".into(),
+            target_path: "ms-settings:".into(),
+            custom_icon_path: None,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MacDockConfig {
+    pub enabled: bool,
+    #[serde(default = "default_dock_icon_size")]
+    pub icon_size: u32,
+    #[serde(default = "default_dock_opacity")]
+    pub opacity: f32,
+    #[serde(default = "default_true")]
+    pub magnification: bool,
+    pub hide_windows_taskbar: bool,
+    #[serde(default = "default_true")]
+    pub restore_taskbar_on_exit: bool,
+    #[serde(default = "default_mac_dock_items")]
+    pub items: Vec<AppShortcutEntry>,
+}
+
+impl Default for MacDockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            icon_size: 46,
+            opacity: 0.88,
+            magnification: true,
+            hide_windows_taskbar: false,
+            restore_taskbar_on_exit: true,
+            items: default_mac_dock_items(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MacTopBarConfig {
+    pub enabled: bool,
+    #[serde(default = "default_top_bar_height")]
+    pub height: u32,
+    #[serde(default = "default_top_bar_opacity")]
+    pub opacity: f32,
+    #[serde(default = "default_true")]
+    pub show_cpu_ram: bool,
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    #[serde(default = "default_true")]
+    pub show_battery: bool,
+}
+
+impl Default for MacTopBarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            height: 28,
+            opacity: 0.85,
+            show_cpu_ram: true,
+            show_clock: true,
+            show_battery: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -239,6 +402,12 @@ pub struct WidgetOverlaySettings {
     pub snap_to_grid: bool,
     #[serde(default = "default_grid_size")]
     pub grid_size: i32,
+    #[serde(default)]
+    pub app_groups: Vec<AppGroupWidgetConfig>,
+    #[serde(default)]
+    pub mac_dock: MacDockConfig,
+    #[serde(default)]
+    pub mac_top_bar: MacTopBarConfig,
 }
 
 impl Default for WidgetOverlaySettings {
@@ -253,6 +422,9 @@ impl Default for WidgetOverlaySettings {
             light_mode: false,
             snap_to_grid: true,
             grid_size: 16,
+            app_groups: Vec::new(),
+            mac_dock: MacDockConfig::default(),
+            mac_top_bar: MacTopBarConfig::default(),
         }
     }
 }

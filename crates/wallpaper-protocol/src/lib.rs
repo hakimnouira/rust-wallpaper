@@ -180,6 +180,18 @@ pub enum Command {
     MediaControl {
         action: String,
     },
+    /// Seek active media session to `position_secs` via Windows GSMTC.
+    MediaSeek {
+        position_secs: u64,
+    },
+    /// Launch a desktop app/shortcut/URI from a widget or dock.
+    LaunchShortcut {
+        target_path: String,
+    },
+    /// Enable or disable the complete macOS Layout Mode preset.
+    ApplyMacLayoutPreset {
+        enabled: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

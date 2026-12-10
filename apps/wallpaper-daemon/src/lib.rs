@@ -320,12 +320,14 @@ pub fn run_daemon_with_options(
         let initial_stats = telemetry_sampler.sample();
         let shared_stats = std::sync::Arc::new(std::sync::RwLock::new(initial_stats.clone()));
         let mut widget_overlay = wallpaper_windows::WidgetOverlayManager::new();
+        let mut desktop_shell = wallpaper_windows::DesktopShellManager::new();
         ipc_commands::sync_widgets_with_scene_clock(
             &widgets_config,
             manager.active_scene_has_clock(),
             &mut widget_overlay,
             &initial_stats,
         );
+        desktop_shell.sync(&widgets_config, &initial_stats, false);
 
         let (ipc_tx, ipc_rx) = ipc::start();
         web_api::start(ipc_tx.clone(), web_api::DEFAULT_PORT, shared_stats.clone());
@@ -377,16 +379,41 @@ pub fn run_daemon_with_options(
                 break;
             }
             widget_overlay.pump_messages();
+            desktop_shell.pump_messages();
+            desktop_shell.refresh_dock_if_hovered(&widgets_config);
             let moved_widgets = widget_overlay.take_moved_positions();
-            if !moved_widgets.is_empty() {
+            let moved_groups = desktop_shell.take_moved_groups();
+            if !moved_widgets.is_empty() || !moved_groups.is_empty() {
                 for (kind, x, y) in moved_widgets {
                     if let Some(w) = widgets_config.widgets.iter_mut().find(|w| w.kind == kind) {
                         w.x = x;
                         w.y = y;
                     }
                 }
+                for (gid, x, y) in moved_groups {
+                    if let Some(g) = widgets_config.app_groups.iter_mut().find(|g| g.id == gid) {
+                        g.x = x;
+                        g.y = y;
+                    }
+                }
                 if let Err(err) = widgets_config.save() {
                     warn!(%err, "Failed to save dragged widget positions");
+                }
+            }
+            for shell_act in desktop_shell.poll_shell_actions() {
+                match shell_act {
+                    wallpaper_windows::ShellAction::Launch(target) => {
+                        let _ = wallpaper_windows::launch_shortcut(&target);
+                    }
+                    wallpaper_windows::ShellAction::ToggleDesktopIcons => {
+                        let cur = wallpaper_windows::are_desktop_icons_hidden();
+                        if wallpaper_windows::set_desktop_icons_hidden(!cur).is_ok() {
+                            icon_policy.daemon_hid_icons = !cur;
+                        }
+                    }
+                    wallpaper_windows::ShellAction::ShowMainWindow => {
+                        let _ = wallpaper_windows::focus_existing_ui_window();
+                    }
                 }
             }
             let interactions = widget_overlay.poll_interactions();
@@ -402,6 +429,18 @@ pub fn run_daemon_with_options(
                         }
                         wallpaper_windows::widget_overlay::WidgetInteraction::MediaNext => {
                             media_monitor.send_command("next");
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::MediaSeekPct(pct) => {
+                            let dur = shared_stats
+                                .read()
+                                .ok()
+                                .and_then(|s| s.media.as_ref().map(|m| m.duration_secs))
+                                .unwrap_or(0);
+                            if dur > 0 {
+                                let target_s =
+                                    ((pct.clamp(0.0, 1.0)) * (dur as f32)).round() as u64;
+                                media_monitor.send_command(&format!("seek:{target_s}"));
+                            }
                         }
                         wallpaper_windows::widget_overlay::WidgetInteraction::PomodoroToggle => {
                             if let Some(p) = widgets_config
@@ -478,6 +517,7 @@ pub fn run_daemon_with_options(
                     &media_monitor,
                     &audio_capture,
                     &mut icon_policy,
+                    &mut desktop_shell,
                 );
                 let _ = pending.reply.send(response);
             }
@@ -683,6 +723,9 @@ pub fn run_daemon_with_options(
                 if audio_capture.is_enabled() {
                     stats.audio_bars = audio_capture.bars();
                 }
+                if widgets_config.mac_top_bar.enabled {
+                    stats.active_window_title = wallpaper_windows::query_active_window_title();
+                }
                 if let Ok(mut guard) = shared_stats.write() {
                     *guard = stats.clone();
                 }
@@ -693,6 +736,12 @@ pub fn run_daemon_with_options(
                     &stats,
                     media_snap.art_rgba.as_ref(),
                 );
+                let any_fs = runtime
+                    .runtime
+                    .status(&known_monitors)
+                    .iter()
+                    .any(|s| s.suspended);
+                desktop_shell.sync(&widgets_config, &stats, any_fs);
             } else if audio_capture.is_enabled()
                 && now.saturating_duration_since(last_viz_tick) >= Duration::from_millis(33)
             {
@@ -743,6 +792,7 @@ pub fn run_daemon_with_options(
 
         info!("Shutting down daemon");
         widget_overlay.destroy_all();
+        desktop_shell.destroy_all();
         if icon_policy.restore_on_exit && icon_policy.daemon_hid_icons {
             let _ = wallpaper_windows::set_desktop_icons_hidden(false);
         }

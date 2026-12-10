@@ -12,11 +12,12 @@ use wallpaper_core::widgets::{
     DesktopWidgetConfig, DesktopWidgetKind, WidgetOverlaySettings, WidgetThemePreset,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WidgetInteraction {
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    MediaSeekPct(f32),
     PomodoroToggle,
     PomodoroReset,
     TodoToggle(usize),
@@ -238,7 +239,7 @@ impl OverlayFonts {
     }
 }
 
-fn draw_text(
+pub(crate) fn draw_text(
     buf: &mut PixelBuffer,
     font: Option<&FontArc>,
     text: &str,
@@ -317,7 +318,7 @@ pub fn parse_hex_rgb(hex: &str) -> [u8; 3] {
     [56, 189, 248]
 }
 
-fn scale_alpha(a: u8, opacity: f32) -> u8 {
+pub(crate) fn scale_alpha(a: u8, opacity: f32) -> u8 {
     ((a as f32) * opacity.clamp(0.15, 1.0))
         .round()
         .clamp(0.0, 255.0) as u8
@@ -339,7 +340,7 @@ pub fn render_widget_buffer(
     )
 }
 
-fn fill_circle_px(buf: &mut PixelBuffer, cx: f32, cy: f32, radius: f32, rgba: [u8; 4]) {
+pub(crate) fn fill_circle_px(buf: &mut PixelBuffer, cx: f32, cy: f32, radius: f32, rgba: [u8; 4]) {
     let x0 = ((cx - radius - 1.0).floor() as i32).max(0);
     let y0 = ((cy - radius - 1.0).floor() as i32).max(0);
     let x1 = ((cx + radius + 1.0).ceil() as i32).min(buf.width as i32);
@@ -407,7 +408,7 @@ fn draw_sparkline(
     }
 }
 
-fn blit_rgba_rounded(
+pub(crate) fn blit_rgba_rounded(
     buf: &mut PixelBuffer,
     dst_x: i32,
     dst_y: i32,
@@ -464,6 +465,151 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     (next - start).num_days().max(28) as u32
 }
 
+fn fill_triangle(
+    buf: &mut PixelBuffer,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    rgba: [u8; 4],
+) {
+    let min_x = p0.0.min(p1.0).min(p2.0).floor().max(0.0) as i32;
+    let max_x = p0.0.max(p1.0).max(p2.0).ceil().min(buf.width as f32) as i32;
+    let min_y = p0.1.min(p1.1).min(p2.1).floor().max(0.0) as i32;
+    let max_y = p0.1.max(p1.1).max(p2.1).ceil().min(buf.height as f32) as i32;
+    let edge = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> f32 {
+        (c.0 - a.0) * (b.1 - a.1) - (c.1 - a.1) * (b.0 - a.0)
+    };
+    let area = edge(p0, p1, p2);
+    if area.abs() < 0.001 {
+        return;
+    }
+    let sign = area.signum();
+    let len0 = (p2.0 - p1.0).hypot(p2.1 - p1.1).max(0.001);
+    let len1 = (p0.0 - p2.0).hypot(p0.1 - p2.1).max(0.001);
+    let len2 = (p1.0 - p0.0).hypot(p1.1 - p0.1).max(0.001);
+    for py in min_y..max_y {
+        for px in min_x..max_x {
+            let pt = (px as f32 + 0.5, py as f32 + 0.5);
+            let d0 = edge(p1, p2, pt) * sign / len0;
+            let d1 = edge(p2, p0, pt) * sign / len1;
+            let d2 = edge(p0, p1, pt) * sign / len2;
+            if d0 >= -0.5 && d1 >= -0.5 && d2 >= -0.5 {
+                let min_d = d0.min(d1).min(d2);
+                let cov = (min_d + 0.5).clamp(0.0, 1.0);
+                let a = ((rgba[3] as f32) * cov).round() as u8;
+                buf.blend_pixel(px, py, rgba[0], rgba[1], rgba[2], a);
+            }
+        }
+    }
+}
+
+fn draw_icon_play(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    let r = size * 0.45;
+    fill_triangle(
+        buf,
+        (cx - r * 0.55, cy - r * 0.88),
+        (cx - r * 0.55, cy + r * 0.88),
+        (cx + r * 0.95, cy),
+        rgba,
+    );
+}
+
+fn draw_icon_pause(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    let bw = (size * 0.24).max(2.0);
+    let bh = size * 0.78;
+    let gap = size * 0.16;
+    buf.fill_rounded_rect(cx - gap - bw, cy - bh * 0.5, bw, bh, 1.2, rgba);
+    buf.fill_rounded_rect(cx + gap, cy - bh * 0.5, bw, bh, 1.2, rgba);
+}
+
+fn draw_icon_prev(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    let r = size * 0.42;
+    let bar_w = (size * 0.15).max(1.8);
+    buf.fill_rounded_rect(cx - r * 0.92, cy - r * 0.82, bar_w, r * 1.64, 1.0, rgba);
+    fill_triangle(
+        buf,
+        (cx - r * 0.60, cy),
+        (cx + r * 0.75, cy - r * 0.82),
+        (cx + r * 0.75, cy + r * 0.82),
+        rgba,
+    );
+}
+
+fn draw_icon_next(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    let r = size * 0.42;
+    let bar_w = (size * 0.15).max(1.8);
+    fill_triangle(
+        buf,
+        (cx - r * 0.75, cy - r * 0.82),
+        (cx - r * 0.75, cy + r * 0.82),
+        (cx + r * 0.60, cy),
+        rgba,
+    );
+    buf.fill_rounded_rect(
+        cx + r * 0.92 - bar_w,
+        cy - r * 0.82,
+        bar_w,
+        r * 1.64,
+        1.0,
+        rgba,
+    );
+}
+
+fn draw_icon_music_note(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    let r = size * 0.16;
+    fill_circle_px(buf, cx - size * 0.18, cy + size * 0.22, r, rgba);
+    fill_circle_px(buf, cx + size * 0.20, cy + size * 0.14, r, rgba);
+    let stem = (size * 0.08).max(2.0);
+    buf.fill_rounded_rect(
+        cx - size * 0.07,
+        cy - size * 0.28,
+        stem,
+        size * 0.50,
+        1.0,
+        rgba,
+    );
+    buf.fill_rounded_rect(
+        cx + size * 0.31,
+        cy - size * 0.36,
+        stem,
+        size * 0.50,
+        1.0,
+        rgba,
+    );
+    buf.draw_line(
+        cx - size * 0.05,
+        cy - size * 0.28,
+        cx + size * 0.36,
+        cy - size * 0.36,
+        (size * 0.13).max(2.5),
+        rgba,
+    );
+}
+
+fn draw_icon_check(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    let th = (size * 0.17).max(1.6);
+    buf.draw_line(
+        cx - size * 0.32,
+        cy + size * 0.02,
+        cx - size * 0.06,
+        cy + size * 0.28,
+        th,
+        rgba,
+    );
+    buf.draw_line(
+        cx - size * 0.06,
+        cy + size * 0.28,
+        cx + size * 0.34,
+        cy - size * 0.26,
+        th,
+        rgba,
+    );
+}
+
+fn format_mm_ss(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
 pub fn widget_base_dimensions(cfg: &DesktopWidgetConfig) -> (f32, f32) {
     match cfg.kind {
         DesktopWidgetKind::Clock => {
@@ -476,7 +622,13 @@ pub fn widget_base_dimensions(cfg: &DesktopWidgetConfig) -> (f32, f32) {
         DesktopWidgetKind::SystemMonitor => (300.0, 214.0),
         DesktopWidgetKind::Weather => (280.0, 136.0),
         DesktopWidgetKind::UptimeBattery => (280.0, 132.0),
-        DesktopWidgetKind::MediaPlayer => (340.0, 134.0),
+        DesktopWidgetKind::MediaPlayer => {
+            if cfg.media_compact {
+                (336.0, 74.0)
+            } else {
+                (388.0, 152.0)
+            }
+        }
         DesktopWidgetKind::AudioVisualizer => {
             if cfg.visualizer_circular {
                 (220.0, 220.0)
@@ -897,105 +1049,242 @@ pub fn render_widget_buffer_themed(
             );
         }
         DesktopWidgetKind::MediaPlayer => {
-            draw_text(&mut buf, bold, "NOW PLAYING", pad, pad, 12.0 * s, title_col);
-            let art_sz = (64.0 * s).round() as u32;
-            let art_x = pad as i32;
-            let art_y = (pad + 22.0 * s) as i32;
-            if let Some((aw, ah, rgba)) = album_art {
-                blit_rgba_rounded(
-                    &mut buf,
-                    art_x,
-                    art_y,
-                    art_sz,
-                    art_sz,
-                    *aw,
-                    *ah,
-                    rgba,
-                    10.0 * s,
-                    op,
-                );
-            } else {
-                buf.fill_rounded_rect(
-                    art_x as f32,
-                    art_y as f32,
-                    art_sz as f32,
-                    art_sz as f32,
-                    10.0 * s,
-                    track_col,
-                );
-                draw_text(
-                    &mut buf,
-                    bold,
-                    "♪",
-                    art_x as f32 + 22.0 * s,
-                    art_y as f32 + 16.0 * s,
-                    26.0 * s,
-                    accent,
-                );
-            }
-            let tx = pad + art_sz as f32 + 12.0 * s;
-            let (title, sub, playing) = if let Some(m) = &stats.media {
-                let mut t = m.title.clone();
-                if t.chars().count() > 22 {
-                    t = format!("{}…", t.chars().take(21).collect::<String>());
-                }
-                let mut sub = if m.artist.is_empty() {
-                    m.app_name.clone()
-                } else {
-                    format!("{} • {}", m.artist, m.app_name)
-                };
-                if sub.chars().count() > 26 {
-                    sub = format!("{}…", sub.chars().take(25).collect::<String>());
-                }
-                (t, sub, m.is_playing)
+            let [mr, mg, mb] = stats
+                .media
+                .as_ref()
+                .and_then(|m| m.dominant_rgb)
+                .unwrap_or([ar, ag, ab]);
+            let media_accent = [mr, mg, mb, scale_alpha(242, op)];
+            let (title, artist, app_name, playing, pos_s, dur_s) = if let Some(m) = &stats.media {
+                (
+                    if m.title.is_empty() {
+                        "Unknown Track".into()
+                    } else {
+                        m.title.clone()
+                    },
+                    m.artist.clone(),
+                    m.app_name.clone(),
+                    m.is_playing,
+                    m.position_secs,
+                    m.duration_secs,
+                )
             } else {
                 (
-                    "No media playing".to_string(),
-                    "Play Spotify / YouTube / Media".to_string(),
+                    "Nothing Playing".into(),
+                    "Play Spotify, YouTube, or any media".into(),
+                    "IDLE".into(),
                     false,
+                    0,
+                    0,
                 )
             };
-            draw_text(
-                &mut buf,
-                bold,
-                &title,
-                tx,
-                pad + 22.0 * s,
-                15.0 * s,
-                text_col,
-            );
-            draw_text(
-                &mut buf,
-                regular,
-                &sub,
-                tx,
-                pad + 44.0 * s,
-                12.0 * s,
-                muted_col,
-            );
 
-            // Transport pills: [<<] [>/||] [>>]
-            let btn_y = height as f32 - 38.0 * s;
-            let btn_w = 34.0 * s;
-            let btn_h = 24.0 * s;
-            for (idx, lbl) in [(0, "⏮"), (1, if playing { "⏸" } else { "▶" }), (2, "⏭")] {
-                let bx = tx + (idx as f32) * (btn_w + 8.0 * s);
-                let fill = if idx == 1 { accent } else { track_col };
-                let fg = if idx == 1 {
-                    [10, 14, 22, 255]
+            // Subtle ambient glow from album dominant color on the left half
+            let glow_col = [mr, mg, mb, scale_alpha(30, op)];
+            fill_circle_px(&mut buf, 58.0 * s, height as f32 * 0.5, 68.0 * s, glow_col);
+
+            if cfg.media_compact {
+                // Compact Dynamic-Island / Pill Layout (336x74)
+                let art_sz = (50.0 * s).round() as u32;
+                let art_x = (12.0 * s) as i32;
+                let art_y = (12.0 * s) as i32;
+                if let Some((aw, ah, rgba)) = album_art {
+                    blit_rgba_rounded(
+                        &mut buf,
+                        art_x,
+                        art_y,
+                        art_sz,
+                        art_sz,
+                        *aw,
+                        *ah,
+                        rgba,
+                        10.0 * s,
+                        op,
+                    );
                 } else {
-                    text_col
+                    buf.fill_rounded_rect(
+                        art_x as f32,
+                        art_y as f32,
+                        art_sz as f32,
+                        art_sz as f32,
+                        10.0 * s,
+                        track_col,
+                    );
+                    draw_icon_music_note(
+                        &mut buf,
+                        art_x as f32 + art_sz as f32 * 0.5,
+                        art_y as f32 + art_sz as f32 * 0.5,
+                        24.0 * s,
+                        media_accent,
+                    );
+                }
+
+                let tx = 12.0 * s + art_sz as f32 + 12.0 * s;
+                let t_short: String = if title.chars().count() > 20 {
+                    format!("{}…", title.chars().take(19).collect::<String>())
+                } else {
+                    title
                 };
-                buf.fill_rounded_rect(bx, btn_y, btn_w, btn_h, 6.0 * s, fill);
+                let a_short: String = if artist.chars().count() > 22 {
+                    format!("{}…", artist.chars().take(21).collect::<String>())
+                } else {
+                    artist
+                };
+                draw_text(&mut buf, bold, &t_short, tx, 16.0 * s, 14.0 * s, text_col);
                 draw_text(
                     &mut buf,
-                    bold,
-                    lbl,
-                    bx + 10.0 * s,
-                    btn_y + 4.0 * s,
-                    13.0 * s,
-                    fg,
+                    regular,
+                    &a_short,
+                    tx,
+                    36.0 * s,
+                    11.5 * s,
+                    muted_col,
                 );
+
+                // Right-aligned vector controls: Prev, Play/Pause, Next
+                let cy = height as f32 * 0.5;
+                let btn_r = 14.0 * s;
+                let cx_next = width as f32 - 22.0 * s;
+                let cx_play = cx_next - 34.0 * s;
+                let cx_prev = cx_play - 34.0 * s;
+                fill_circle_px(&mut buf, cx_prev, cy, btn_r * 0.9, track_col);
+                draw_icon_prev(&mut buf, cx_prev, cy, 13.0 * s, text_col);
+                fill_circle_px(&mut buf, cx_play, cy, btn_r, media_accent);
+                if playing {
+                    draw_icon_pause(&mut buf, cx_play, cy, 14.0 * s, [10, 14, 22, 255]);
+                } else {
+                    draw_icon_play(&mut buf, cx_play, cy, 14.0 * s, [10, 14, 22, 255]);
+                }
+                fill_circle_px(&mut buf, cx_next, cy, btn_r * 0.9, track_col);
+                draw_icon_next(&mut buf, cx_next, cy, 13.0 * s, text_col);
+            } else {
+                // Expanded Apple Music Glass Card (388x152)
+                let art_sz = (94.0 * s).round() as u32;
+                let art_x = (16.0 * s) as i32;
+                let art_y = (16.0 * s) as i32;
+                if let Some((aw, ah, rgba)) = album_art {
+                    blit_rgba_rounded(
+                        &mut buf,
+                        art_x,
+                        art_y,
+                        art_sz,
+                        art_sz,
+                        *aw,
+                        *ah,
+                        rgba,
+                        12.0 * s,
+                        op,
+                    );
+                } else {
+                    buf.fill_rounded_rect(
+                        art_x as f32,
+                        art_y as f32,
+                        art_sz as f32,
+                        art_sz as f32,
+                        12.0 * s,
+                        track_col,
+                    );
+                    draw_icon_music_note(
+                        &mut buf,
+                        art_x as f32 + art_sz as f32 * 0.5,
+                        art_y as f32 + art_sz as f32 * 0.5,
+                        40.0 * s,
+                        media_accent,
+                    );
+                }
+
+                let tx = 16.0 * s + art_sz as f32 + 14.0 * s;
+                // App source pill + animated 3-bar mini equalizer
+                let badge = app_name.to_uppercase();
+                draw_text(&mut buf, bold, &badge, tx, 16.0 * s, 10.5 * s, media_accent);
+                if playing {
+                    let phase = Local::now().timestamp_subsec_millis() as f32 / 1000.0;
+                    for b in 0..3 {
+                        let bh =
+                            (4.0 + ((phase * 6.0 + b as f32 * 1.4).sin() * 0.5 + 0.5) * 7.0) * s;
+                        buf.fill_rounded_rect(
+                            width as f32 - 30.0 * s + (b as f32) * 4.5 * s,
+                            27.0 * s - bh,
+                            2.8 * s,
+                            bh,
+                            1.2 * s,
+                            media_accent,
+                        );
+                    }
+                }
+
+                let t_short: String = if title.chars().count() > 28 {
+                    format!("{}…", title.chars().take(27).collect::<String>())
+                } else {
+                    title
+                };
+                let a_short: String = if artist.chars().count() > 32 {
+                    format!("{}…", artist.chars().take(31).collect::<String>())
+                } else {
+                    artist
+                };
+                draw_text(&mut buf, bold, &t_short, tx, 34.0 * s, 16.5 * s, text_col);
+                draw_text(
+                    &mut buf,
+                    regular,
+                    &a_short,
+                    tx,
+                    57.0 * s,
+                    12.5 * s,
+                    muted_col,
+                );
+
+                // Vector transport buttons cleanly aligned below artist
+                let btn_cy = 92.0 * s;
+                let cx_prev = tx + 16.0 * s;
+                let cx_play = tx + 54.0 * s;
+                let cx_next = tx + 92.0 * s;
+                fill_circle_px(&mut buf, cx_prev, btn_cy, 13.5 * s, track_col);
+                draw_icon_prev(&mut buf, cx_prev, btn_cy, 13.0 * s, text_col);
+                fill_circle_px(&mut buf, cx_play, btn_cy, 16.0 * s, media_accent);
+                if playing {
+                    draw_icon_pause(&mut buf, cx_play, btn_cy, 15.0 * s, [10, 14, 22, 255]);
+                } else {
+                    draw_icon_play(&mut buf, cx_play, btn_cy, 15.0 * s, [10, 14, 22, 255]);
+                }
+                fill_circle_px(&mut buf, cx_next, btn_cy, 13.5 * s, track_col);
+                draw_icon_next(&mut buf, cx_next, btn_cy, 13.0 * s, text_col);
+
+                // Bottom full-width live progress bar + M:SS timestamps
+                let bar_x = 16.0 * s;
+                let bar_w = width as f32 - 32.0 * s;
+                let bar_y = 128.0 * s;
+                let pct = if dur_s > 0 {
+                    (pos_s as f32 / dur_s as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                buf.fill_rounded_rect(bar_x, bar_y, bar_w, 5.0 * s, 2.5 * s, track_col);
+                if pct > 0.005 {
+                    let fill_w = (bar_w * pct).max(5.0 * s);
+                    buf.fill_rounded_rect(bar_x, bar_y, fill_w, 5.0 * s, 2.5 * s, media_accent);
+                    fill_circle_px(&mut buf, bar_x + fill_w, bar_y + 2.5 * s, 4.5 * s, text_col);
+                }
+                if dur_s > 0 {
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        &format_mm_ss(pos_s),
+                        bar_x,
+                        136.0 * s,
+                        10.0 * s,
+                        muted_col,
+                    );
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        &format_mm_ss(dur_s),
+                        width as f32 - 42.0 * s,
+                        136.0 * s,
+                        10.0 * s,
+                        muted_col,
+                    );
+                }
             }
         }
         DesktopWidgetKind::AudioVisualizer => {
@@ -1148,13 +1437,11 @@ pub fn render_widget_buffer_themed(
                 let box_sz = 14.0 * s;
                 if item.done {
                     buf.fill_rounded_rect(pad, y + 2.0 * s, box_sz, box_sz, 3.5 * s, accent);
-                    draw_text(
+                    draw_icon_check(
                         &mut buf,
-                        bold,
-                        "✓",
-                        pad + 2.5 * s,
-                        y,
-                        11.5 * s,
+                        pad + box_sz * 0.5,
+                        y + 2.0 * s + box_sz * 0.5,
+                        box_sz * 0.78,
                         [10, 14, 22, 255],
                     );
                 } else {
@@ -1329,7 +1616,7 @@ pub fn render_widget_buffer_themed(
 }
 
 #[cfg(windows)]
-mod platform {
+pub(crate) mod platform {
     use super::*;
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex, Once};
@@ -1359,6 +1646,7 @@ mod platform {
         kind: DesktopWidgetKind,
         locked: bool,
         scale: f32,
+        media_compact: bool,
         snap_to_grid: bool,
         grid_size: i32,
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
@@ -1462,6 +1750,7 @@ mod platform {
                     unsafe {
                         if !win.user_data_ptr.is_null() {
                             (*win.user_data_ptr).scale = cfg.scale;
+                            (*win.user_data_ptr).media_compact = cfg.media_compact;
                             (*win.user_data_ptr).snap_to_grid = settings.snap_to_grid;
                             (*win.user_data_ptr).grid_size = settings.grid_size.max(4);
                         }
@@ -1632,6 +1921,7 @@ mod platform {
                 kind: cfg.kind,
                 locked: cfg.locked,
                 scale: cfg.scale,
+                media_compact: cfg.media_compact,
                 snap_to_grid,
                 grid_size: grid_size.max(4),
                 moved_queue,
@@ -1691,7 +1981,7 @@ mod platform {
         }
     }
 
-    fn present_layered_buffer(hwnd: HWND, x: i32, y: i32, buf: &PixelBuffer) {
+    pub(crate) fn present_layered_buffer(hwnd: HWND, x: i32, y: i32, buf: &PixelBuffer) {
         unsafe {
             let screen_dc = HDC::default();
             let mem_dc = CreateCompatibleDC(screen_dc);
@@ -1774,13 +2064,32 @@ mod platform {
                     let mut hit: Option<WidgetInteraction> = None;
                     match (*ptr).kind {
                         DesktopWidgetKind::MediaPlayer => {
-                            if ly >= 92.0 && ly <= 126.0 {
-                                if (92.0..=130.0).contains(&lx) {
-                                    hit = Some(WidgetInteraction::MediaPrev);
-                                } else if (134.0..=172.0).contains(&lx) {
-                                    hit = Some(WidgetInteraction::MediaPlayPause);
-                                } else if (176.0..=214.0).contains(&lx) {
-                                    hit = Some(WidgetInteraction::MediaNext);
+                            if (*ptr).media_compact {
+                                // Compact Pill (336x74): buttons centered at cy=37, cx=246, 280, 314
+                                if (20.0..=54.0).contains(&ly) {
+                                    if (230.0..=262.0).contains(&lx) {
+                                        hit = Some(WidgetInteraction::MediaPrev);
+                                    } else if (264.0..=298.0).contains(&lx) {
+                                        hit = Some(WidgetInteraction::MediaPlayPause);
+                                    } else if (300.0..=332.0).contains(&lx) {
+                                        hit = Some(WidgetInteraction::MediaNext);
+                                    }
+                                }
+                            } else {
+                                // Expanded Card (388x152): buttons centered at cy=92, cx=140, 178, 216
+                                if (74.0..=110.0).contains(&ly) {
+                                    if (124.0..=156.0).contains(&lx) {
+                                        hit = Some(WidgetInteraction::MediaPrev);
+                                    } else if (160.0..=196.0).contains(&lx) {
+                                        hit = Some(WidgetInteraction::MediaPlayPause);
+                                    } else if (200.0..=232.0).contains(&lx) {
+                                        hit = Some(WidgetInteraction::MediaNext);
+                                    }
+                                } else if (120.0..=142.0).contains(&ly)
+                                    && (16.0..=372.0).contains(&lx)
+                                {
+                                    let pct = ((lx - 16.0) / 356.0).clamp(0.0, 1.0);
+                                    hit = Some(WidgetInteraction::MediaSeekPct(pct));
                                 }
                             }
                         }

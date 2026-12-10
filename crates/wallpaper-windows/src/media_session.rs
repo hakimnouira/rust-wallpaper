@@ -145,6 +145,7 @@ fn run_media_loop(
     let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
     let mut last_art_key: Option<(String, String)> = None;
     let mut cached_art: Option<(u32, u32, Vec<u8>)> = None;
+    let mut cached_dominant: Option<[u8; 3]> = None;
 
     loop {
         let (enabled, action) = {
@@ -185,6 +186,14 @@ fn run_media_loop(
                             let _ = op.get();
                         }
                     }
+                    other if other.starts_with("seek:") => {
+                        if let Ok(secs) = other[5..].parse::<i64>() {
+                            let ticks = secs.max(0) * 10_000_000;
+                            if let Ok(op) = session.TryChangePlaybackPositionAsync(ticks) {
+                                let _ = op.get();
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -205,6 +214,21 @@ fn run_media_loop(
                             st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
                         })
                         .unwrap_or(false);
+                    let (position_secs, duration_secs) = session
+                        .GetTimelineProperties()
+                        .ok()
+                        .map(|tl| {
+                            let pos = tl
+                                .Position()
+                                .map(|t| (t.Duration.max(0) / 10_000_000) as u64)
+                                .unwrap_or(0);
+                            let end = tl
+                                .EndTime()
+                                .map(|t| (t.Duration.max(0) / 10_000_000) as u64)
+                                .unwrap_or(0);
+                            (pos.min(end), end)
+                        })
+                        .unwrap_or((0, 0));
 
                     if let Ok(props_op) = session.TryGetMediaPropertiesAsync() {
                         if let Ok(props) = props_op.get() {
@@ -226,6 +250,7 @@ fn run_media_loop(
                                 if last_art_key.as_ref() != Some(&key) {
                                     last_art_key = Some(key);
                                     cached_art = None;
+                                    cached_dominant = None;
                                     if let Ok(thumb_ref) = props.Thumbnail() {
                                         if let Ok(stream_op) = thumb_ref.OpenReadAsync() {
                                             if let Ok(stream) = stream_op.get() {
@@ -245,11 +270,13 @@ fn run_media_loop(
                                                                         if actual > 0 && reader.ReadBytes(&mut raw).is_ok() {
                                                                             if let Ok(img) = image::load_from_memory(&raw) {
                                                                                 let thumb = img.resize_to_fill(
-                                                                                    64,
-                                                                                    64,
+                                                                                    96,
+                                                                                    96,
                                                                                     image::imageops::FilterType::Triangle,
                                                                                 ).to_rgba8();
-                                                                                cached_art = Some((64, 64, thumb.into_raw()));
+                                                                                let bytes = thumb.into_raw();
+                                                                                cached_dominant = compute_dominant_rgb(&bytes);
+                                                                                cached_art = Some((96, 96, bytes));
                                                                             }
                                                                         }
                                                                     }
@@ -269,6 +296,9 @@ fn run_media_loop(
                                     album,
                                     is_playing,
                                     app_name: friendly_app_name(&app_id),
+                                    position_secs,
+                                    duration_secs,
+                                    dominant_rgb: cached_dominant,
                                 });
                                 next_snap.art_rgba = cached_art.clone();
                             }
@@ -291,6 +321,35 @@ fn run_media_loop(
     unsafe {
         CoUninitialize();
     }
+}
+
+#[cfg(windows)]
+fn compute_dominant_rgb(rgba: &[u8]) -> Option<[u8; 3]> {
+    let mut r_sum = 0u64;
+    let mut g_sum = 0u64;
+    let mut b_sum = 0u64;
+    let mut weight_sum = 0u64;
+    for px in rgba.chunks_exact(4).step_by(4) {
+        if px[3] < 128 {
+            continue;
+        }
+        let max_c = px[0].max(px[1]).max(px[2]) as u64;
+        let min_c = px[0].min(px[1]).min(px[2]) as u64;
+        let sat = max_c.saturating_sub(min_c);
+        let w = 1 + (sat / 16);
+        r_sum += (px[0] as u64) * w;
+        g_sum += (px[1] as u64) * w;
+        b_sum += (px[2] as u64) * w;
+        weight_sum += w;
+    }
+    if weight_sum == 0 {
+        return None;
+    }
+    Some([
+        (r_sum / weight_sum).min(255) as u8,
+        (g_sum / weight_sum).min(255) as u8,
+        (b_sum / weight_sum).min(255) as u8,
+    ])
 }
 
 #[cfg(not(windows))]

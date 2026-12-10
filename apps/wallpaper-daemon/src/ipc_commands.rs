@@ -578,6 +578,7 @@ pub(super) fn dispatch_ipc(
     media_monitor: &wallpaper_windows::MediaSessionMonitor,
     audio_capture: &wallpaper_windows::AudioVisualizerCapture,
     icon_policy: &mut DesktopIconPolicy,
+    desktop_shell: &mut wallpaper_windows::DesktopShellManager,
 ) -> wallpaper_protocol::ResponseEnvelope {
     use wallpaper_protocol::{
         BrowserInfo, Command, DashboardSnapshot, ErrorCode, Response, ResponseEnvelope,
@@ -1208,6 +1209,7 @@ pub(super) fn dispatch_ipc(
                 &stats_snapshot,
                 media_snap.art_rgba.as_ref(),
             );
+            desktop_shell.sync(widgets_config, &stats_snapshot, false);
             Response::WidgetsConfig(widgets_config.clone())
         }
         Command::GetSystemStats => {
@@ -1297,6 +1299,31 @@ pub(super) fn dispatch_ipc(
         Command::MediaControl { action } => {
             media_monitor.send_command(&action);
             Response::Accepted
+        }
+        Command::MediaSeek { position_secs } => {
+            media_monitor.send_command(&format!("seek:{position_secs}"));
+            Response::Accepted
+        }
+        Command::LaunchShortcut { target_path } => {
+            if let Err(err) = wallpaper_windows::launch_shortcut(&target_path) {
+                return failure(ErrorCode::RuntimeFailure, err);
+            }
+            Response::Accepted
+        }
+        Command::ApplyMacLayoutPreset { enabled } => {
+            widgets_config.mac_dock.enabled = enabled;
+            widgets_config.mac_top_bar.enabled = enabled;
+            if enabled {
+                let _ = wallpaper_windows::set_desktop_icons_hidden(true);
+                icon_policy.daemon_hid_icons = true;
+            } else {
+                let _ = wallpaper_windows::set_desktop_icons_hidden(false);
+                icon_policy.daemon_hid_icons = false;
+            }
+            let _ = widgets_config.save();
+            let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            desktop_shell.sync(widgets_config, &stats_snapshot, false);
+            Response::WidgetsConfig(widgets_config.clone())
         }
     };
 

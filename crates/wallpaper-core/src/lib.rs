@@ -39,8 +39,9 @@ pub use telemetry::{DriveUsage, MediaNowPlaying, SystemStats, TelemetrySampler, 
 use thiserror::Error;
 use uuid::Uuid;
 pub use widgets::{
-    ensure_widget_file, get_builtin_widgets, DesktopWidgetConfig, DesktopWidgetKind,
-    InteractiveWidget, TodoItem, WidgetOverlaySettings, WidgetThemePreset,
+    default_mac_dock_items, ensure_widget_file, get_builtin_widgets, AppGroupWidgetConfig,
+    AppShortcutEntry, DesktopWidgetConfig, DesktopWidgetKind, InteractiveWidget, MacDockConfig,
+    MacTopBarConfig, TodoItem, WidgetOverlaySettings, WidgetThemePreset,
 };
 pub use workshop::{
     detect_steam_and_wallpaper_engine, fetch_steam_workshop_items, find_steam_installations,

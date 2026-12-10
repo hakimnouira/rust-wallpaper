@@ -41,6 +41,12 @@ pub struct MediaNowPlaying {
     pub album: String,
     pub is_playing: bool,
     pub app_name: String,
+    #[serde(default)]
+    pub position_secs: u64,
+    #[serde(default)]
+    pub duration_secs: u64,
+    #[serde(default)]
+    pub dominant_rgb: Option<[u8; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -71,6 +77,8 @@ pub struct SystemStats {
     pub media: Option<MediaNowPlaying>,
     #[serde(default)]
     pub audio_bars: Vec<f32>,
+    #[serde(default)]
+    pub active_window_title: String,
 }
 
 #[derive(Debug, Default)]
@@ -232,6 +240,7 @@ impl TelemetrySampler {
             net_up_history: self.net_up_history.clone(),
             media: None,
             audio_bars: Vec::new(),
+            active_window_title: String::new(),
         }
     }
 

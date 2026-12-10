@@ -3,8 +3,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wallpaper_core::telemetry::{SystemStats, TelemetrySampler};
 use wallpaper_core::widgets::{
-    ensure_widget_file, get_builtin_widgets, DesktopWidgetKind, TodoItem, WidgetOverlaySettings,
-    WidgetThemePreset,
+    ensure_widget_file, get_builtin_widgets, AppGroupWidgetConfig, AppShortcutEntry,
+    DesktopWidgetKind, TodoItem, WidgetOverlaySettings, WidgetThemePreset,
 };
 
 struct WidgetsTabState {
@@ -13,6 +13,8 @@ struct WidgetsTabState {
     last_sample: Instant,
     settings: WidgetOverlaySettings,
     new_todo_text: String,
+    desktop_shortcuts: Vec<wallpaper_windows::DesktopShortcutInfo>,
+    shortcuts_loaded: bool,
 }
 
 impl WidgetsTabState {
@@ -31,6 +33,8 @@ impl WidgetsTabState {
             last_sample: Instant::now(),
             settings,
             new_todo_text: String::new(),
+            desktop_shortcuts: Vec::new(),
+            shortcuts_loaded: false,
         }
     }
 
@@ -91,6 +95,24 @@ impl DesktopApp {
             state.settings.theme_preset = snapshot.widgets_config.theme_preset;
             state.settings.light_mode = snapshot.widgets_config.light_mode;
             state.settings.snap_to_grid = snapshot.widgets_config.snap_to_grid;
+            for remote_grp in &snapshot.widgets_config.app_groups {
+                if let Some(local_grp) = state
+                    .settings
+                    .app_groups
+                    .iter_mut()
+                    .find(|g| g.id == remote_grp.id)
+                {
+                    local_grp.x = remote_grp.x;
+                    local_grp.y = remote_grp.y;
+                }
+            }
+        }
+        if !state.shortcuts_loaded {
+            state.shortcuts_loaded = true;
+            #[cfg(windows)]
+            {
+                state.desktop_shortcuts = wallpaper_windows::scan_desktop_shortcuts();
+            }
         }
 
         let accent = accent_color(&self.theme);
@@ -358,6 +380,12 @@ impl DesktopApp {
                         | DesktopWidgetKind::UptimeBattery
                         | DesktopWidgetKind::StorageNetwork => {}
                         DesktopWidgetKind::MediaPlayer => {
+                            changed |= ui
+                                .checkbox(
+                                    &mut widget.media_compact,
+                                    "Compact Dynamic Pill Mode (336×74)",
+                                )
+                                .changed();
                             ui.horizontal(|ui| {
                                 ui.small("Transport:");
                                 if ui.button("⏮ Prev").clicked() {
@@ -500,6 +528,373 @@ impl DesktopApp {
                     );
                 }
             }
+
+            // --- macOS Desktop Layout Mode ---
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("🍎 macOS Desktop Layout Mode").strong());
+                let mac_active =
+                    state.settings.mac_dock.enabled && state.settings.mac_top_bar.enabled;
+                if ui
+                    .button(if mac_active {
+                        "Disable macOS Layout"
+                    } else {
+                        "Enable macOS Layout Preset"
+                    })
+                    .clicked()
+                {
+                    let next = !mac_active;
+                    state.settings.mac_dock.enabled = next;
+                    state.settings.mac_top_bar.enabled = next;
+                    let _ = state.settings.save();
+                    if snapshot.connected {
+                        self.send(
+                            Command::ApplyMacLayoutPreset { enabled: next },
+                            if next {
+                                "Enabled macOS Dock & Top Menu Bar!"
+                            } else {
+                                "Restored standard Windows desktop layout."
+                            },
+                        );
+                    }
+                }
+            });
+            ui.small("Floating frosted macOS Glass Dock, Top Menu Bar, and optional safe Windows Taskbar hide.");
+            ui.add_space(6.0);
+
+            let mut mac_changed = false;
+            card_frame(&self.theme).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    mac_changed |= ui
+                        .checkbox(&mut state.settings.mac_dock.enabled, "macOS Glass Dock")
+                        .changed();
+                    mac_changed |= ui
+                        .checkbox(&mut state.settings.mac_top_bar.enabled, "macOS Top Menu Bar")
+                        .changed();
+                    mac_changed |= ui
+                        .checkbox(
+                            &mut state.settings.mac_dock.magnification,
+                            "Hover Magnification",
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Dock Icon Size:");
+                    mac_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut state.settings.mac_dock.icon_size, 32..=68)
+                                .suffix("px"),
+                        )
+                        .changed();
+                    mac_changed |= ui
+                        .checkbox(
+                            &mut state.settings.mac_dock.hide_windows_taskbar,
+                            "Hide Windows Taskbar (auto-restored on exit)",
+                        )
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("+ Add App to Dock…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Apps & Shortcuts", &["exe", "lnk", "url"])
+                            .pick_file()
+                        {
+                            let name = path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("App")
+                                .to_string();
+                            state.settings.mac_dock.items.push(AppShortcutEntry {
+                                id: format!("dock_{}", uuid::Uuid::new_v4()),
+                                name,
+                                target_path: path.to_string_lossy().to_string(),
+                                custom_icon_path: None,
+                            });
+                            mac_changed = true;
+                        }
+                    }
+                    if ui.button("↺ Reset Default Dock Apps").clicked() {
+                        state.settings.mac_dock.items = wallpaper_core::default_mac_dock_items();
+                        mac_changed = true;
+                    }
+                });
+                let mut remove_dock_idx: Option<usize> = None;
+                for (idx, item) in state.settings.mac_dock.items.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.small(&item.name);
+                        if ui.small_button("Change Icon…").clicked() {
+                            if let Some(img) = rfd::FileDialog::new()
+                                .add_filter("Images & Icons", &["png", "jpg", "jpeg", "ico"])
+                                .pick_file()
+                            {
+                                item.custom_icon_path = Some(img.to_string_lossy().to_string());
+                                wallpaper_windows::clear_icon_cache();
+                                mac_changed = true;
+                            }
+                        }
+                        if ui.small_button("✕").clicked() {
+                            remove_dock_idx = Some(idx);
+                        }
+                    });
+                }
+                if let Some(idx) = remove_dock_idx {
+                    state.settings.mac_dock.items.remove(idx);
+                    mac_changed = true;
+                }
+            });
+
+            // --- Custom Desktop App Group Widgets ---
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("📁 Desktop App Group Widgets (Fences / App Library)").strong());
+                if ui.button("+ New App Group").clicked() {
+                    let count = state.settings.app_groups.len() + 1;
+                    state.settings.app_groups.push(AppGroupWidgetConfig {
+                        id: format!("grp_{}", uuid::Uuid::new_v4()),
+                        title: format!("App Group {count}"),
+                        enabled: true,
+                        x: 700 + ((count as i32 - 1) * 32),
+                        y: 64 + ((count as i32 - 1) * 32),
+                        ..Default::default()
+                    });
+                    mac_changed = true;
+                }
+                if ui.button("📥 Import Desktop Shortcuts").clicked() {
+                    #[cfg(windows)]
+                    {
+                        let shortcuts = wallpaper_windows::scan_desktop_shortcuts();
+                        let items: Vec<AppShortcutEntry> = shortcuts
+                            .iter()
+                            .take(12)
+                            .map(|s| AppShortcutEntry {
+                                id: format!("lnk_{}", uuid::Uuid::new_v4()),
+                                name: s.name.clone(),
+                                target_path: s.target_path.clone(),
+                                custom_icon_path: None,
+                            })
+                            .collect();
+                        state.settings.app_groups.push(AppGroupWidgetConfig {
+                            id: format!("grp_desktop_{}", uuid::Uuid::new_v4()),
+                            title: "Desktop Apps".into(),
+                            enabled: true,
+                            x: 720,
+                            y: 64,
+                            columns: 4,
+                            items,
+                            ..Default::default()
+                        });
+                        mac_changed = true;
+                    }
+                }
+            });
+            ui.small("Group apps into floating desktop folders with real extracted icons and click-to-launch.");
+            ui.add_space(6.0);
+
+            let mut delete_grp_idx: Option<usize> = None;
+            for (g_idx, grp) in state.settings.app_groups.iter_mut().enumerate() {
+                card_frame(&self.theme).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        mac_changed |= ui.checkbox(&mut grp.enabled, "Show").changed();
+                        mac_changed |= ui
+                            .add(egui::TextEdit::singleline(&mut grp.title).desired_width(140.0))
+                            .changed();
+                        ui.label("Cols:");
+                        mac_changed |= ui
+                            .add(egui::DragValue::new(&mut grp.columns).range(2..=6))
+                            .changed();
+                        mac_changed |= ui.checkbox(&mut grp.locked, "Lock").changed();
+                        if ui.small_button("🗑 Delete Group").clicked() {
+                            delete_grp_idx = Some(g_idx);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Scale:");
+                        mac_changed |= ui
+                            .add(egui::Slider::new(&mut grp.scale, 0.7..=1.6).step_by(0.05))
+                            .changed();
+                        if ui.button("+ Add App / Shortcut…").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Apps & Shortcuts", &["exe", "lnk", "url"])
+                                .pick_file()
+                            {
+                                let name = path
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("App")
+                                    .to_string();
+                                grp.items.push(AppShortcutEntry {
+                                    id: format!("app_{}", uuid::Uuid::new_v4()),
+                                    name,
+                                    target_path: path.to_string_lossy().to_string(),
+                                    custom_icon_path: None,
+                                });
+                                mac_changed = true;
+                            }
+                        }
+                    });
+                    let mut remove_item_idx: Option<usize> = None;
+                    for (i_idx, item) in grp.items.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.small(&item.name);
+                            if ui.small_button("Change Icon…").clicked() {
+                                if let Some(img) = rfd::FileDialog::new()
+                                    .add_filter("Images & Icons", &["png", "jpg", "jpeg", "ico"])
+                                    .pick_file()
+                                {
+                                    item.custom_icon_path = Some(img.to_string_lossy().to_string());
+                                    wallpaper_windows::clear_icon_cache();
+                                    mac_changed = true;
+                                }
+                            }
+                            if ui.small_button("✕").clicked() {
+                                remove_item_idx = Some(i_idx);
+                            }
+                        });
+                    }
+                    if let Some(idx) = remove_item_idx {
+                        grp.items.remove(idx);
+                        mac_changed = true;
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(idx) = delete_grp_idx {
+                state.settings.app_groups.remove(idx);
+                mac_changed = true;
+            }
+
+            if mac_changed {
+                let _ = state.settings.save();
+                if snapshot.connected {
+                    self.send(
+                        Command::SetWidgetsConfig(state.settings.clone()),
+                        "Updated macOS layout & app groups…",
+                    );
+                }
+            }
+
+            // --- Desktop Icons Customizer ---
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("🎨 Desktop Icons Customizer").strong());
+            ui.small("Swap Windows system icons & desktop shortcuts, apply built-in icon packs, or resize Explorer icons.");
+            ui.add_space(6.0);
+
+            card_frame(&self.theme).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Desktop Icon Size:");
+                    for sz in [
+                        wallpaper_windows::DesktopIconSize::Small,
+                        wallpaper_windows::DesktopIconSize::Medium,
+                        wallpaper_windows::DesktopIconSize::Large,
+                    ] {
+                        if ui.button(sz.label()).clicked() {
+                            #[cfg(windows)]
+                            {
+                                match wallpaper_windows::set_desktop_icon_size(sz) {
+                                    Ok(()) => {
+                                        self.notice = format!("Set desktop icons to {}.", sz.label());
+                                    }
+                                    Err(e) => {
+                                        self.notice = format!("Icon size error: {e}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ui.separator();
+                    ui.label("Icon Packs:");
+                    for pack in wallpaper_windows::IconPackTheme::ALL {
+                        if ui.button(pack.label()).clicked() {
+                            #[cfg(windows)]
+                            {
+                                match wallpaper_windows::apply_icon_pack(pack) {
+                                    Ok(msg) => self.notice = msg,
+                                    Err(e) => self.notice = format!("Icon pack error: {e}"),
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("↺ Restore Windows Defaults").clicked() {
+                        #[cfg(windows)]
+                        {
+                            match wallpaper_windows::restore_default_system_icons() {
+                                Ok(msg) => self.notice = msg,
+                                Err(e) => self.notice = format!("Restore error: {e}"),
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.small("System Icons:");
+                    for kind in wallpaper_windows::SystemIconKind::ALL {
+                        if ui.button(format!("Change {}…", kind.label())).clicked() {
+                            if let Some(img) = rfd::FileDialog::new()
+                                .add_filter("Images & Icons", &["png", "jpg", "jpeg", "ico"])
+                                .pick_file()
+                            {
+                                #[cfg(windows)]
+                                {
+                                    match wallpaper_windows::set_system_icon(kind, &img) {
+                                        Ok(()) => {
+                                            self.notice =
+                                                format!("Updated {} desktop icon!", kind.label());
+                                        }
+                                        Err(e) => {
+                                            self.notice = format!("Failed to set icon: {e}");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.small(format!(
+                        "Desktop Shortcuts ({} .lnk found):",
+                        state.desktop_shortcuts.len()
+                    ));
+                    if ui.small_button("🔄 Refresh").clicked() {
+                        #[cfg(windows)]
+                        {
+                            state.desktop_shortcuts = wallpaper_windows::scan_desktop_shortcuts();
+                        }
+                    }
+                });
+                for sc in state.desktop_shortcuts.iter().take(10) {
+                    ui.horizontal(|ui| {
+                        ui.small(&sc.name);
+                        if ui.small_button("Change Icon…").clicked() {
+                            if let Some(img) = rfd::FileDialog::new()
+                                .add_filter("Images & Icons", &["png", "jpg", "jpeg", "ico"])
+                                .pick_file()
+                            {
+                                #[cfg(windows)]
+                                {
+                                    match wallpaper_windows::set_shortcut_icon(&sc.lnk_path, &img) {
+                                        Ok(()) => {
+                                            self.notice =
+                                                format!("Updated '{}' shortcut icon!", sc.name);
+                                        }
+                                        Err(e) => {
+                                            self.notice = format!("Failed to update shortcut: {e}");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
 
             ui.add_space(10.0);
             ui.separator();

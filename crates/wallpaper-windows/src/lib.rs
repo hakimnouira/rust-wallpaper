@@ -8,8 +8,10 @@ pub mod autostart;
 pub mod browser_extension;
 pub mod desktop_host;
 pub mod desktop_icons;
+pub mod desktop_shell;
 pub mod events;
 pub mod fullscreen;
+pub mod icon_customizer;
 pub mod manager;
 pub mod media_session;
 pub mod mpv;
@@ -34,6 +36,15 @@ pub use browser_extension::{
     ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION, UPDATE_URL,
 };
 pub use desktop_icons::{are_desktop_icons_hidden, set_desktop_icons_hidden};
+pub use desktop_shell::{
+    query_active_window_title, set_windows_taskbar_hidden, DesktopShellManager, ShellAction,
+};
+pub use icon_customizer::{
+    apply_icon_pack, clear_icon_cache, convert_image_to_ico, extract_file_icon_rgba,
+    launch_shortcut, restore_default_system_icons, scan_desktop_shortcuts, set_desktop_icon_size,
+    set_shortcut_icon, set_system_icon, DesktopIconSize, DesktopShortcutInfo, IconPackTheme,
+    SystemIconKind,
+};
 pub use media_session::{MediaSessionMonitor, MediaSessionSnapshot};
 
 pub use desktop_host::{ensure_desktop_host, DesktopHost, DesktopHostDiagnostics, DesktopHostKind};
