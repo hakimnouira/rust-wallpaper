@@ -217,6 +217,7 @@ mod desktop {
         window_visible: bool,
         visibility_flag: Arc<AtomicBool>,
         shutdown_flag: Arc<AtomicBool>,
+        restore_icons_on_exit_flag: Arc<AtomicBool>,
         autostart_enabled: bool,
         autostart_delay_secs: u32,
         direct_url_input: String,
@@ -253,6 +254,7 @@ mod desktop {
             prefs: UiPrefs,
             visibility_flag: Arc<AtomicBool>,
             shutdown_flag: Arc<AtomicBool>,
+            restore_icons_on_exit_flag: Arc<AtomicBool>,
         ) -> Self {
             let (download_tx, download_rx) = mpsc::channel();
 
@@ -362,6 +364,7 @@ mod desktop {
                 window_visible: visibility_flag.load(Ordering::Relaxed),
                 visibility_flag,
                 shutdown_flag,
+                restore_icons_on_exit_flag,
                 #[cfg(windows)]
                 autostart_enabled: wallpaper_windows::is_autostart_enabled(),
                 #[cfg(not(windows))]
@@ -807,6 +810,11 @@ mod desktop {
                 .map(|state| Arc::clone(&state))
                 .unwrap_or_default();
 
+            if snapshot.connected {
+                self.restore_icons_on_exit_flag
+                    .store(snapshot.desktop_icons_restore_on_exit, Ordering::Relaxed);
+            }
+
             // Sync daemon-persisted rotation state into UI when refreshed
             if snapshot.last_updated != self.last_synced_snapshot_at {
                 self.last_synced_snapshot_at = snapshot.last_updated;
@@ -918,7 +926,8 @@ mod desktop {
                             self.quitting = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                             let tray = self.tray_icon.take();
-                            initiate_full_shutdown(&self.shutdown_flag, tray);
+                            let restore = self.restore_icons_on_exit_flag.load(Ordering::Relaxed);
+                            initiate_full_shutdown(&self.shutdown_flag, tray, restore);
                         }
                     }
                 }
@@ -940,7 +949,8 @@ mod desktop {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 let tray = self.tray_icon.take();
-                initiate_full_shutdown(&self.shutdown_flag, tray);
+                let restore = self.restore_icons_on_exit_flag.load(Ordering::Relaxed);
+                initiate_full_shutdown(&self.shutdown_flag, tray, restore);
             }
 
             // Drain background direct-URL download progress/completions
@@ -1599,6 +1609,7 @@ mod desktop {
     pub(super) fn initiate_full_shutdown(
         shutdown_flag: &Arc<AtomicBool>,
         tray_icon: Option<crate::tray::TrayIcon>,
+        restore_desktop_on_exit: bool,
     ) -> ! {
         static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
         shutdown_flag.store(true, Ordering::SeqCst);
@@ -1619,6 +1630,14 @@ mod desktop {
                 })
                 .await;
             });
+        }
+        if restore_desktop_on_exit {
+            std::thread::sleep(Duration::from_millis(150));
+            #[cfg(windows)]
+            {
+                let _ = wallpaper_windows::set_desktop_icons_hidden(false);
+                wallpaper_windows::set_windows_taskbar_hidden(false);
+            }
         }
         std::process::exit(0);
     }
@@ -1860,6 +1879,7 @@ mod desktop {
         let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
         let visibility = Arc::new(AtomicBool::new(!start_hidden));
         let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let restore_icons_on_exit_flag = Arc::new(AtomicBool::new(true));
         let commands = spawn_worker(snapshot.clone(), visibility.clone(), shutdown_flag.clone());
         let (tray_tx, tray_rx) = mpsc::channel();
 
@@ -1900,11 +1920,16 @@ mod desktop {
                 theme.apply(&cc.egui_ctx);
                 let tray_shutdown_flag = shutdown_flag.clone();
                 let tray_quit_flag = shutdown_flag.clone();
+                let tray_restore_flag = restore_icons_on_exit_flag.clone();
+                let app_restore_flag = restore_icons_on_exit_flag.clone();
                 let tray_icon = crate::tray::TrayIcon::start(
                     cc.egui_ctx.clone(),
                     tray_tx,
                     tray_shutdown_flag,
-                    Arc::new(move || initiate_full_shutdown(&tray_quit_flag, None)),
+                    Arc::new(move || {
+                        let restore = tray_restore_flag.load(Ordering::Relaxed);
+                        initiate_full_shutdown(&tray_quit_flag, None, restore);
+                    }),
                     &prefs.hotkey_next_char,
                     &prefs.hotkey_pause_char,
                     &prefs.hotkey_mute_char,
@@ -1924,6 +1949,7 @@ mod desktop {
                     prefs,
                     visibility,
                     shutdown_flag,
+                    app_restore_flag,
                 )))
             }),
         );

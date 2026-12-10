@@ -314,6 +314,8 @@ pub fn run_daemon_with_options(
             if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
                 icon_policy.daemon_hid_icons = true;
             }
+        } else if icon_policy.restore_on_exit && wallpaper_windows::are_desktop_icons_hidden() {
+            icon_policy.daemon_hid_icons = true;
         }
         let mut telemetry_sampler = wallpaper_core::TelemetrySampler::new();
         let initial_city = widgets_config
@@ -391,7 +393,13 @@ pub fn run_daemon_with_options(
             }
             let moved_widgets = widget_overlay.take_moved_positions();
             let moved_groups = desktop_shell.take_moved_groups();
-            if !moved_widgets.is_empty() || !moved_groups.is_empty() {
+            let resized_widgets = widget_overlay.take_resized_scales();
+            let resized_groups = desktop_shell.take_resized_groups();
+            if !moved_widgets.is_empty()
+                || !moved_groups.is_empty()
+                || !resized_widgets.is_empty()
+                || !resized_groups.is_empty()
+            {
                 for (kind, x, y) in moved_widgets {
                     if let Some(w) = widgets_config.widgets.iter_mut().find(|w| w.kind == kind) {
                         w.x = x;
@@ -404,8 +412,42 @@ pub fn run_daemon_with_options(
                         g.y = y;
                     }
                 }
+                let mut resized_any_widget = false;
+                for (kind, scale) in resized_widgets {
+                    if let Some(w) = widgets_config.widgets.iter_mut().find(|w| w.kind == kind) {
+                        w.scale = scale.clamp(0.5, 2.5);
+                        resized_any_widget = true;
+                    }
+                }
+                let mut resized_any_group = false;
+                for (gid, scale) in resized_groups {
+                    if let Some(g) = widgets_config.app_groups.iter_mut().find(|g| g.id == gid) {
+                        g.scale = scale.clamp(0.5, 2.5);
+                        resized_any_group = true;
+                    }
+                }
                 if let Err(err) = widgets_config.save() {
-                    warn!(%err, "Failed to save dragged widget positions");
+                    warn!(%err, "Failed to save dragged/resized widget geometry");
+                }
+                if resized_any_widget {
+                    let stats = shared_stats.read().map(|s| s.clone()).unwrap_or_default();
+                    let media_snap = media_monitor.snapshot();
+                    ipc_commands::sync_widgets_with_scene_clock_media(
+                        &widgets_config,
+                        manager.active_scene_has_clock(),
+                        &mut widget_overlay,
+                        &stats,
+                        media_snap.art_rgba.as_ref(),
+                    );
+                }
+                if resized_any_group {
+                    let stats = shared_stats.read().map(|s| s.clone()).unwrap_or_default();
+                    let any_fs = runtime
+                        .runtime
+                        .status(&known_monitors)
+                        .iter()
+                        .any(|s| s.suspended);
+                    desktop_shell.sync(&widgets_config, &stats, any_fs);
                 }
             }
             for shell_act in desktop_shell.poll_shell_actions() {
@@ -830,7 +872,7 @@ pub fn run_daemon_with_options(
         info!("Shutting down daemon");
         widget_overlay.destroy_all();
         desktop_shell.destroy_all();
-        if icon_policy.restore_on_exit && icon_policy.daemon_hid_icons {
+        if icon_policy.restore_on_exit {
             let _ = wallpaper_windows::set_desktop_icons_hidden(false);
         }
         drop(listener);

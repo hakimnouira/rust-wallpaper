@@ -49,12 +49,12 @@
 - Preserves full icon interactivity, desktop selection rectangles, context menus, and multi-monitor coordinates.
 - Automatic recovery when Windows Explorer restarts or monitor resolutions change.
 
-### 🕒 10-Widget Native Desktop Suite, VSThemes Icon Packs & macOS Layout Mode (`v0.5.0`)
-- **10 Native Floating Widgets:** `Clock & Date`, `System Monitor`, `Weather`, `Uptime & Battery`, **Apple Music-style `Media Now Playing`** (adaptive album-art ambient glow, live GSMTC progress bar + click-to-seek, pure-Rust anti-aliased vector transport icons, animated 3-bar equalizer, and switchable **Expanded `388×152`** vs **Compact Dynamic Pill `336×74`**), `Audio Visualizer` (WASAPI loopback + 256-pt FFT in 24-bar or circular radial mode), `Mini Calendar`, `Quick Notes & To-Do`, `Pomodoro Focus Timer`, and `Drives & Network Sparkline`.
+### 🕒 10-Widget Native Desktop Suite, VSThemes Icon Packs & macOS Layout Mode (`v0.5.1`)
+- **10 Native Floating Widgets (Live Resizable & Customizable):** `Clock & Date`, `System Monitor`, `Weather`, `Uptime & Battery`, **Apple Music-style `Media Now Playing`** (adaptive album-art ambient glow, live GSMTC progress bar + click-to-seek, pure-Rust anti-aliased vector transport icons, animated 3-bar equalizer, and switchable **Expanded `388×152`** vs **Compact Dynamic Pill `336×74`**), `Audio Visualizer` (WASAPI loopback + 256-pt FFT in 24-bar or circular radial mode), `Mini Calendar`, `Quick Notes & To-Do`, `Pomodoro Focus Timer`, and `Drives & Network Sparkline`. Drag any unlocked widget to move, drag its bottom-right corner grip or scroll the mouse wheel to resize live (`0.50×–2.50×`), or customize exact `X`/`Y`, `S`/`M`/`L`/`XL` presets, opacity, and accent color swatches in the Widgets tab.
 - **Complete macOS Desktop Layout Mode (Top Dock + 60 FPS Animations):** Floating **Top-mounted macOS Glass Dock** (real extracted Windows icons, 60 FPS parabolic neighbor wave magnification, click-bounce, tooltip fade, cubic slide-in, and switchable Top/Bottom position), **macOS Top Menu Bar** (live active window title, `RustWallpaper` & `Icons` pills, CPU/RAM, Battery & Clock), automatic bottom Windows Taskbar hide with **guaranteed safe auto-restore on exit**, and fullscreen auto-hide.
-- **Custom App Group Desktop Widgets:** Create unlimited named floating desktop folders (Fences / macOS App Library style) with hover highlight, launch pulse animation, real extracted icons, custom icon overrides, `2–6` columns, **1-Click Import Desktop Shortcuts**, and 16px snap-to-grid.
+- **Custom App Group Desktop Widgets:** Create unlimited named floating desktop folders (Fences / macOS App Library style) with live corner drag-resize & scroll-zoom, hover highlight, launch pulse animation, real extracted icons, custom icon overrides, `2–6` columns, **1-Click Import Desktop Shortcuts**, and 16px snap-to-grid.
 - **Desktop & Widget Icon Customizer + VSThemes Icon Pack Import:** Swap Windows System Icons (`This PC`, `Recycle Bin`, `User Folder` with 1-click **Restore Windows Defaults**) and `.lnk` desktop shortcuts with `.png`/`.jpg`/`.ico`, built-in **128×128 Squircle Icon Packs** (`MacOsGlass`, `MinimalWhite`, `NeonDark`), or imported **VSThemes / `.zip` / `.rar` / `.7z` Icon Packs** (smart auto-match, 24-per-page lazy-loaded gallery picker, and backup-backed restore), plus Explorer icon size presets (`Small` / `Medium` / `Large`).
-- **Low-RAM Trim, Live Resource Monitor & Clean Quit:** Live **Resource Usage & Memory Control** in Settings (Daemon RAM, UI RAM, Active Players RAM, GPU Textures) with 1-click **Trim RAM Now** (`K32EmptyWorkingSet`), zero-idle daemon tick optimization, GPU texture eviction when minimized to Tray, and **Clean Quit** (clicking `X`, Tray Quit, or Settings Quit cleanly shuts down both UI and daemon).
+- **Low-RAM Trim, Live Resource Monitor & Clean Quit with Auto-Restore:** Live **Resource Usage & Memory Control** in Settings (Daemon RAM, UI RAM, Active Players RAM, GPU Textures) with 1-click **Trim RAM Now** (`K32EmptyWorkingSet`), zero-idle daemon tick optimization, GPU texture eviction when minimized to Tray, and **Clean Quit** (clicking `X`, Tray Quit, or Settings Quit cleanly shuts down both UI and daemon and automatically restores hidden Desktop Icons and Windows Taskbar).
 - **3 Switchable Aesthetics & Snap-to-Grid:** Choose between **Frosted Glass**, **Editorial Minimal** (Mond-style frameless typography), and **Neon HUD**, with global **Light/Dark** mode, **16px Snap-to-Grid**, **Lock All / Unlock All**, and **Smart Clock Auto-Hide** when a 4K Scene already has its own clock.
 
 ### ⚡ Native OpenGL 3.3 4K Scene Engine & Ultra-Low Resource Usage
@@ -135,13 +135,13 @@ graph TD
 
 ### Option 1: One-Click Windows Installer (Recommended)
 
-1. Download [**`RustWallpaper-0.5.0-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.0/RustWallpaper-0.5.0-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v0.5.0).
-2. Double-click `RustWallpaper-0.5.0-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard.
+1. Download [**`RustWallpaper-0.5.1-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.1/RustWallpaper-0.5.1-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v0.5.1).
+2. Double-click `RustWallpaper-0.5.1-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard.
 3. Launch **Rust Wallpaper** from your Start Menu or Desktop shortcut!
 
 ### Option 2: Portable Mode
 
-Download and extract [**`RustWallpaper-0.5.0-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.0/RustWallpaper-0.5.0-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
+Download and extract [**`RustWallpaper-0.5.1-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.1/RustWallpaper-0.5.1-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
 
 ---
 

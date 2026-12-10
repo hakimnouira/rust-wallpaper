@@ -63,7 +63,8 @@ impl DesktopApp {
             {
                 self.quitting = true;
                 let tray = self.tray_icon.take();
-                initiate_full_shutdown(&self.shutdown_flag, tray);
+                let restore = self.restore_icons_on_exit_flag.load(Ordering::Relaxed);
+                initiate_full_shutdown(&self.shutdown_flag, tray, restore);
             }
         });
         if let Some(logs) = wallpaper_daemon::logging::logs_dir() {

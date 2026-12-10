@@ -9,6 +9,20 @@ use wallpaper_core::widgets::{
     DesktopWidgetKind, TodoItem, WidgetOverlaySettings, WidgetThemePreset,
 };
 
+fn parse_hex_rgb_u8(hex: &str) -> [u8; 3] {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() >= 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        ) {
+            return [r, g, b];
+        }
+    }
+    [56, 189, 248]
+}
+
 struct WidgetsTabState {
     sampler: TelemetrySampler,
     stats: SystemStats,
@@ -366,10 +380,10 @@ impl DesktopApp {
             ui.separator();
             ui.add_space(8.0);
 
-            // --- Floating Desktop Overlays (4 widgets) ---
+            // --- Floating Desktop Overlays ---
             ui.label(egui::RichText::new("Floating Desktop Overlays").strong());
             ui.small(
-                "Transparent, always-on-desktop cards. Unlock to drag anywhere on your screen.",
+                "Drag any unlocked widget to move it, or drag its bottom-right corner grip / scroll the mouse wheel to resize it live on the desktop.",
             );
             ui.add_space(6.0);
 
@@ -387,24 +401,75 @@ impl DesktopApp {
                             )
                             .changed();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("↺ Reset").on_hover_text("Reset size, opacity, accent, and position").clicked() {
+                                let (dx, dy) = widget.kind.default_position();
+                                widget.x = dx;
+                                widget.y = dy;
+                                widget.scale = 1.0;
+                                widget.opacity = 0.90;
+                                widget.accent_hex = "#38BDF8".to_string();
+                                changed = true;
+                            }
                             changed |= ui
                                 .checkbox(&mut widget.locked, "Lock Click-Through")
                                 .changed();
-                            ui.small(format!("Pos ({}, {})", widget.x, widget.y));
+                            changed |= ui
+                                .add(egui::DragValue::new(&mut widget.y).speed(2.0).prefix("Y "))
+                                .changed();
+                            changed |= ui
+                                .add(egui::DragValue::new(&mut widget.x).speed(2.0).prefix("X "))
+                                .changed();
                         });
                     });
 
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Scale");
+                    let (bw, bh) = wallpaper_windows::widget_base_dimensions(widget);
+                    let cur_w = (bw * widget.scale.clamp(0.5, 2.5)).round() as u32;
+                    let cur_h = (bh * widget.scale.clamp(0.5, 2.5)).round() as u32;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Size:");
                         changed |= ui
-                            .add(egui::Slider::new(&mut widget.scale, 0.6..=2.0).step_by(0.05))
+                            .add(egui::Slider::new(&mut widget.scale, 0.50..=2.50).step_by(0.05))
                             .changed();
-                        ui.add_space(12.0);
-                        ui.label("Opacity");
+                        for (lbl, preset_scale) in [("S", 0.75_f32), ("M", 1.0), ("L", 1.3), ("XL", 1.65)] {
+                            if ui
+                                .selectable_label((widget.scale - preset_scale).abs() < 0.03, lbl)
+                                .clicked()
+                            {
+                                widget.scale = preset_scale;
+                                changed = true;
+                            }
+                        }
+                        ui.small(format!("{cur_w}×{cur_h} px"));
+                        ui.add_space(8.0);
+                        ui.label("Opacity:");
                         changed |= ui
                             .add(egui::Slider::new(&mut widget.opacity, 0.2..=1.0).step_by(0.05))
                             .changed();
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Accent:");
+                        let mut rgb = parse_hex_rgb_u8(&widget.accent_hex);
+                        if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                            widget.accent_hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                            changed = true;
+                        }
+                        for (cname, hex) in [
+                            ("Sky", "#38BDF8"),
+                            ("Violet", "#A855F7"),
+                            ("Mint", "#22C55E"),
+                            ("Amber", "#F97316"),
+                            ("Rose", "#EC4899"),
+                            ("Snow", "#F8FAFC"),
+                        ] {
+                            if ui
+                                .selectable_label(widget.accent_hex.eq_ignore_ascii_case(hex), cname)
+                                .clicked()
+                            {
+                                widget.accent_hex = hex.to_string();
+                                changed = true;
+                            }
+                        }
                     });
 
                     match widget.kind {
@@ -652,7 +717,7 @@ impl DesktopApp {
                         )
                         .changed();
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Dock Icon Size:");
                     mac_changed |= ui
                         .add(
@@ -660,11 +725,43 @@ impl DesktopApp {
                                 .suffix("px"),
                         )
                         .changed();
+                    ui.label("Dock Opacity:");
+                    mac_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut state.settings.mac_dock.opacity, 0.30..=1.0)
+                                .step_by(0.05),
+                        )
+                        .changed();
                     mac_changed |= ui
                         .checkbox(
                             &mut state.settings.mac_dock.hide_windows_taskbar,
                             "Hide Windows Taskbar (auto-restored on exit)",
                         )
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Top Bar Height:");
+                    mac_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut state.settings.mac_top_bar.height, 24..=40)
+                                .suffix("px"),
+                        )
+                        .changed();
+                    ui.label("Opacity:");
+                    mac_changed |= ui
+                        .add(
+                            egui::Slider::new(&mut state.settings.mac_top_bar.opacity, 0.30..=1.0)
+                                .step_by(0.05),
+                        )
+                        .changed();
+                    mac_changed |= ui
+                        .checkbox(&mut state.settings.mac_top_bar.show_cpu_ram, "CPU/RAM")
+                        .changed();
+                    mac_changed |= ui
+                        .checkbox(&mut state.settings.mac_top_bar.show_battery, "Battery")
+                        .changed();
+                    mac_changed |= ui
+                        .checkbox(&mut state.settings.mac_top_bar.show_clock, "Clock")
                         .changed();
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -783,10 +880,31 @@ impl DesktopApp {
                             delete_grp_idx = Some(g_idx);
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Scale:");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Size:");
                         mac_changed |= ui
-                            .add(egui::Slider::new(&mut grp.scale, 0.7..=1.6).step_by(0.05))
+                            .add(egui::Slider::new(&mut grp.scale, 0.50..=2.20).step_by(0.05))
+                            .changed();
+                        for (lbl, ps) in [("S", 0.75_f32), ("M", 1.0), ("L", 1.3), ("XL", 1.6)] {
+                            if ui.selectable_label((grp.scale - ps).abs() < 0.03, lbl).clicked() {
+                                grp.scale = ps;
+                                mac_changed = true;
+                            }
+                        }
+                        ui.label("Opacity:");
+                        mac_changed |= ui
+                            .add(egui::Slider::new(&mut grp.opacity, 0.25..=1.0).step_by(0.05))
+                            .changed();
+                        let mut rgb = parse_hex_rgb_u8(&grp.accent_hex);
+                        if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                            grp.accent_hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                            mac_changed = true;
+                        }
+                        mac_changed |= ui
+                            .add(egui::DragValue::new(&mut grp.x).speed(2.0).prefix("X "))
+                            .changed();
+                        mac_changed |= ui
+                            .add(egui::DragValue::new(&mut grp.y).speed(2.0).prefix("Y "))
                             .changed();
                         if ui.button("+ Add App / Shortcut…").clicked() {
                             if let Some(path) = rfd::FileDialog::new()

@@ -341,7 +341,7 @@ pub fn render_mac_dock(
 }
 
 pub fn app_group_dimensions(cfg: &AppGroupWidgetConfig) -> (u32, u32) {
-    let s = cfg.scale.clamp(0.6, 2.0);
+    let s = cfg.scale.clamp(0.5, 2.5);
     let cols = cfg.columns.clamp(2, 6);
     let count = cfg.items.len().max(1) as u32;
     let rows = count.div_ceil(cols).clamp(1, 5);
@@ -360,7 +360,7 @@ pub fn render_app_group_buffer_animated(
     hovered_idx: Option<usize>,
     flash_idx: Option<(usize, f32)>,
 ) -> PixelBuffer {
-    let s = cfg.scale.clamp(0.6, 2.0);
+    let s = cfg.scale.clamp(0.5, 2.5);
     let op = cfg.opacity.clamp(0.25, 1.0);
     let [ar, ag, ab] = parse_hex_rgb(&cfg.accent_hex);
     let (width, height) = app_group_dimensions(cfg);
@@ -536,6 +536,18 @@ pub fn render_app_group_buffer_animated(
         );
     }
 
+    if !cfg.locked {
+        let grip_col = [text_col[0], text_col[1], text_col[2], scale_alpha(140, op)];
+        for offset in [4.0 * s, 9.0 * s] {
+            let len = (offset + 4.0 * s).round() as i32;
+            for step in 0..=len {
+                let gx = (width as f32 - 4.0 * s - step as f32).round() as i32;
+                let gy = (height as f32 - 4.0 * s - (len - step) as f32).round() as i32;
+                buf.blend_pixel(gx, gy, grip_col[0], grip_col[1], grip_col[2], grip_col[3]);
+            }
+        }
+    }
+
     buf
 }
 
@@ -556,20 +568,21 @@ mod platform {
     use std::ffi::c_void;
     use std::sync::Once;
     use windows::core::w;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
-        GetWindowLongPtrW, GetWindowRect, LoadCursorW, PeekMessageW, RegisterClassExW,
-        SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-        CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW,
-        MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-        SW_SHOWNOACTIVATE, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY,
-        WM_NCLBUTTONDOWN, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, LoadCursorW, PeekMessageW,
+        RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION,
+        HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_EXITSIZEMOVE,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN,
+        WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        WS_POPUP,
     };
     const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
@@ -586,10 +599,16 @@ mod platform {
         kind: ShellWindowKind,
         locked: bool,
         scale: f32,
+        base_w: f32,
+        base_h: f32,
         columns: u32,
         icon_size: u32,
         snap_to_grid: bool,
         grid_size: i32,
+        resizing: bool,
+        resize_start_x: i32,
+        resize_start_y: i32,
+        resize_start_scale: f32,
         targets: Vec<String>,
         hovered_dock_idx: Option<usize>,
         clicked_dock_idx: Option<usize>,
@@ -599,6 +618,7 @@ mod platform {
         group_hover_dirty: bool,
         tracking_leave: bool,
         moved_groups: Arc<Mutex<Vec<(String, i32, i32)>>>,
+        resized_groups: Arc<Mutex<Vec<(String, f32)>>>,
         actions: Arc<Mutex<Vec<ShellAction>>>,
     }
 
@@ -614,6 +634,7 @@ mod platform {
         top_bar: Option<ShellWin>,
         groups: HashMap<String, ShellWin>,
         moved_groups: Arc<Mutex<Vec<(String, i32, i32)>>>,
+        resized_groups: Arc<Mutex<Vec<(String, f32)>>>,
         actions: Arc<Mutex<Vec<ShellAction>>>,
         fonts: OverlayFonts,
         taskbar_hidden_by_us: bool,
@@ -643,6 +664,7 @@ mod platform {
                 top_bar: None,
                 groups: HashMap::new(),
                 moved_groups: Arc::new(Mutex::new(Vec::new())),
+                resized_groups: Arc::new(Mutex::new(Vec::new())),
                 actions: Arc::new(Mutex::new(Vec::new())),
                 fonts: OverlayFonts::load_system(),
                 taskbar_hidden_by_us: false,
@@ -681,6 +703,13 @@ mod platform {
                 }
             }
             out
+        }
+
+        pub fn take_resized_groups(&mut self) -> Vec<(String, f32)> {
+            if let Ok(mut q) = self.resized_groups.lock() {
+                return std::mem::take(&mut *q);
+            }
+            Vec::new()
         }
 
         pub fn poll_shell_actions(&mut self) -> Vec<ShellAction> {
@@ -992,6 +1021,7 @@ mod platform {
                         16,
                         Vec::new(),
                         Arc::clone(&self.moved_groups),
+                        Arc::clone(&self.resized_groups),
                         Arc::clone(&self.actions),
                     );
                 }
@@ -1057,6 +1087,7 @@ mod platform {
                         16,
                         targets.clone(),
                         Arc::clone(&self.moved_groups),
+                        Arc::clone(&self.resized_groups),
                         Arc::clone(&self.actions),
                     );
                 }
@@ -1137,15 +1168,23 @@ mod platform {
                         settings.grid_size,
                         targets.clone(),
                         Arc::clone(&self.moved_groups),
+                        Arc::clone(&self.resized_groups),
                         Arc::clone(&self.actions),
                     ) {
                         self.groups.insert(grp.id.clone(), win);
                     }
                 }
                 if let Some(win) = self.groups.get_mut(&grp.id) {
+                    let cols = grp.columns.clamp(2, 6);
+                    let count = grp.items.len().max(1) as u32;
+                    let rows = count.div_ceil(cols).clamp(1, 5);
+                    let base_w = (cols as f32 * 74.0 + 28.0).max(160.0);
+                    let base_h = (rows as f32 * 74.0 + 52.0).max(110.0);
                     let hovered_grp = unsafe {
                         if !win.user_data_ptr.is_null() {
                             (*win.user_data_ptr).scale = grp.scale;
+                            (*win.user_data_ptr).base_w = base_w;
+                            (*win.user_data_ptr).base_h = base_h;
                             (*win.user_data_ptr).columns = grp.columns;
                             (*win.user_data_ptr).snap_to_grid = settings.snap_to_grid;
                             (*win.user_data_ptr).grid_size = settings.grid_size.max(4);
@@ -1218,7 +1257,7 @@ mod platform {
                     let _ = DestroyWindow(win.hwnd);
                 }
             }
-            if self.taskbar_hidden_by_us && self.restore_taskbar_on_exit {
+            if self.restore_taskbar_on_exit || self.taskbar_hidden_by_us {
                 set_windows_taskbar_hidden(false);
                 self.taskbar_hidden_by_us = false;
             }
@@ -1261,6 +1300,7 @@ mod platform {
         grid_size: i32,
         targets: Vec<String>,
         moved_groups: Arc<Mutex<Vec<(String, i32, i32)>>>,
+        resized_groups: Arc<Mutex<Vec<(String, f32)>>>,
         actions: Arc<Mutex<Vec<ShellAction>>>,
     ) -> Option<ShellWin> {
         unsafe {
@@ -1269,14 +1309,23 @@ mod platform {
             if locked {
                 ex |= WS_EX_TRANSPARENT;
             }
+            let c = columns.clamp(2, 6);
+            let count = targets.len().max(1) as u32;
+            let rows = count.div_ceil(c).clamp(1, 5);
             let ud = Box::new(ShellUserData {
                 kind,
                 locked,
                 scale,
+                base_w: (c as f32 * 74.0 + 28.0).max(160.0),
+                base_h: (rows as f32 * 74.0 + 52.0).max(110.0),
                 columns,
                 icon_size,
                 snap_to_grid,
                 grid_size: grid_size.max(4),
+                resizing: false,
+                resize_start_x: 0,
+                resize_start_y: 0,
+                resize_start_scale: scale,
                 targets,
                 hovered_dock_idx: None,
                 clicked_dock_idx: None,
@@ -1286,6 +1335,7 @@ mod platform {
                 group_hover_dirty: false,
                 tracking_leave: false,
                 moved_groups,
+                resized_groups,
                 actions,
             });
             let ud_ptr = Box::into_raw(ud);
@@ -1350,8 +1400,30 @@ mod platform {
                                 (*ptr).dock_hover_dirty = true;
                             }
                         }
-                        ShellWindowKind::AppGroup(_) => {
+                        ShellWindowKind::AppGroup(id) => {
                             if !(*ptr).locked {
+                                if (*ptr).resizing {
+                                    let mut pt = POINT::default();
+                                    if GetCursorPos(&mut pt).is_ok() {
+                                        let dx = (pt.x - (*ptr).resize_start_x) as f32;
+                                        let dy = (pt.y - (*ptr).resize_start_y) as f32;
+                                        let delta_scale = ((dx / (*ptr).base_w.max(120.0))
+                                            + (dy / (*ptr).base_h.max(90.0)))
+                                            * 0.5;
+                                        let next = ((((*ptr).resize_start_scale + delta_scale)
+                                            * 20.0)
+                                            .round()
+                                            / 20.0)
+                                            .clamp(0.5, 2.5);
+                                        if (next - (*ptr).scale).abs() >= 0.02 {
+                                            (*ptr).scale = next;
+                                            if let Ok(mut q) = (*ptr).resized_groups.lock() {
+                                                q.push((id.clone(), next));
+                                            }
+                                        }
+                                    }
+                                    return LRESULT(0);
+                                }
                                 if !(*ptr).tracking_leave {
                                     let mut tme = TRACKMOUSEEVENT {
                                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1362,7 +1434,7 @@ mod platform {
                                     let _ = TrackMouseEvent(&mut tme);
                                     (*ptr).tracking_leave = true;
                                 }
-                                let s = (*ptr).scale.clamp(0.6, 2.0);
+                                let s = (*ptr).scale.clamp(0.5, 2.5);
                                 let sx = lx / s;
                                 let sy = ly / s;
                                 let next = if sy >= 38.0 && sx >= 14.0 {
@@ -1440,9 +1512,19 @@ mod platform {
                         }
                         ShellWindowKind::AppGroup(_) => {
                             if !(*ptr).locked {
-                                let s = (*ptr).scale.clamp(0.6, 2.0);
+                                let s = (*ptr).scale.clamp(0.5, 2.5);
                                 let sx = lx / s;
                                 let sy = ly / s;
+                                if sx >= (*ptr).base_w - 22.0 && sy >= (*ptr).base_h - 22.0 {
+                                    let mut pt = POINT::default();
+                                    let _ = GetCursorPos(&mut pt);
+                                    (*ptr).resizing = true;
+                                    (*ptr).resize_start_x = pt.x;
+                                    (*ptr).resize_start_y = pt.y;
+                                    (*ptr).resize_start_scale = s;
+                                    let _ = SetCapture(hwnd);
+                                    return LRESULT(0);
+                                }
                                 if sy >= 38.0 && sx >= 14.0 {
                                     let cols = (*ptr).columns.clamp(2, 6) as usize;
                                     let col = ((sx - 14.0) / 74.0).floor() as usize;
@@ -1468,6 +1550,29 @@ mod platform {
                                 return LRESULT(0);
                             }
                         }
+                    }
+                }
+            }
+            WM_LBUTTONUP => {
+                if !ptr.is_null() && (*ptr).resizing {
+                    (*ptr).resizing = false;
+                    let _ = ReleaseCapture();
+                    return LRESULT(0);
+                }
+            }
+            WM_MOUSEWHEEL => {
+                if !ptr.is_null() && !(*ptr).locked {
+                    if let ShellWindowKind::AppGroup(id) = &(*ptr).kind {
+                        let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+                        let next =
+                            ((((*ptr).scale + delta * 0.05) * 20.0).round() / 20.0).clamp(0.5, 2.5);
+                        if (next - (*ptr).scale).abs() >= 0.01 {
+                            (*ptr).scale = next;
+                            if let Ok(mut q) = (*ptr).resized_groups.lock() {
+                                q.push((id.clone(), next));
+                            }
+                        }
+                        return LRESULT(0);
                     }
                 }
             }
@@ -1523,6 +1628,9 @@ mod platform {
         }
         pub fn pump_messages(&mut self) {}
         pub fn take_moved_groups(&mut self) -> Vec<(String, i32, i32)> {
+            Vec::new()
+        }
+        pub fn take_resized_groups(&mut self) -> Vec<(String, f32)> {
             Vec::new()
         }
         pub fn poll_shell_actions(&mut self) -> Vec<ShellAction> {

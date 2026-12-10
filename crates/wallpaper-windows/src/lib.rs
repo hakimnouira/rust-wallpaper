@@ -65,7 +65,7 @@ pub use single_instance::{
     focus_existing_ui_window, SingleInstanceGuard, SingleInstanceRole, UI_WINDOW_TITLE,
 };
 pub use web_player::{find_web_browser_executable, WebPlayer, WebPlayerError};
-pub use widget_overlay::WidgetOverlayManager;
+pub use widget_overlay::{widget_base_dimensions, WidgetOverlayManager};
 pub use window::WallpaperWindow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -651,7 +651,7 @@ pub fn render_widget_buffer_themed(
     light_mode: bool,
     album_art: Option<&(u32, u32, Vec<u8>)>,
 ) -> PixelBuffer {
-    let s = cfg.scale.clamp(0.6, 2.0);
+    let s = cfg.scale.clamp(0.5, 2.5);
     let op = cfg.opacity.clamp(0.2, 1.0);
     let [ar, ag, ab] = parse_hex_rgb(&cfg.accent_hex);
 
@@ -1612,6 +1612,24 @@ pub fn render_widget_buffer_themed(
         }
     }
 
+    if !cfg.locked {
+        // Subtle bottom-right corner resize grip (2 crisp diagonal ticks)
+        let grip_col = [
+            muted_col[0],
+            muted_col[1],
+            muted_col[2],
+            scale_alpha(150, op),
+        ];
+        for offset in [4.0 * s, 9.0 * s] {
+            let len = (offset + 4.0 * s).round() as i32;
+            for step in 0..=len {
+                let gx = (width as f32 - 4.0 * s - step as f32).round() as i32;
+                let gy = (height as f32 - 4.0 * s - (len - step) as f32).round() as i32;
+                buf.blend_pixel(gx, gy, grip_col[0], grip_col[1], grip_col[2], grip_col[3]);
+            }
+        }
+    }
+
     buf
 }
 
@@ -1628,15 +1646,16 @@ pub(crate) mod platform {
         HDC, HGDIOBJ,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
-        GetWindowRect, LoadCursorW, PeekMessageW, RegisterClassExW, SendMessageW,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
-        CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, IDC_ARROW, MSG,
-        PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-        WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_NCDESTROY, WM_NCLBUTTONDOWN, WNDCLASSEXW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetWindowLongPtrW, GetWindowRect, LoadCursorW, PeekMessageW, RegisterClassExW,
+        SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+        UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION,
+        HWND_BOTTOM, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+        SW_SHOWNOACTIVATE, ULW_ALPHA, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WNDCLASSEXW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     static REGISTER_CLASS: Once = Once::new();
@@ -1646,10 +1665,17 @@ pub(crate) mod platform {
         kind: DesktopWidgetKind,
         locked: bool,
         scale: f32,
+        base_w: f32,
+        base_h: f32,
         media_compact: bool,
         snap_to_grid: bool,
         grid_size: i32,
+        resizing: bool,
+        resize_start_x: i32,
+        resize_start_y: i32,
+        resize_start_scale: f32,
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
+        resized_queue: Arc<Mutex<Vec<(DesktopWidgetKind, f32)>>>,
         interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
     }
 
@@ -1664,6 +1690,7 @@ pub(crate) mod platform {
     pub struct WidgetOverlayManager {
         windows: HashMap<DesktopWidgetKind, OverlayWindow>,
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
+        resized_queue: Arc<Mutex<Vec<(DesktopWidgetKind, f32)>>>,
         interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
         fonts: OverlayFonts,
     }
@@ -1680,6 +1707,7 @@ pub(crate) mod platform {
             Self {
                 windows: HashMap::new(),
                 moved_queue: Arc::new(Mutex::new(Vec::new())),
+                resized_queue: Arc::new(Mutex::new(Vec::new())),
                 interaction_queue: Arc::new(Mutex::new(Vec::new())),
                 fonts: OverlayFonts::load_system(),
             }
@@ -1740,6 +1768,7 @@ pub(crate) mod platform {
                         settings.snap_to_grid,
                         settings.grid_size,
                         Arc::clone(&self.moved_queue),
+                        Arc::clone(&self.resized_queue),
                         Arc::clone(&self.interaction_queue),
                     ) {
                         self.windows.insert(cfg.kind, win);
@@ -1747,9 +1776,12 @@ pub(crate) mod platform {
                 }
 
                 if let Some(win) = self.windows.get_mut(&cfg.kind) {
+                    let (bw, bh) = widget_base_dimensions(cfg);
                     unsafe {
                         if !win.user_data_ptr.is_null() {
                             (*win.user_data_ptr).scale = cfg.scale;
+                            (*win.user_data_ptr).base_w = bw;
+                            (*win.user_data_ptr).base_h = bh;
                             (*win.user_data_ptr).media_compact = cfg.media_compact;
                             (*win.user_data_ptr).snap_to_grid = settings.snap_to_grid;
                             (*win.user_data_ptr).grid_size = settings.grid_size.max(4);
@@ -1862,6 +1894,13 @@ pub(crate) mod platform {
             out
         }
 
+        pub fn take_resized_scales(&mut self) -> Vec<(DesktopWidgetKind, f32)> {
+            let Ok(mut queue) = self.resized_queue.lock() else {
+                return Vec::new();
+            };
+            std::mem::take(&mut *queue)
+        }
+
         pub fn destroy_all(&mut self) {
             for (_kind, win) in self.windows.drain() {
                 unsafe {
@@ -1909,6 +1948,7 @@ pub(crate) mod platform {
         snap_to_grid: bool,
         grid_size: i32,
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
+        resized_queue: Arc<Mutex<Vec<(DesktopWidgetKind, f32)>>>,
         interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
     ) -> Option<OverlayWindow> {
         unsafe {
@@ -1917,14 +1957,22 @@ pub(crate) mod platform {
             if cfg.locked {
                 ex_style |= WS_EX_TRANSPARENT;
             }
+            let (base_w, base_h) = widget_base_dimensions(cfg);
             let user_data = Box::new(WindowUserData {
                 kind: cfg.kind,
                 locked: cfg.locked,
                 scale: cfg.scale,
+                base_w,
+                base_h,
                 media_compact: cfg.media_compact,
                 snap_to_grid,
                 grid_size: grid_size.max(4),
+                resizing: false,
+                resize_start_x: 0,
+                resize_start_y: 0,
+                resize_start_scale: cfg.scale,
                 moved_queue,
+                resized_queue,
                 interaction_queue,
             });
             let user_data_ptr = Box::into_raw(user_data);
@@ -2058,9 +2106,20 @@ pub(crate) mod platform {
         match msg {
             WM_LBUTTONDOWN => {
                 if !ptr.is_null() && !(*ptr).locked {
-                    let lx = (lparam.0 & 0xFFFF) as i16 as f32 / (*ptr).scale.clamp(0.6, 2.0);
-                    let ly =
-                        ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / (*ptr).scale.clamp(0.6, 2.0);
+                    let s = (*ptr).scale.clamp(0.5, 2.5);
+                    let lx = (lparam.0 & 0xFFFF) as i16 as f32 / s;
+                    let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / s;
+                    // Bottom-right corner resize grip (22x22 logical area)
+                    if lx >= (*ptr).base_w - 22.0 && ly >= (*ptr).base_h - 22.0 {
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        (*ptr).resizing = true;
+                        (*ptr).resize_start_x = pt.x;
+                        (*ptr).resize_start_y = pt.y;
+                        (*ptr).resize_start_scale = s;
+                        let _ = SetCapture(hwnd);
+                        return LRESULT(0);
+                    }
                     let mut hit: Option<WidgetInteraction> = None;
                     match (*ptr).kind {
                         DesktopWidgetKind::MediaPlayer => {
@@ -2125,6 +2184,48 @@ pub(crate) mod platform {
                         WPARAM(HTCAPTION as usize),
                         LPARAM(0),
                     );
+                    return LRESULT(0);
+                }
+            }
+            WM_MOUSEMOVE => {
+                if !ptr.is_null() && (*ptr).resizing {
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt).is_ok() {
+                        let dx = (pt.x - (*ptr).resize_start_x) as f32;
+                        let dy = (pt.y - (*ptr).resize_start_y) as f32;
+                        let delta_scale =
+                            ((dx / (*ptr).base_w.max(80.0)) + (dy / (*ptr).base_h.max(80.0))) * 0.5;
+                        let next = ((((*ptr).resize_start_scale + delta_scale) * 20.0).round()
+                            / 20.0)
+                            .clamp(0.5, 2.5);
+                        if (next - (*ptr).scale).abs() >= 0.02 {
+                            (*ptr).scale = next;
+                            if let Ok(mut q) = (*ptr).resized_queue.lock() {
+                                q.push(((*ptr).kind, next));
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                }
+            }
+            WM_LBUTTONUP => {
+                if !ptr.is_null() && (*ptr).resizing {
+                    (*ptr).resizing = false;
+                    let _ = ReleaseCapture();
+                    return LRESULT(0);
+                }
+            }
+            WM_MOUSEWHEEL => {
+                if !ptr.is_null() && !(*ptr).locked {
+                    let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+                    let next =
+                        ((((*ptr).scale + delta * 0.05) * 20.0).round() / 20.0).clamp(0.5, 2.5);
+                    if (next - (*ptr).scale).abs() >= 0.01 {
+                        (*ptr).scale = next;
+                        if let Ok(mut q) = (*ptr).resized_queue.lock() {
+                            q.push(((*ptr).kind, next));
+                        }
+                    }
                     return LRESULT(0);
                 }
             }
@@ -2202,6 +2303,10 @@ mod platform {
         pub fn pump_messages(&mut self) {}
 
         pub fn take_moved_positions(&mut self) -> Vec<(DesktopWidgetKind, i32, i32)> {
+            Vec::new()
+        }
+
+        pub fn take_resized_scales(&mut self) -> Vec<(DesktopWidgetKind, f32)> {
             Vec::new()
         }
 
