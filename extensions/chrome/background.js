@@ -83,14 +83,13 @@ async function getAuthToken(forceRefresh = false) {
 
 function classifyStreamUrl(url) {
   const lower = url.toLowerCase();
-  const isPinterest = lower.includes("pinimg.com/videos/");
   const isVideoFormat =
     lower.includes(".mp4") || lower.includes(".webm") || lower.includes(".m3u8");
   const isTikTok = lower.includes("tiktokcdn.com") || lower.includes("tiktokv.com");
   const isReddit = lower.includes("v.redd.it/");
   const isInstagram = lower.includes("cdninstagram.com");
 
-  if (!isPinterest && !isVideoFormat && !isTikTok && !isReddit && !isInstagram) {
+  if (!isVideoFormat && !isTikTok && !isReddit && !isInstagram) {
     return null;
   }
 
@@ -100,8 +99,7 @@ function classifyStreamUrl(url) {
   }
 
   let streamType = "video";
-  if (isPinterest) streamType = "pinterest";
-  else if (isTikTok) streamType = "tiktok";
+  if (isTikTok) streamType = "tiktok";
   else if (isReddit) streamType = "reddit";
   else if (isInstagram) streamType = "instagram";
 
@@ -146,7 +144,6 @@ if (chrome.webRequest && chrome.webRequest.onBeforeRequest) {
     },
     {
       urls: [
-        "*://*.pinimg.com/videos/*",
         "*://*.tiktokcdn.com/*",
         "*://*.tiktokv.com/*",
         "*://*.cdninstagram.com/*",
@@ -299,10 +296,7 @@ function notifyUser(title, message) {
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   void (async () => {
-    let mediaUrl =
-      (info.linkUrl && /\/pin\//i.test(info.linkUrl) ? info.linkUrl : null) ||
-      info.srcUrl ||
-      info.linkUrl;
+    let mediaUrl = info.srcUrl || info.linkUrl;
     if (!mediaUrl && info.pageUrl) {
       mediaUrl = info.pageUrl;
     }
@@ -785,7 +779,6 @@ const WALLPAPER_ZIP_HOSTS = [
   "wallpaperwaifu.com",
   "wallpaperswaifu.com",
   "wallhaven.cc",
-  "steamcommunity.com",
   "pixabay.com",
   "pexels.com",
   "wallpaperengine",

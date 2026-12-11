@@ -138,7 +138,7 @@
 
   function removeAllBadges() {
     const badges = document.querySelectorAll(
-      `.${BADGE_CLASS}, #RustWallpaperSteamBtn, #RustWallpaperPinterestBtn, #RustWallpaperIconPackBtn, #RustWallpaperSiteActionBtn, #RustWallpaperWallhavenSection`
+      `.${BADGE_CLASS}, #RustWallpaperIconPackBtn, #RustWallpaperSiteActionBtn, #RustWallpaperWallhavenSection`
     );
     badges.forEach((el) => el.remove());
 
@@ -285,22 +285,6 @@
       }
     }
 
-    if (window.location.hostname.includes("pinterest.")) {
-      const directLink = video.closest('a[href*="/pin/"]');
-      if (directLink && directLink.href) return directLink.href;
-      const pinCard = video.closest(
-        '[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item="true"], div[role="listitem"]'
-      );
-      const cardLink = pinCard ? pinCard.querySelector('a[href*="/pin/"]') : null;
-      if (cardLink && cardLink.href) return cardLink.href;
-      if (
-        window.location.pathname.includes("/pin/") &&
-        video.closest('[data-test-id="pin-closeup"], [data-test-id="closeup-body"], [data-test-id="story-pin-closeup"]')
-      ) {
-        return window.location.href;
-      }
-    }
-
     if (
       direct &&
       !direct.startsWith("blob:") &&
@@ -341,12 +325,6 @@
 
   function attachBadgeToVideo(video) {
     if (!isBadgesAllowed()) return;
-    if (
-      window.location.hostname.includes("pinterest.") &&
-      video.closest('[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item="true"], div[role="listitem"]')
-    ) {
-      return;
-    }
     if (video.dataset.rustWallpaperAttached) return;
 
     const parent = video.parentElement;
@@ -425,417 +403,6 @@
     video.addEventListener("mouseleave", hide);
     btn.addEventListener("mouseenter", show);
     btn.addEventListener("mouseleave", hide);
-  }
-
-  // --- Steam Workshop Integration ---
-
-  function extractSteamWorkshopMedia() {
-    const enlargedLink = document.querySelector('a[onclick*="ShowEnlargedImagePreview"]');
-    if (enlargedLink) {
-      const onclickAttr = enlargedLink.getAttribute("onclick") || "";
-      const match = onclickAttr.match(/ShowEnlargedImagePreview\(\s*'([^']+)'/);
-      if (match && match[1]) {
-        return match[1].split("?")[0];
-      }
-    }
-
-    const previewImg = document.getElementById("previewImage");
-    if (previewImg && previewImg.src) {
-      return previewImg.src.split("?")[0];
-    }
-
-    const video = document.querySelector("#highlight_player_area video, .highlight_player_item video");
-    if (video) {
-      const src =
-        video.currentSrc || video.src || (video.querySelector("source") && video.querySelector("source").src);
-      if (src && !src.startsWith("blob:")) return src;
-    }
-
-    const ogImg = document.querySelector('meta[property="og:image"]');
-    if (ogImg && ogImg.content && ogImg.content.includes("steamusercontent")) {
-      return ogImg.content.split("?")[0];
-    }
-
-    return window.location.href;
-  }
-
-  function attachSteamCardBadge(card) {
-    if (!isBadgesAllowed()) return;
-    if (card.dataset.rustWallpaperAttached) return;
-
-    const link = card.querySelector("a[href*='filedetails/?id=']") || card.closest("a");
-    if (!link) return;
-
-    card.dataset.rustWallpaperAttached = "true";
-
-    const holder = card.querySelector(".workshopItemPreviewHolder, .workshopItemPreviewImage") || card;
-    const holderPos = window.getComputedStyle(holder).position;
-    if (holderPos === "static") {
-      holder.classList.add(CONTAINER_CLASS);
-    }
-
-    const cardBtn = createOverlayButton("Set", "Set this workshop item as wallpaper", 14);
-    cardBtn.dataset.defaultLabel = "Set";
-
-    cardBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-
-      const itemUrl = link.href;
-      const titleEl = card.querySelector(".workshopItemTitle, .ugc_title");
-      const title = (titleEl && titleEl.textContent && titleEl.textContent.trim()) || "Steam Workshop Item";
-
-      showStatus(cardBtn, "...", null);
-
-      try {
-        const response = await chrome.runtime.sendMessage({
-          action: "SET_WALLPAPER",
-          url: itemUrl,
-          title,
-          fromPage: true,
-        });
-
-        if (response && response.success) {
-          showStatus(cardBtn, "Done", true);
-        } else if (response && response.daemonOffline) {
-          showStatus(cardBtn, "Off", false);
-          daemonOnline = false;
-        } else {
-          showStatus(cardBtn, "Err", false);
-        }
-      } catch (_) {
-        showStatus(cardBtn, "Off", false);
-      }
-    });
-
-    holder.appendChild(cardBtn);
-  }
-
-  async function scanSteamWorkshop() {
-    if (!isBadgesAllowed() || !window.location.hostname.includes("steamcommunity.com")) return;
-
-    const highlightArea =
-      document.getElementById("highlight_player_area") ||
-      document.querySelector(".workshopItemPreviewImageEnlargeableContainer");
-
-    if (highlightArea && !highlightArea.dataset.rustWallpaperAttached) {
-      highlightArea.dataset.rustWallpaperAttached = "true";
-      highlightArea.classList.add(CONTAINER_CLASS);
-
-      const overlayBtn = createOverlayButton(
-        "Set as Wallpaper",
-        "Set this Steam Workshop item as desktop wallpaper",
-        16,
-        "visible"
-      );
-      overlayBtn.dataset.defaultLabel = "Set as Wallpaper";
-
-      overlayBtn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-
-        const mediaUrl = extractSteamWorkshopMedia();
-        const titleEl = document.querySelector(".workshopItemTitle");
-        const title = (titleEl && titleEl.textContent && titleEl.textContent.trim()) || document.title;
-
-        showStatus(overlayBtn, "Sending...", null);
-
-        try {
-          const response = await chrome.runtime.sendMessage({
-            action: "SET_WALLPAPER",
-            url: mediaUrl,
-            title,
-            fromPage: true,
-          });
-
-          if (response && response.success) {
-            showStatus(overlayBtn, successLabel(response.data), true);
-          } else if (response && response.daemonOffline) {
-            showStatus(overlayBtn, "App Offline", false);
-            daemonOnline = false;
-          } else {
-            showStatus(overlayBtn, failureLabel(response), false);
-          }
-        } catch (_) {
-          showStatus(overlayBtn, "Offline", false);
-        }
-      });
-
-      highlightArea.appendChild(overlayBtn);
-
-      const subscribeArea = document.querySelector(
-        ".game_area_purchase_game, #ItemControls .workshopItemRatings"
-      );
-      if (subscribeArea && !document.getElementById("RustWallpaperSteamBtn")) {
-        const steamBtn = createActionLinkButton(
-          "a",
-          "RustWallpaperSteamBtn",
-          "rust-wp-steam-action-btn",
-          "Set as Wallpaper"
-        );
-        steamBtn.dataset.defaultLabel = "Set as Wallpaper";
-
-        steamBtn.addEventListener("click", async (e) => {
-          e.preventDefault();
-          const mediaUrl = extractSteamWorkshopMedia();
-          const titleEl = document.querySelector(".workshopItemTitle");
-          const title = (titleEl && titleEl.textContent && titleEl.textContent.trim()) || document.title;
-
-          showStatus(steamBtn, "Sending...", null);
-
-          try {
-            const response = await chrome.runtime.sendMessage({
-              action: "SET_WALLPAPER",
-              url: mediaUrl,
-              title,
-              fromPage: true,
-            });
-
-            if (response && response.success) {
-              showStatus(steamBtn, successLabel(response.data), true);
-            } else if (response && response.daemonOffline) {
-              showStatus(steamBtn, "App Offline", false);
-              daemonOnline = false;
-            } else {
-              showStatus(steamBtn, failureLabel(response), false);
-            }
-          } catch (_) {
-            showStatus(steamBtn, "Offline", false);
-          }
-        });
-
-        subscribeArea.appendChild(steamBtn);
-      }
-    }
-
-    const workshopItems = document.querySelectorAll(".workshopItem, .workshop_showcase, .ugc");
-    await processInBatches(workshopItems, attachSteamCardBadge);
-  }
-
-  // --- Pinterest Integration ---
-
-  const capturedMediaUrls = new Set();
-
-  async function refreshCapturedMedia() {
-    try {
-      const response = await chrome.runtime.sendMessage({ action: "GET_CAPTURED_MEDIA" });
-      if (response && response.media && Array.isArray(response.media)) {
-        for (const item of response.media) {
-          if (item && item.url) capturedMediaUrls.add(item.url);
-        }
-      }
-    } catch (_) {}
-  }
-
-  function extractPinterestMedia(cardOrContainer) {
-    const video =
-      cardOrContainer.querySelector("video") ||
-      (cardOrContainer.tagName === "VIDEO" ? cardOrContainer : null);
-    if (video) {
-      const src =
-        video.currentSrc || video.src || (video.querySelector("source") && video.querySelector("source").src);
-      if (
-        src &&
-        !src.startsWith("blob:") &&
-        (src.includes(".mp4") || src.includes(".webm") || src.includes("pinimg.com"))
-      ) {
-        return src;
-      }
-
-      const poster = video.getAttribute("poster") || video.poster;
-      if (
-        poster &&
-        (poster.includes("pinimg.com/videos/thumbnails/") || poster.includes("/videos/thumbnails/"))
-      ) {
-        return poster
-          .replace("i.pinimg.com", "v1.pinimg.com")
-          .replace("/thumbnails/originals/", "/mc/720p/")
-          .replace("/thumbnails/mc/720p/", "/mc/720p/")
-          .replace("/thumbnails/", "/mc/720p/")
-          .replace(/\.0000000\.(jpg|png)$/i, ".mp4")
-          .replace(/\.(jpg|png)$/i, ".mp4");
-      }
-    }
-
-    const link =
-      cardOrContainer.querySelector('a[href*="/pin/"]') ||
-      cardOrContainer.closest('a[href*="/pin/"]');
-    if (link && link.href) {
-      return link.href;
-    }
-
-    const img = cardOrContainer.querySelector('img[src*="pinimg.com"]');
-    if (img) {
-      const imgSrc = img.currentSrc || img.src || "";
-      if (imgSrc.includes("pinimg.com")) {
-        const origUrl = imgSrc
-          .replace(/\/(?:236x|474x|564x|736x|1200x)\//, "/originals/")
-          .replace(/\/[0-9]+x[0-9]*(_RS)?\//, "/originals/");
-        if (origUrl.includes("/originals/")) {
-          return origUrl;
-        }
-        return imgSrc;
-      }
-    }
-
-    return null;
-  }
-
-  function cleanPinterestTitle(raw) {
-    if (!raw) return "Pinterest Wallpaper";
-    return raw
-      .replace(/\s*\|\s*Pinterest\s*$/i, "")
-      .replace(/\s*on\s*Pinterest\s*$/i, "")
-      .trim();
-  }
-
-  function attachPinterestCardBadge(card) {
-    if (!isBadgesAllowed()) return;
-    if (!card.matches('[data-test-id="pin"]') && card.querySelector('[data-test-id="pin"]')) {
-      return;
-    }
-    const hasMedia = card.querySelector("video, img[src*='pinimg.com']");
-    if (!hasMedia) return;
-    if (card.dataset.rustWallpaperAttached) return;
-
-    card.dataset.rustWallpaperAttached = "true";
-
-    const cardPos = window.getComputedStyle(card).position;
-    if (cardPos === "static") {
-      card.classList.add(CONTAINER_CLASS);
-    }
-
-    const cardBtn = createOverlayButton(
-      "Set as Wallpaper",
-      "Set this Pinterest image or video as desktop wallpaper",
-      16
-    );
-    cardBtn.dataset.defaultLabel = "Set as Wallpaper";
-
-    cardBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-
-      const pinLink =
-        card.querySelector('a[href*="/pin/"]') || card.closest('a[href*="/pin/"]');
-      const mediaUrl = extractPinterestMedia(card);
-      const targetUrl = (pinLink && pinLink.href) || mediaUrl;
-      if (!targetUrl) {
-        showStatus(cardBtn, "No Pin URL", false);
-        return;
-      }
-
-      const imgAlt = card.querySelector("img[alt]");
-      const heading = card.querySelector("h1, h2, h3");
-      const candidateTitle =
-        (imgAlt && imgAlt.getAttribute("alt") && imgAlt.getAttribute("alt").trim()) ||
-        (heading && heading.textContent && heading.textContent.trim()) ||
-        "";
-      const rawTitle =
-        candidateTitle && !/^set as wallpaper$/i.test(candidateTitle)
-          ? candidateTitle
-          : "Pinterest Wallpaper";
-      const title = cleanPinterestTitle(rawTitle);
-
-      showStatus(cardBtn, "Sending...", null);
-
-      try {
-        const response = await chrome.runtime.sendMessage({
-          action: "SET_WALLPAPER",
-          url: targetUrl,
-          title,
-          fromPage: true,
-        });
-
-        if (response && response.success) {
-          showStatus(cardBtn, successLabel(response.data), true);
-        } else if (response && response.daemonOffline) {
-          showStatus(cardBtn, "App Offline", false);
-          daemonOnline = false;
-        } else {
-          showStatus(cardBtn, failureLabel(response), false);
-        }
-      } catch (_) {
-        showStatus(cardBtn, "Offline", false);
-      }
-    });
-
-    card.appendChild(cardBtn);
-
-    let hideTimer = null;
-    const show = () => {
-      if (hideTimer) clearTimeout(hideTimer);
-      cardBtn.classList.add("visible");
-    };
-    const hide = () => {
-      hideTimer = setTimeout(() => {
-        cardBtn.classList.remove("visible");
-      }, 800);
-    };
-
-    card.addEventListener("mouseenter", show);
-    card.addEventListener("mouseleave", hide);
-    cardBtn.addEventListener("mouseenter", show);
-    cardBtn.addEventListener("mouseleave", hide);
-  }
-
-  async function scanPinterest() {
-    if (!isBadgesAllowed() || !window.location.hostname.includes("pinterest.")) return;
-
-    if (window.location.pathname.includes("/pin/")) {
-      const actionContainer = document.querySelector(
-        '[data-test-id="pin-action-buttons"], [data-test-id="closeup-action-bar"], [data-test-id="pin-closeup"]'
-      );
-      if (actionContainer && !document.getElementById("RustWallpaperPinterestBtn")) {
-        const pBtn = createActionLinkButton(
-          "button",
-          "RustWallpaperPinterestBtn",
-          "rust-wp-pinterest-action-btn",
-          "Set as Wallpaper"
-        );
-        pBtn.dataset.defaultLabel = "Set as Wallpaper";
-
-        pBtn.addEventListener("click", async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-
-          await refreshCapturedMedia();
-          const mediaUrl = window.location.href;
-          const h1 = document.querySelector("h1");
-          const rawTitle = (h1 && h1.textContent && h1.textContent.trim()) || document.title;
-          const title = cleanPinterestTitle(rawTitle);
-
-          showStatus(pBtn, "Sending...", null);
-
-          try {
-            const response = await chrome.runtime.sendMessage({
-              action: "SET_WALLPAPER",
-              url: mediaUrl || window.location.href,
-              title,
-              fromPage: true,
-            });
-
-            if (response && response.success) {
-              showStatus(pBtn, successLabel(response.data), true);
-            } else if (response && response.daemonOffline) {
-              showStatus(pBtn, "App Offline", false);
-              daemonOnline = false;
-            } else {
-              showStatus(pBtn, failureLabel(response), false);
-            }
-          } catch (_) {
-            showStatus(pBtn, "Offline", false);
-          }
-        });
-
-        actionContainer.appendChild(pBtn);
-      }
-    }
-
-    const pinCards = document.querySelectorAll(
-      '[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item="true"], div[role="listitem"]'
-    );
-    await processInBatches(pinCards, attachPinterestCardBadge);
   }
 
   // --- TikTok, Instagram, Reddit ---
@@ -920,19 +487,6 @@
     if (!isBadgesAllowed()) return;
     if (img.dataset.rustWallpaperAttached) return;
     if (img.closest(`.${BADGE_CLASS}`)) return;
-
-    if (
-      window.location.hostname.includes("pinterest.") &&
-      img.closest('[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item="true"], div[role="listitem"]')
-    ) {
-      return;
-    }
-    if (
-      window.location.hostname.includes("steamcommunity.com") &&
-      img.closest("#highlight_player_area, .workshopItemPreviewImageEnlargeableContainer, .workshopItem, .workshop_showcase, .ugc")
-    ) {
-      return;
-    }
 
     const rawSrc = extractBestImageUrl(img);
     if (!/^https?:\/\//i.test(rawSrc)) return;
@@ -1085,53 +639,7 @@
       });
     }
 
-    // 2. Pinterest pins
-    if (window.location.hostname.includes("pinterest.")) {
-      if (window.location.pathname.includes("/pin/")) {
-        const h1 = document.querySelector("h1");
-        const title = cleanPinterestTitle((h1 && h1.textContent && h1.textContent.trim()) || document.title);
-        addItem(window.location.href, title, "pinterest", "pinterest");
-      }
-      const pinCards = document.querySelectorAll(
-        '[data-test-id="pin"], [data-test-id="pinWrapper"], [data-grid-item="true"], div[role="listitem"]'
-      );
-      pinCards.forEach((card) => {
-        if (!card.matches('[data-test-id="pin"]') && card.querySelector('[data-test-id="pin"]')) return;
-        const pinLink = card.querySelector('a[href*="/pin/"]') || card.closest('a[href*="/pin/"]');
-        const mediaUrl = (pinLink && pinLink.href) || extractPinterestMedia(card);
-        if (mediaUrl) {
-          const imgAlt = card.querySelector("img[alt]");
-          const rawTitle =
-            (imgAlt && imgAlt.getAttribute("alt") && imgAlt.getAttribute("alt").trim()) ||
-            "Pinterest Pin";
-          addItem(mediaUrl, cleanPinterestTitle(rawTitle), "pinterest", "pinterest");
-        }
-      });
-    }
-
-    // 3. Steam Workshop previews
-    if (window.location.hostname.includes("steamcommunity.com")) {
-      const highlightArea =
-        document.getElementById("highlight_player_area") ||
-        document.querySelector(".workshopItemPreviewImageEnlargeableContainer");
-      if (highlightArea) {
-        const mediaUrl = extractSteamWorkshopMedia();
-        const titleEl = document.querySelector(".workshopItemTitle");
-        const title = (titleEl && titleEl.textContent && titleEl.textContent.trim()) || document.title;
-        addItem(mediaUrl, title, "steam", "steam");
-      }
-      const cards = document.querySelectorAll(".workshopItem, .workshop_showcase, .ugc");
-      cards.forEach((card) => {
-        const link = card.querySelector("a[href*='filedetails/?id=']") || card.closest("a");
-        if (link && link.href) {
-          const titleEl = card.querySelector(".workshopItemTitle, .ugc_title");
-          const title = (titleEl && titleEl.textContent && titleEl.textContent.trim()) || "Steam Workshop";
-          addItem(link.href, title, "steam", "steam");
-        }
-      });
-    }
-
-    // 3b. DesktopHut primary download (.zip or .mp4)
+    // 2. DesktopHut primary download (.zip or .mp4)
     if (window.location.hostname.includes("desktophut.com")) {
       const dhBtn = document.querySelector("a#primaryDownloadBtn");
       if (dhBtn && dhBtn.href && /^https?:\/\//i.test(dhBtn.href)) {
@@ -1249,10 +757,6 @@
     }
 
     if (message.action === "MEDIA_STREAM_DETECTED" && message.mediaUrl) {
-      capturedMediaUrls.add(message.mediaUrl);
-      if (isBadgesAllowed()) {
-        void scanPinterest();
-      }
       return false;
     }
 
@@ -1856,8 +1360,6 @@
       scanDesktopHut();
       scanWallpaperSites();
       scanIconPackPage();
-      await scanSteamWorkshop();
-      await scanPinterest();
       await scanTikTok();
       await scanInstagram();
       await scanReddit();

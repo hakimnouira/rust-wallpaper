@@ -6,8 +6,8 @@ The **RustWallpaper Companion** (Manifest V3) sends animated live wallpapers, HT
 
 ## Features
 
-- **Detected Media Scanner**: Automatically lists videos, Pinterest pins, Steam Workshop previews, OpenGraph/JSON-LD streams, and HD images on the current tab with one-click **Apply** or **Save**.
-- **Floating Hover Badges**: Offers a `Set as Wallpaper` button over web videos, HD images, Pinterest pins, Steam Workshop items, TikTok, Instagram Reels, and Reddit posts — with global and per-site toggles in the popup.
+- **Detected Media Scanner**: Automatically lists videos, OpenGraph/JSON-LD streams, and HD images on the current tab with one-click **Apply** or **Save**.
+- **Floating Hover Badges**: Offers a `Set as Wallpaper` button over web videos, HD images, TikTok, Instagram Reels, and Reddit posts — with global and per-site toggles in the popup.
 - **Quick Playback Controls**: Pause, Resume, Mute, Unmute, Next Wallpaper, and Target Monitor selection directly from the popup.
 - **Context Menu Integration**: Right-click any video, image, or link and choose:
   - `RustWallpaper: Set as Live Wallpaper` -> `Apply to Desktop Wallpaper`

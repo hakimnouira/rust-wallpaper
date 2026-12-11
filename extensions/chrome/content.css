@@ -79,93 +79,6 @@
   color: #ffffff !important;
 }
 
-/* Steam Workshop Native-Style Button */
-.rust-wp-steam-action-btn {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  margin-left: 10px !important;
-  background: #12141c !important;
-  border-radius: 6px !important;
-  padding: 0 14px !important;
-  height: 32px !important;
-  line-height: 32px !important;
-  color: #f3f4f6 !important;
-  font-weight: 600 !important;
-  font-size: 12px !important;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-  cursor: pointer !important;
-  text-decoration: none !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35) !important;
-  border: 1px solid rgba(124, 124, 255, 0.55) !important;
-  transition: transform 0.15s ease, background-color 0.15s ease, border-color 0.15s ease !important;
-}
-
-.rust-wp-steam-action-btn:hover {
-  background: #1b1e2a !important;
-  border-color: #7c7cff !important;
-  transform: translateY(-1px) !important;
-  color: #ffffff !important;
-}
-
-.rust-wp-steam-action-btn.success {
-  background: #059669 !important;
-  border-color: #34d399 !important;
-}
-
-.rust-wp-steam-action-btn.error {
-  background: #dc2626 !important;
-  border-color: #f87171 !important;
-}
-
-/* Workshop Grid Card Overlay */
-.workshopItem.rust-wallpaper-wrapper-relative:hover .rust-wallpaper-overlay-btn,
-.workshop_showcase.rust-wallpaper-wrapper-relative:hover .rust-wallpaper-overlay-btn {
-  opacity: 1 !important;
-  pointer-events: auto !important;
-  transform: translateY(0) scale(1) !important;
-}
-
-/* Pinterest Native-Style Action Button */
-.rust-wp-pinterest-action-btn {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  margin-left: 8px !important;
-  background: #12141c !important;
-  border-radius: 24px !important;
-  padding: 0 16px !important;
-  height: 40px !important;
-  line-height: 40px !important;
-  color: #f3f4f6 !important;
-  font-weight: 700 !important;
-  font-size: 13px !important;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-  cursor: pointer !important;
-  text-decoration: none !important;
-  border: 1px solid rgba(124, 124, 255, 0.65) !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35) !important;
-  transition: transform 0.15s ease, background-color 0.15s ease, border-color 0.15s ease !important;
-  z-index: 99999 !important;
-}
-
-.rust-wp-pinterest-action-btn:hover {
-  background: #1a1d29 !important;
-  border-color: #7c7cff !important;
-  transform: scale(1.02) !important;
-  color: #ffffff !important;
-}
-
-.rust-wp-pinterest-action-btn.success {
-  background: #059669 !important;
-  border-color: #34d399 !important;
-}
-
-.rust-wp-pinterest-action-btn.error {
-  background: #dc2626 !important;
-  border-color: #f87171 !important;
-}
-
 /* DesktopHut Direct Apply Button (Option 3 Minimalist Command) */
 .rust-wp-desktophut-action-btn {
   display: inline-flex !important;
@@ -204,16 +117,6 @@
 .rust-wp-desktophut-action-btn.error {
   background: #dc2626 !important;
   border-color: #f87171 !important;
-}
-
-/* Pinterest Pin Card Hover Overlay */
-[data-test-id="pin"].rust-wallpaper-wrapper-relative:hover .rust-wallpaper-overlay-btn,
-[data-test-id="pinWrapper"].rust-wallpaper-wrapper-relative:hover .rust-wallpaper-overlay-btn,
-[data-grid-item="true"].rust-wallpaper-wrapper-relative:hover .rust-wallpaper-overlay-btn,
-div[role="listitem"].rust-wallpaper-wrapper-relative:hover .rust-wallpaper-overlay-btn {
-  opacity: 1 !important;
-  pointer-events: auto !important;
-  transform: translateY(0) scale(1) !important;
 }
 
 /* Option 3 Bottom-Right Toast Notification */

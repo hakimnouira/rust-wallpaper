@@ -54,14 +54,6 @@ const BROWSE_SITES: &[BrowseSite] = &[
         import_hint: "1-click 'Set in RustWallpaper' + auto-import .mp4 / .zip",
     },
     BrowseSite {
-        name: "Steam Workshop",
-        url: "https://steamcommunity.com/workshop/browse/?appid=431960",
-        category: BrowseCategory::LiveWallpapers,
-        badge: "Workshop Previews",
-        description: "Browse Wallpaper Engine Workshop items and send video/image previews straight to your desktop.",
-        import_hint: "1-click card badge & item-page 'Set as Wallpaper' button",
-    },
-    BrowseSite {
         name: "Wallhaven",
         url: "https://wallhaven.cc/toplist",
         category: BrowseCategory::Static4K,
@@ -76,14 +68,6 @@ const BROWSE_SITES: &[BrowseSite] = &[
         badge: "Royalty-Free Loops",
         description: "Free 4K & HD nature, space, and abstract motion loops without account sign-in.",
         import_hint: "Hover any video for 'Set as Wallpaper' badge",
-    },
-    BrowseSite {
-        name: "Pinterest",
-        url: "https://www.pinterest.com/search/pins/?q=4k%20live%20wallpaper",
-        category: BrowseCategory::LiveWallpapers,
-        badge: "Pins & Video Loops",
-        description: "Discover aesthetic vertical and widescreen video pins and high-res artwork.",
-        import_hint: "Hover any pin for exact-pin 'Set as Wallpaper' import",
     },
     BrowseSite {
         name: "VSThemes Icon Packs",
