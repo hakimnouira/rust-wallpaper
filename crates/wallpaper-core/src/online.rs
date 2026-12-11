@@ -1541,6 +1541,17 @@ pub fn resolve_web_media_info_with_policy(
         }
     }
 
+    // 2e. Wallhaven detail pages (`wallhaven.cc/w/<id>`), skipping direct `w.wallhaven.cc/full/...` files.
+    if lower.contains("wallhaven.cc/w/") {
+        validate_remote_url_with_policy(trimmed, allow_local)?;
+        if let Some(html) = fetch_html_content_with_policy(trimmed, Some(cancelled), allow_local) {
+            if let Some(resolved) = extract_wallhaven_media_from_html(&html) {
+                validate_remote_url_with_policy(&resolved.media_url, allow_local)?;
+                return Ok(resolved);
+            }
+        }
+    }
+
     // 3. Direct media URLs should not trigger an HTML fetch. Parse the URL path so
     // signed URLs with query parameters and less common still-image formats work too.
     let direct_media_extension = Url::parse(trimmed).ok().and_then(|parsed| {
@@ -1737,6 +1748,39 @@ fn extract_mylivewallpapers_media_from_html(html: &str) -> Option<ResolvedWebMed
     }
 
     best.map(|(_, media_url)| ResolvedWebMedia { media_url, title })
+}
+
+fn extract_wallhaven_media_from_html(html: &str) -> Option<ResolvedWebMedia> {
+    let title = extract_html_tag_inner(html, "<title")
+        .map(|t| {
+            t.split('|')
+                .next()
+                .unwrap_or(&t)
+                .trim()
+                .trim_end_matches("- wallhaven.cc")
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty());
+
+    if let Some(pos) = html
+        .find("id=\"wallpaper\"")
+        .or_else(|| html.find("id='wallpaper'"))
+    {
+        let tag_start = html[..pos].rfind('<').unwrap_or(pos);
+        let tag_end = html[pos..].find('>').map(|i| pos + i).unwrap_or(html.len());
+        let tag = &html[tag_start..tag_end];
+        if let Some(src) = extract_attr_value(tag, "src") {
+            if src.starts_with("http://") || src.starts_with("https://") {
+                return Some(ResolvedWebMedia {
+                    media_url: src,
+                    title,
+                });
+            }
+        }
+    }
+
+    None
 }
 
 fn extract_attr_value(tag: &str, attr: &str) -> Option<String> {
@@ -2692,5 +2736,27 @@ mod tests {
             w.media_url,
             "https://mylivewallpapers.com/download/4k-white-hair/?wpdmdl=11&refresh=def"
         );
+    }
+
+    #[test]
+    fn test_extract_wallhaven_full_image_from_html() {
+        let html = r#"
+            <html>
+              <head><title>Autumn Forest Aerial | 3840x2160 Wallpaper - wallhaven.cc</title></head>
+              <body>
+                <section id="showcase" class="fit">
+                  <div class="scrollbox">
+                    <img id="wallpaper" class="fill-vertical" src="https://w.wallhaven.cc/full/8g/wallhaven-8gpr5j.jpg" />
+                  </div>
+                </section>
+              </body>
+            </html>
+        "#;
+        let resolved = extract_wallhaven_media_from_html(html).unwrap();
+        assert_eq!(
+            resolved.media_url,
+            "https://w.wallhaven.cc/full/8g/wallhaven-8gpr5j.jpg"
+        );
+        assert_eq!(resolved.title.as_deref(), Some("Autumn Forest Aerial"));
     }
 }

@@ -800,7 +800,7 @@ const TRUSTED_VIDEO_DOWNLOAD_HOSTS = [
   "wallpaperswaifu.com",
 ];
 
-const WALLPAPER_MEDIA_DOWNLOAD_RE = /\.(zip|mp4|webm|mkv|mov)$/i;
+const WALLPAPER_MEDIA_DOWNLOAD_RE = /\.(zip|mp4|webm|mkv|mov|png|jpe?g|webp|bmp)$/i;
 
 function isLikelyWallpaperZipDownload(item) {
   if (!item || !item.filename) return false;
@@ -1011,7 +1011,10 @@ async function handleCompletedDownload(downloadId) {
     }
 
     const isZip = /\.zip$/i.test(item.filename);
-    const isTrustedVideo = Boolean(initiatedMeta) || isLikelyTrustedVideoDownload(item);
+    const isVideoExt = /\.(mp4|webm|mkv|mov)$/i.test(item.filename);
+    const isImageExt = /\.(png|jpe?g|webp|bmp)$/i.test(item.filename);
+    const isTrustedVideo =
+      (Boolean(initiatedMeta) && (isVideoExt || isImageExt)) || isLikelyTrustedVideoDownload(item);
     const likelyIconPack = !initiatedMeta && isLikelyIconPackDownload(item);
     if (!likelyIconPack && !isZip && !isTrustedVideo) {
       return;

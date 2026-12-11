@@ -138,7 +138,7 @@
 
   function removeAllBadges() {
     const badges = document.querySelectorAll(
-      `.${BADGE_CLASS}, #RustWallpaperSteamBtn, #RustWallpaperPinterestBtn, #RustWallpaperIconPackBtn`
+      `.${BADGE_CLASS}, #RustWallpaperSteamBtn, #RustWallpaperPinterestBtn, #RustWallpaperIconPackBtn, #RustWallpaperSiteActionBtn, #RustWallpaperWallhavenSection`
     );
     badges.forEach((el) => el.remove());
 
@@ -897,6 +897,25 @@
     return "Web Image Wallpaper";
   }
 
+  function extractWallhavenTitle(img) {
+    const rawDoc = (document.title || "").trim();
+    const cleanedDoc = rawDoc
+      .replace(/\s*\|\s*\d+x\d+\s+Wallpaper\s*-\s*wallhaven\.cc\s*$/i, "")
+      .replace(/\s*-\s*wallhaven\.cc\s*$/i, "")
+      .trim();
+    if (cleanedDoc && cleanedDoc.length <= 80) {
+      return cleanedDoc;
+    }
+    const wpId = img && img.dataset && img.dataset.wallpaperId;
+    if (wpId) {
+      return `Wallhaven ${wpId}`;
+    }
+    if (cleanedDoc) {
+      return `${cleanedDoc.slice(0, 77).trim()}...`;
+    }
+    return "Wallhaven Wallpaper";
+  }
+
   function attachBadgeToImage(img) {
     if (!isBadgesAllowed()) return;
     if (img.dataset.rustWallpaperAttached) return;
@@ -922,6 +941,8 @@
 
     const isStandaloneImageTab =
       typeof document.contentType === "string" && document.contentType.startsWith("image/");
+    const isWallhavenMain =
+      window.location.hostname.includes("wallhaven.cc") && img.id === "wallpaper";
 
     if (!img.complete) {
       if (!img.dataset.rustWallpaperLoadHooked) {
@@ -932,11 +953,11 @@
     }
 
     const rect = img.getBoundingClientRect();
-    if (!isStandaloneImageTab && (rect.width < 320 || rect.height < 200)) {
+    if (!isStandaloneImageTab && !isWallhavenMain && (rect.width < 320 || rect.height < 200)) {
       return;
     }
 
-    const parent = img.parentElement;
+    const parent = (isWallhavenMain && img.closest("section#showcase")) || img.parentElement;
     if (!parent) return;
 
     img.dataset.rustWallpaperAttached = "true";
@@ -946,13 +967,18 @@
       parent.classList.add(CONTAINER_CLASS);
     }
 
+    const alwaysVisible = isStandaloneImageTab || isWallhavenMain;
     const btn = createOverlayButton(
       "Set as Wallpaper",
       "Download and apply this image as your desktop wallpaper",
       16,
-      isStandaloneImageTab ? "visible" : ""
+      alwaysVisible ? "visible" : ""
     );
     btn.dataset.defaultLabel = "Set as Wallpaper";
+
+    btn.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+    });
 
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -964,7 +990,7 @@
         return;
       }
 
-      const title = cleanImageTitle(img, mediaUrl);
+      const title = isWallhavenMain ? extractWallhavenTitle(img) : cleanImageTitle(img, mediaUrl);
       showStatus(btn, "Sending...", null);
 
       try {
@@ -973,6 +999,7 @@
           url: mediaUrl,
           title,
           fromPage: true,
+          allowBrowserDownloadFallback: isWallhavenMain,
         });
 
         if (response && response.success) {
@@ -1000,7 +1027,7 @@
       btn.classList.add("visible");
     };
     const hide = () => {
-      if (isStandaloneImageTab) return;
+      if (alwaysVisible) return;
       hideTimer = setTimeout(() => {
         btn.classList.remove("visible");
       }, 800);
@@ -1495,10 +1522,73 @@
       allowBrowserDownloadFallback = true;
     } else if (host.includes("wallhaven.cc")) {
       const fullImg = document.querySelector("img#wallpaper");
-      if (fullImg && fullImg.src && /^https?:\/\//i.test(fullImg.src)) {
-        targetUrl = fullImg.src;
-        anchor = document.querySelector(".sidebar-section, #wallpaper-info, aside");
-        defaultTitle = fullImg.alt || document.title || "Wallhaven 4K Wallpaper";
+      const fullSrc = fullImg && (fullImg.currentSrc || fullImg.src);
+      const sidebarContent = document.querySelector("#showcase-sidebar .sidebar-content");
+      if (fullSrc && /^https?:\/\//i.test(fullSrc) && sidebarContent) {
+        const existingSection = document.getElementById("RustWallpaperWallhavenSection");
+        if (existingBtn && existingBtn.dataset.targetUrl === fullSrc) {
+          return;
+        }
+        if (existingSection) {
+          existingSection.remove();
+        } else if (existingBtn) {
+          existingBtn.remove();
+        }
+
+        const wpWidth = Number(fullImg.dataset && fullImg.dataset.wallpaperWidth) || 0;
+        const whLabel = wpWidth >= 3840 ? "Set 4K in RustWallpaper" : "Set in RustWallpaper";
+        const whTitle = extractWallhavenTitle(fullImg);
+
+        const section = document.createElement("div");
+        section.id = "RustWallpaperWallhavenSection";
+        section.className = "sidebar-section";
+
+        const btn = createActionLinkButton(
+          "button",
+          "RustWallpaperSiteActionBtn",
+          "rust-wp-desktophut-action-btn",
+          whLabel
+        );
+        btn.dataset.defaultLabel = whLabel;
+        btn.dataset.targetUrl = fullSrc;
+        btn.style.marginTop = "0";
+        btn.title = "Download and apply this Wallhaven wallpaper in RustWallpaper";
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showStatus(btn, "Sending...", null);
+          try {
+            const response = await chrome.runtime.sendMessage({
+              action: "SET_WALLPAPER",
+              url: fullSrc,
+              title: whTitle,
+              fromPage: true,
+              allowBrowserDownloadFallback: true,
+            });
+            if (response && response.success) {
+              const okText = response.viaBrowserDownload
+                ? "Downloading..."
+                : successLabel(response.data);
+              showStatus(btn, okText, true);
+            } else if (response && response.daemonOffline) {
+              showStatus(btn, "App Offline", false);
+              daemonOnline = false;
+            } else {
+              showStatus(btn, failureLabel(response), false);
+            }
+          } catch (_) {
+            showStatus(btn, "Offline", false);
+          }
+        });
+
+        section.appendChild(btn);
+        const tagsSection = sidebarContent.querySelector('.sidebar-section[data-storage-id="showcase-tags"]');
+        if (tagsSection) {
+          sidebarContent.insertBefore(section, tagsSection);
+        } else {
+          sidebarContent.prepend(section);
+        }
+        return;
       }
     }
 
