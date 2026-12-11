@@ -86,7 +86,7 @@ pub fn set_desktop_icons_hidden(hidden: bool) -> Result<(), String> {
             500,
             None,
         );
-        if !IsWindowVisible(listview).as_bool() != hidden {
+        if IsWindowVisible(listview).as_bool() == hidden {
             let _ = ShowWindow(listview, if hidden { SW_HIDE } else { SW_SHOW });
         }
     }

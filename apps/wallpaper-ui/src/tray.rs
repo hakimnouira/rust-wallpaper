@@ -119,6 +119,7 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         ctx: eframe::egui::Context,
         sender: Sender<TrayAction>,

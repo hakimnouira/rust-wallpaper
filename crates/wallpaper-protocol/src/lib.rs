@@ -363,7 +363,7 @@ pub enum Response {
     },
     DashboardSnapshot(Box<DashboardSnapshot>),
     WidgetsConfig(wallpaper_core::WidgetOverlaySettings),
-    SystemStats(wallpaper_core::SystemStats),
+    SystemStats(Box<wallpaper_core::SystemStats>),
     SceneSettings(wallpaper_core::SceneUserSettings),
     DesktopIconsState {
         hidden: bool,

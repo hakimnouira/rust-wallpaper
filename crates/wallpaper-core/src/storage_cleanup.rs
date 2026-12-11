@@ -234,11 +234,16 @@ fn inspect_and_clean_storage_with_grace(
             if protected_files.contains(&norm) {
                 continue;
             }
+            let is_active_static_cache = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.to_ascii_lowercase().starts_with("static_"));
             let stem_known = path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .is_some_and(|s| known_ids.contains(&s.to_ascii_lowercase()));
-            if !stem_known && !is_modified_recently(&path, recent_grace) {
+            if !is_active_static_cache && !stem_known && !is_modified_recently(&path, recent_grace)
+            {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 if dry_run || std::fs::remove_file(&path).is_ok() {
                     report.files_removed += 1;
@@ -320,6 +325,8 @@ mod tests {
             .unwrap();
         let active_thumb = thumbs.join(format!("{}.jpg", wp.id));
         std::fs::write(&active_thumb, b"thumbdata").unwrap();
+        let static_cache = thumbs.join("static_display1.png");
+        std::fs::write(&static_cache, b"staticpng").unwrap();
 
         let active_scene_dir = scenes.join("scene_active");
         std::fs::create_dir_all(&active_scene_dir).unwrap();
@@ -348,6 +355,7 @@ mod tests {
             inspect_and_clean_storage_with_grace(&library, &root, &[], false, Duration::ZERO);
         assert!(active_vid.is_file());
         assert!(active_thumb.is_file());
+        assert!(static_cache.is_file());
         assert!(active_scene_index.is_file());
         assert!(active_scene_dir.join("shader.glsl").is_file());
         assert!(!orphan_thumb.exists());

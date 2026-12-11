@@ -95,6 +95,7 @@ impl PixelBuffer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_rounded_rect(
         &mut self,
         x: f32,
@@ -181,6 +182,7 @@ impl PixelBuffer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_progress_bar(
         &mut self,
         x: f32,
@@ -357,6 +359,7 @@ pub(crate) fn fill_circle_px(buf: &mut PixelBuffer, cx: f32, cy: f32, radius: f3
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_ring_arc(
     buf: &mut PixelBuffer,
     cx: f32,
@@ -384,6 +387,7 @@ fn draw_ring_arc(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_sparkline(
     buf: &mut PixelBuffer,
     x: f32,
@@ -408,6 +412,7 @@ fn draw_sparkline(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn blit_rgba_rounded(
     buf: &mut PixelBuffer,
     dst_x: i32,
@@ -2153,7 +2158,7 @@ pub(crate) mod platform {
                             }
                         }
                         DesktopWidgetKind::PomodoroTimer => {
-                            if ly >= 166.0 && ly <= 200.0 {
+                            if (166.0..=200.0).contains(&ly) {
                                 if (14.0..=126.0).contains(&lx) {
                                     hit = Some(WidgetInteraction::PomodoroToggle);
                                 } else if (134.0..=246.0).contains(&lx) {
@@ -2161,12 +2166,12 @@ pub(crate) mod platform {
                                 }
                             }
                         }
-                        DesktopWidgetKind::QuickNotes => {
-                            if (12.0..=284.0).contains(&lx) && ly >= 40.0 {
-                                let idx = ((ly - 40.0) / 28.0).floor() as usize;
-                                if idx < 4 {
-                                    hit = Some(WidgetInteraction::TodoToggle(idx));
-                                }
+                        DesktopWidgetKind::QuickNotes
+                            if (12.0..=284.0).contains(&lx) && ly >= 40.0 =>
+                        {
+                            let idx = ((ly - 40.0) / 28.0).floor() as usize;
+                            if idx < 4 {
+                                hit = Some(WidgetInteraction::TodoToggle(idx));
                             }
                         }
                         _ => {}
@@ -2254,11 +2259,9 @@ pub(crate) mod platform {
                     );
                 }
             }
-            WM_NCDESTROY => {
-                if !ptr.is_null() {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    drop(Box::from_raw(ptr));
-                }
+            WM_NCDESTROY if !ptr.is_null() => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr));
             }
             _ => {}
         }

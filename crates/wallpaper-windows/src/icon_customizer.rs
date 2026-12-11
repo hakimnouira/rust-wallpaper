@@ -117,8 +117,10 @@ pub struct DesktopShortcutInfo {
 const ICON_CACHE_MAX_ENTRIES: usize = 64;
 const ICON_CACHE_CANONICAL_SIZE: u32 = 64;
 
-fn icon_cache() -> &'static Mutex<HashMap<String, (u32, u32, Vec<u8>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (u32, u32, Vec<u8>)>>> = OnceLock::new();
+type IconCacheMap = HashMap<String, (u32, u32, Vec<u8>)>;
+
+fn icon_cache() -> &'static Mutex<IconCacheMap> {
+    static CACHE: OnceLock<Mutex<IconCacheMap>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -263,17 +265,17 @@ fn render_squircle_icon(
                 0 => {
                     // Monitor / This PC
                     (nx.abs() < 0.22 && ny > -0.18 && ny < 0.10)
-                        || (nx.abs() < 0.12 && ny >= 0.10 && ny < 0.19)
+                        || (nx.abs() < 0.12 && (0.10..0.19).contains(&ny))
                 }
                 1 | 2 => {
                     // Recycle Bin (trapezoid + lid)
                     (nx.abs() < 0.16 && ny > -0.10 && ny < 0.20)
-                        || (nx.abs() < 0.21 && ny >= -0.17 && ny <= -0.12)
+                        || (nx.abs() < 0.21 && (-0.17..=-0.12).contains(&ny))
                 }
                 3 => {
                     // Folder
                     (nx.abs() < 0.22 && ny > -0.08 && ny < 0.18)
-                        || (nx > -0.22 && nx < -0.02 && ny >= -0.16 && ny <= -0.08)
+                        || (nx > -0.22 && nx < -0.02 && (-0.16..=-0.08).contains(&ny))
                 }
                 _ => {
                     // App diamond / orb
@@ -596,7 +598,7 @@ pub fn set_system_icon(kind: SystemIconKind, image_or_ico: &Path) -> Result<(), 
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let bkey = format!("{}|{}", kind.clsid(), val_name);
-    if !backup.contains_key(&bkey) {
+    if let std::collections::hash_map::Entry::Vacant(entry) = backup.entry(bkey) {
         let wide_sub: Vec<u16> = std::ffi::OsStr::new(&subkey)
             .encode_wide()
             .chain(std::iter::once(0))
@@ -641,7 +643,7 @@ pub fn set_system_icon(kind: SystemIconKind, image_or_ico: &Path) -> Result<(), 
                 let _ = RegCloseKey(hkey);
             }
         }
-        backup.insert(bkey, orig);
+        entry.insert(orig);
         if let Ok(json) = serde_json::to_vec_pretty(&backup) {
             let _ = fs::write(&backup_path, json);
         }

@@ -13,7 +13,7 @@
 
 <br/>
 
-**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` / `Progman` hooks—including full **Windows 11 24H2/25H2 Raised Desktop** support. It delivers butter-smooth 60+ FPS video playback with minimal RAM (`8.72 MB` daemon / `31.42 MB` `--tray` UI), a lean **8-tab control panel** (`Overview`, `Library`, `Browse`, `Monitors`, `Widgets`, `Extension`, `Appearance`, `Settings`), **10 live-resizable floating desktop widgets**, **macOS Desktop Layout Mode**, and a **v1.5.0** browser companion extension.
+**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` / `Progman` hooks—including full **Windows 11 24H2/25H2 Raised Desktop** support—and applies static images natively via Windows `IDesktopWallpaper` (`0 MB` daemon RAM, `0%` GPU). It delivers butter-smooth 60+ FPS video playback with minimal RAM (`11.96 MB` daemon / `39.12 MB` `--tray` UI), a lean **8-tab control panel** (`Overview`, `Library`, `Browse`, `Monitors`, `Widgets`, `Extension`, `Appearance`, `Settings`), **10 live-resizable floating desktop widgets**, **macOS Desktop Layout Mode**, and a **v1.5.2** browser companion extension.
 
 [Home Page](https://hakimnouira.github.io/rust-wallpaper/) • [Installation Guide](INSTALLATION.md) • [Web Install Page](https://hakimnouira.github.io/rust-wallpaper/install.html) • [Latest Release](https://github.com/hakimnouira/rust-wallpaper/releases/latest) • [Features](#-key-features) • [Screenshots](#-screenshots) • [Architecture](#-architecture) • [Quick Start](#-quick-start) • [Browser Extension](#-browser-companion-extension) • [Building](#-building-from-source)
 
@@ -49,7 +49,7 @@
 - Preserves full icon interactivity, desktop selection rectangles, context menus, and multi-monitor coordinates.
 - Automatic recovery when Windows Explorer restarts or monitor resolutions change.
 
-### 🕒 10-Widget Native Desktop Suite, Browse Launcher, Fast Boot & Storage Cleanup (`v0.6.0`)
+### 🕒 10-Widget Native Desktop Suite, Native `IDesktopWallpaper` & Storage Cleanup (`v1.0.0`)
 - **Zero-RAM `Browse` Site Launcher:** Dedicated **Browse** tab listing verified extension-ready sources (**DesktopHut**, **MotionBGs**, **MyLiveWallpapers**, **MoeWalls**, **Wallhaven**, **Pixabay**, and **VSThemes Icon Packs**) — opens your default browser (or isolated extension browser) with **0 MB** embedded WebView overhead.
 - **Fast Cold Boot & Safe Storage Cleanup:** Parallel daemon boot, deferred extension registration check, lazy disk/network/GPU telemetry, and immediate `--tray` working-set trim (`8.72 MB` daemon / `31.42 MB` `--tray` UI), plus 1-click **Clean Temp & Orphaned Files** in Settings to purge unreferenced downloads, orphaned thumbnails, stale streams, and old logs without touching active library wallpapers.
 - **10 Native Floating Widgets (Live Resizable & Customizable):** `Clock & Date`, `System Monitor`, `Weather`, `Uptime & Battery`, **Apple Music-style `Media Now Playing`** (adaptive album-art ambient glow, live GSMTC progress bar + click-to-seek, pure-Rust anti-aliased vector transport icons, animated 3-bar equalizer, and switchable **Expanded `388×152`** vs **Compact Dynamic Pill `336×74`**), `Audio Visualizer` (WASAPI loopback + 256-pt FFT in 24-bar or circular radial mode), `Mini Calendar`, `Quick Notes & To-Do`, `Pomodoro Focus Timer`, and `Drives & Network Sparkline`. Drag any unlocked widget to move, drag its bottom-right corner grip or scroll the mouse wheel to resize live (`0.50×–2.50×`), or customize exact `X`/`Y`, `S`/`M`/`L`/`XL` presets, opacity, and accent color swatches in the Widgets tab.
@@ -75,10 +75,10 @@
 - **Intelligent Fullscreen Automation:** Auto-pauses video playback when 3D games or full-screen applications are focused, freeing up 100% GPU/CPU power.
 - **System Event Awareness:** Automatically pauses on Windows Lock (`Win+L`), display sleep, or system suspend.
 
-### 🌐 Browser Companion Extension v1.5.0 (Chrome, Edge, Brave)
-- **Full-Quality 4K/HD Direct Capture + Browser Fallback:** Extracts real 4K/HD download links on **MotionBGs** (`/dl/4k/`, `/dl/hd/`) and **MyLiveWallpapers** (`data-downloadurl` desktop `.zip` / mobile `.mp4`) instead of low-res preview videos, with automatic browser-download fallback and auto-import for `.zip` and `.mp4`/`.webm` downloads from trusted wallpaper hosts.
-- **Automatic Wallpaper & Icon Pack Import + Optional Cleanup:** When you download a live wallpaper `.zip`/`.mp4` (DesktopHut, MotionBGs, MyLiveWallpapers, MoeWalls) or an icon pack archive (`.zip`/`.rar`/`.7z` from VSThemes, icon-icons, Icons8, Flaticon, DeviantArt), the extension automatically detects the download or offers a 1-click **Import Icon Pack to RustWallpaper** button, imports it locally, and optionally deletes the source archive after import.
-- **Page Media Scanner & 1-Click Buttons:** Detects videos, animated GIFs, `.zip`/`.mp4` wallpaper downloads, and HD images across **DesktopHut, MotionBGs, MyLiveWallpapers, MoeWalls, Wallhaven, TikTok, Instagram, Reddit, and YouTube**.
+### 🌐 Browser Companion Extension v1.5.2 (Chrome, Edge, Brave)
+- **Full-Quality 4K/HD Direct Capture + Browser Fallback:** Extracts real 4K/HD download links on **MotionBGs** (`/dl/4k/`, `/dl/hd/`) and **MyLiveWallpapers** (`data-downloadurl` desktop `.zip` / mobile `.mp4`), plus DesktopHut-style **"Set in RustWallpaper"** buttons on **Pixabay** and **Wallhaven** detail pages, with automatic browser-download fallback and auto-import for `.zip` and `.mp4`/`.webm` downloads from trusted wallpaper hosts.
+- **Automatic Wallpaper & Icon Pack Import + Optional Cleanup:** When you download a live wallpaper `.zip`/`.mp4` (DesktopHut, MotionBGs, MyLiveWallpapers, MoeWalls, Pixabay) or an icon pack archive (`.zip`/`.rar`/`.7z` from VSThemes, icon-icons, Icons8, Flaticon, DeviantArt), the extension automatically detects the download or offers a 1-click **Import Icon Pack to RustWallpaper** button, imports it locally, and optionally deletes the source archive after import.
+- **Page Media Scanner & 1-Click Buttons:** Detects videos, animated GIFs, `.zip`/`.mp4` wallpaper downloads, and HD images across **DesktopHut, MotionBGs, MyLiveWallpapers, MoeWalls, Wallhaven, Pixabay, TikTok, Instagram, Reddit, and YouTube**.
 - **Toolbar Playback Controls:** Pause/Resume, Mute/Unmute, Next Wallpaper, and target monitor selection (`All` / `Primary`) directly from the extension popup.
 - **Localhost Loopback & Privacy:** Communicates strictly on-device with `127.0.0.1:24242` ([Privacy Policy](https://hakimnouira.github.io/rust-wallpaper/privacy.html)) and ships with a ready-to-submit [Chrome Web Store kit](CHROMEWEBSTORE.md).
 
@@ -138,19 +138,19 @@ graph TD
 
 ### Option 1: One-Click Windows Installer (Recommended)
 
-1. Download [**`RustWallpaper-0.5.2-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.2/RustWallpaper-0.5.2-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v0.5.2).
-2. Double-click `RustWallpaper-0.5.2-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard.
+1. Download [**`RustWallpaper-1.0.0-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.0/RustWallpaper-1.0.0-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v1.0.0).
+2. Double-click `RustWallpaper-1.0.0-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard (automatically installs MPV, FFmpeg, and the unpacked/registered browser extension).
 3. Launch **Rust Wallpaper** from your Start Menu or Desktop shortcut!
 
 ### Option 2: Portable Mode
 
-Download and extract [**`RustWallpaper-0.5.2-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v0.5.2/RustWallpaper-0.5.2-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
+Download and extract [**`RustWallpaper-1.0.0-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.0/RustWallpaper-1.0.0-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
 
 ---
 
 ## 🌐 Browser Companion Extension
 
-The **v1.4.0** companion extension (`extensions/chrome/`) enables one-click wallpaper capture, automatic live-wallpaper & icon pack `.zip`/`.rar`/`.7z` import, active-tab media scanning, and desktop playback controls from **Brave, Chrome, Edge, Opera, and Vivaldi**.
+The **v1.5.2** companion extension (`extensions/chrome/`) enables one-click wallpaper capture, automatic live-wallpaper & icon pack `.zip`/`.rar`/`.7z` import, active-tab media scanning, and desktop playback controls from **Brave, Chrome, Edge, Opera, and Vivaldi**.
 
 ### Setup Options in Brave, Chrome, or Edge
 

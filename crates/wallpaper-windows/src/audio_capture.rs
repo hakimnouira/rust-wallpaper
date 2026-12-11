@@ -145,7 +145,7 @@ pub fn compute_spectrum_bars(samples: &[f32]) -> Vec<f32> {
     // Group lower-to-mid 96 bins logarithmically into 24 bars
     let max_bin = 96usize;
     let mut out = vec![0.0f32; NUM_BARS];
-    for bar in 0..NUM_BARS {
+    for (bar, slot) in out.iter_mut().enumerate().take(NUM_BARS) {
         let t0 = (bar as f32) / (NUM_BARS as f32);
         let t1 = ((bar + 1) as f32) / (NUM_BARS as f32);
         let b0 = ((t0.powf(1.4) * (max_bin - 1) as f32).floor() as usize).clamp(1, max_bin - 1);
@@ -157,7 +157,7 @@ pub fn compute_spectrum_bars(samples: &[f32]) -> Vec<f32> {
                 peak = mag;
             }
         }
-        out[bar] = (peak * 1.8).sqrt().clamp(0.0, 1.0);
+        *slot = (peak * 1.8).sqrt().clamp(0.0, 1.0);
     }
     out
 }
@@ -205,7 +205,7 @@ unsafe fn run_wasapi_session(
     bars: &Arc<Mutex<Vec<f32>>>,
     ring: &mut [f32],
     ring_pos: &mut usize,
-    smoothed: &mut Vec<f32>,
+    smoothed: &mut [f32],
 ) -> Result<(), ()> {
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
@@ -292,7 +292,7 @@ unsafe fn run_wasapi_session(
         }
 
         if let Ok(mut b) = bars.lock() {
-            *b = smoothed.clone();
+            *b = smoothed.to_owned();
         }
 
         thread::sleep(Duration::from_millis(24));

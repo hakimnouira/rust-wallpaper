@@ -242,7 +242,7 @@ impl WebPlayer {
             .arg("--disable-pinch")
             .arg("--disable-session-crashed-bubble")
             .arg(format!("--window-size={},{}", width, height))
-            .arg(format!("--window-position=0,0"));
+            .arg("--window-position=0,0");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -438,10 +438,7 @@ impl WebPlayer {
     }
 
     pub fn is_alive(&mut self) -> bool {
-        match self.child.try_wait() {
-            Ok(None) => true,
-            _ => false,
-        }
+        matches!(self.child.try_wait(), Ok(None))
     }
 }
 

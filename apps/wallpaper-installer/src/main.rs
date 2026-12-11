@@ -219,6 +219,76 @@ fn find_file_candidate(names: &[&str]) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+fn find_dir_candidate(names: &[&str]) -> Option<PathBuf> {
+    candidate_roots()
+        .into_iter()
+        .flat_map(|root| names.iter().map(move |name| root.join(name)))
+        .find(|candidate| candidate.is_dir())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path, exclude_files: &[&str]) -> Result<(), String> {
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("Failed to create directory '{}': {e}", dst.display()))?;
+    let entries = std::fs::read_dir(src)
+        .map_err(|e| format!("Failed to read directory '{}': {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read directory entry: {e}"))?;
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if path.is_dir() {
+            copy_dir_recursive(&path, &dst.join(&file_name), exclude_files)?;
+        } else if path.is_file()
+            && !exclude_files
+                .iter()
+                .any(|ex| name_str.eq_ignore_ascii_case(ex))
+        {
+            copy_required(&path, &dst.join(&file_name), &name_str)?;
+        }
+    }
+    Ok(())
+}
+
+fn stop_running_app_processes(target_dir: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let mut kill_cmd = std::process::Command::new("taskkill");
+        kill_cmd.args([
+            "/F",
+            "/IM",
+            "RustWallpaper.exe",
+            "/IM",
+            "wallpaper-ui.exe",
+            "/IM",
+            "wallpaper-daemon.exe",
+        ]);
+        kill_cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = kill_cmd.output();
+
+        // Terminate only mpv.exe processes running from inside target_dir (never touch browsers or unrelated mpv).
+        let escaped_dir = target_dir.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='mpv.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+            escaped_dir
+        );
+        let mut mpv_cmd = std::process::Command::new("powershell");
+        mpv_cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &ps_script,
+        ]);
+        mpv_cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = mpv_cmd.output();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
 fn copy_required(source: &Path, destination: &Path, description: &str) -> Result<(), String> {
     std::fs::copy(source, destination)
         .map(|_| ())
@@ -239,6 +309,12 @@ fn execute_installation(
     install_browser_extension: bool,
     tx: mpsc::Sender<(f32, String)>,
 ) -> Result<PathBuf, String> {
+    let _ = tx.send((
+        0.05,
+        "Stopping any running Rust Wallpaper processes…".into(),
+    ));
+    stop_running_app_processes(&target_dir);
+
     let _ = tx.send((0.10, "Creating destination folders…".into()));
     let bin_dir = target_dir.join("bin");
     let mpv_dir = bin_dir.join("mpv");
@@ -385,11 +461,38 @@ fn execute_installation(
     if install_browser_extension {
         let _ = tx.send((
             0.98,
-            "Configuring browser live wallpaper companion (Chrome, Edge, Brave)…".into(),
+            "Installing browser live wallpaper companion (Chrome, Edge, Brave)…".into(),
         ));
         let ext_dir = target_dir.join("extension");
-        std::fs::create_dir_all(&ext_dir)
+        let ext_unpacked_dir = ext_dir.join("unpacked");
+        std::fs::create_dir_all(&ext_unpacked_dir)
             .map_err(|error| format!("Could not create browser extension directory: {error}"))?;
+
+        let unpacked_src =
+            find_dir_candidate(&["extension/unpacked", "extension", "extensions/chrome"])
+                .filter(|dir| dir.join("manifest.json").is_file())
+                .ok_or_else(|| {
+                    "Release package is missing unpacked browser extension files (manifest.json)"
+                        .to_string()
+                })?;
+        copy_dir_recursive(&unpacked_src, &ext_unpacked_dir, &["chrome.crx"])?;
+
+        if !ext_unpacked_dir.join("manifest.json").is_file()
+            || !ext_unpacked_dir.join("icons").join("icon-16.png").is_file()
+        {
+            return Err(
+                "Installed unpacked extension is incomplete (missing manifest.json or icons/icon-16.png)"
+                    .to_string(),
+            );
+        }
+
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let canonical_unpacked = PathBuf::from(local_app_data)
+                .join("RustWallpaper")
+                .join("extension")
+                .join("unpacked");
+            copy_dir_recursive(&ext_unpacked_dir, &canonical_unpacked, &[])?;
+        }
 
         let crx_candidate = find_file_candidate(&[
             "extension/chrome.crx",
@@ -440,7 +543,7 @@ impl eframe::App for InstallerApp {
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new(format!("Version {} (Release Candidate)", env!("CARGO_PKG_VERSION")))
+                            egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
                                 .color(egui::Color32::from_rgb(100, 200, 255)),
                         );
                         ui.add_space(16.0);
@@ -452,11 +555,11 @@ impl eframe::App for InstallerApp {
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new("✨ Features & Highlights:").strong());
                             ui.add_space(6.0);
-                            ui.label("• Ultra-low latency, hardware-accelerated looping video wallpaper engine.");
-                            ui.label("• Single-executable architecture: runs UI and daemon together seamlessly.");
+                            ui.label("• Hardware-accelerated MPV video, 0 MB native static images & OpenGL 4K scenes.");
+                            ui.label("• Ultra-low RAM daemon + fast boot-up with Windows startup support.");
                             ui.label("• Multi-monitor support with independent per-display playback controls.");
-                            ui.label("• Free online curated video loop catalog with 1-click import & apply.");
-                            ui.label("• Direct Web Video URL Downloader: paste any .mp4/.webm to set as wallpaper.");
+                            ui.label("• Native Desktop Widgets, Mac/Windows Dock & custom Desktop Icon Packs.");
+                            ui.label("• Browser Extension for DesktopHut, MotionBGs, MyLiveWallpapers, Wallhaven & Pixabay.");
                             ui.label("• Smart resource management: auto-pauses during full-screen games & apps.");
                         });
 
@@ -626,6 +729,9 @@ impl eframe::App for InstallerApp {
                             if self.start_on_boot {
                                 ui.label("✔ Windows autostart enabled.");
                             }
+                            if self.install_browser_extension {
+                                ui.label("✔ Companion browser extension installed (click 'Enable in Browser' in Browse/Settings to activate in 2 clicks).");
+                            }
                         });
 
                     ui.add_space(16.0);
@@ -711,4 +817,32 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|_cc| Ok(Box::new(InstallerApp::default()))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_dir_recursive;
+
+    #[test]
+    fn copy_dir_recursive_copies_nested_files_and_excludes_crx() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rw-installer-copy-test-{nanos}"));
+        let src = root.join("src");
+        let dst = root.join("dst");
+        std::fs::create_dir_all(src.join("icons")).unwrap();
+        std::fs::write(src.join("manifest.json"), b"{}").unwrap();
+        std::fs::write(src.join("icons").join("icon-16.png"), b"png").unwrap();
+        std::fs::write(src.join("chrome.crx"), b"crx").unwrap();
+
+        copy_dir_recursive(&src, &dst, &["chrome.crx"]).unwrap();
+
+        assert!(dst.join("manifest.json").is_file());
+        assert!(dst.join("icons").join("icon-16.png").is_file());
+        assert!(!dst.join("chrome.crx").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

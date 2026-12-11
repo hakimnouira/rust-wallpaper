@@ -93,7 +93,7 @@ pub struct WallpaperManager {
     host: DesktopHost,
     windows: HashMap<String, WallpaperWindow>,
     players: HashMap<String, MpvPlayer>,
-    static_players: HashMap<String, u64>,
+    static_players: HashMap<String, (&'static str, u64)>,
     web_players: HashMap<String, crate::web_player::WebPlayer>,
     scene_players: HashMap<String, crate::scene_player::NativeScenePlayer>,
     active_sources: HashMap<String, (PathBuf, PlaybackConfig)>,
@@ -498,6 +498,68 @@ impl WallpaperManager {
         Ok(())
     }
 
+    fn monitor_screen_rect(&self, device: &str) -> (i32, i32, u32, u32) {
+        if let Ok(monitors) = enumerate_monitors() {
+            if let Some(m) = monitors.into_iter().find(|m| m.device_name == device) {
+                return (m.x, m.y, m.width, m.height);
+            }
+        }
+        if let Some(win) = self.windows.get(device) {
+            return (win.client_x, win.client_y, win.width, win.height);
+        }
+        (0, 0, 1920, 1080)
+    }
+
+    fn apply_static_on_monitor(
+        &mut self,
+        device: &str,
+        image_path: &Path,
+        scale_mode: wallpaper_core::WallpaperScaleMode,
+        rotation: u32,
+    ) -> Result<(), WallpaperManagerError> {
+        let rect = self.monitor_screen_rect(device);
+        match crate::static_wallpaper::apply_static_desktop_wallpaper(
+            device, rect, image_path, scale_mode, rotation,
+        ) {
+            Ok(applied_path) => {
+                if let Some(win) = self.windows.get_mut(device) {
+                    win.clear_static_image();
+                    win.hide();
+                }
+                self.static_players
+                    .insert(device.to_string(), ("windows-native", 0));
+                info!(
+                    device = %device,
+                    path = %applied_path.display(),
+                    "Static image applied via Windows IDesktopWallpaper (0 MB RAM)"
+                );
+                Ok(())
+            }
+            Err(err) => {
+                warn!(
+                    device = %device,
+                    %err,
+                    "IDesktopWallpaper failed; falling back to Win32 GDI static image"
+                );
+                let win = self
+                    .windows
+                    .get_mut(device)
+                    .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+                let mem_bytes = win.set_static_image(image_path, scale_mode, rotation)?;
+                let _ = win.attach_to_host();
+                win.show();
+                self.static_players
+                    .insert(device.to_string(), ("native-gdi", mem_bytes));
+                info!(
+                    device = %device,
+                    mem_kb = mem_bytes / 1024,
+                    "Static image rendered via native Win32 GDI fallback"
+                );
+                Ok(())
+            }
+        }
+    }
+
     /// Plays a video wallpaper on a specific monitor, or across all displays if SPAN.
     pub fn play_video_on_monitor(
         &mut self,
@@ -534,7 +596,7 @@ impl WallpaperManager {
             }
         }
 
-        // 2. Native Win32/GDI fast-path for static raster images (PNG/JPG/WebP/BMP)
+        // 2. Native Windows IDesktopWallpaper fast-path (with Win32 GDI fallback) for static images
         if wallpaper_core::is_static_image_path(&video_path) {
             if let Some(existing_player) = self.players.get_mut(device) {
                 if let Err(source) = existing_player.stop() {
@@ -552,21 +614,14 @@ impl WallpaperManager {
                 existing_scene.stop();
             }
 
-            let win = self
-                .windows
-                .get_mut(device)
-                .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
-            let mem_bytes = win.set_static_image(
+            self.apply_static_on_monitor(
+                device,
                 &video_path,
                 config.scale_mode,
                 config.video_rotation.unwrap_or(0),
             )?;
-            let _ = win.attach_to_host();
-            win.show();
-            self.static_players.insert(device.to_string(), mem_bytes);
             self.active_sources
                 .insert(device.to_string(), (video_path, config));
-            info!(device = %device, mem_kb = mem_bytes / 1024, "Static image rendered via native Win32 GDI");
             return Ok(());
         }
 
@@ -580,12 +635,16 @@ impl WallpaperManager {
         if self.static_players.remove(device).is_some() {
             if let Some(win) = self.windows.get_mut(device) {
                 win.clear_static_image();
+                win.show();
             }
         }
         if let Some(existing_player) = self.players.get_mut(device) {
             if existing_player.can_hot_swap(&config) {
                 match existing_player.load_file(&video_path, &config) {
                     Ok(()) => {
+                        if let Some(win) = self.windows.get(device) {
+                            win.show();
+                        }
                         self.active_sources
                             .insert(device.to_string(), (video_path, config));
                         info!(device = %device, "Hot-swapped video wallpaper via MPV IPC");
@@ -820,6 +879,26 @@ impl WallpaperManager {
             }
         }
 
+        if wallpaper_core::is_static_image_path(&video_path) {
+            crate::static_wallpaper::apply_static_desktop_wallpaper_span(
+                &video_path,
+                (min_x, min_y, width, height),
+            )
+            .map_err(|e| WallpaperManagerError::Window(WindowError::ApiError(e)))?;
+            if let Some(span_win) = self.windows.get(SPAN_DEVICE_NAME) {
+                span_win.hide();
+            }
+            self.static_players
+                .insert(SPAN_DEVICE_NAME.to_string(), ("windows-native", 0));
+            self.active_sources
+                .insert(SPAN_DEVICE_NAME.to_string(), (video_path, config));
+            info!(
+                width,
+                height, "Spanned static image wallpaper applied via IDesktopWallpaper"
+            );
+            return Ok(());
+        }
+
         let (client_x, client_y) = self.host.screen_to_client(min_x, min_y);
         let insert_after = self.host.insert_after_hwnd();
         let span_win = if let Some(win) = self.windows.get_mut(SPAN_DEVICE_NAME) {
@@ -905,6 +984,7 @@ impl WallpaperManager {
                 .windows
                 .get(device)
                 .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            win.show();
             (win.hwnd.0 as isize, win.width, win.height)
         };
         let player = crate::web_player::WebPlayer::launch(wid, source, w, h)
@@ -950,6 +1030,7 @@ impl WallpaperManager {
                 .windows
                 .get(device)
                 .ok_or_else(|| WallpaperManagerError::MonitorNotFound(device.to_string()))?;
+            win.show();
             (win.hwnd.0 as isize, win.width, win.height)
         };
 
@@ -1201,6 +1282,11 @@ impl WallpaperManager {
             scene.stop();
         }
         self.scene_players.clear();
+        for (dev, _) in self.static_players.drain() {
+            if let Some(win) = self.windows.get_mut(&dev) {
+                win.clear_static_image();
+            }
+        }
 
         let failed_ids: Vec<&str> = summary.failed.iter().map(|(d, _)| d.as_str()).collect();
         if summary.failed.is_empty() {
@@ -1232,11 +1318,11 @@ impl WallpaperManager {
                 player.get_memory_bytes(),
             ));
         }
-        for (dev, mem_bytes) in &self.static_players {
+        for (dev, (backend, mem_bytes)) in &self.static_players {
             if !self.players.contains_key(dev) {
                 list.push((
                     dev.clone(),
-                    "native-gdi".to_string(),
+                    (*backend).to_string(),
                     PlaybackState::Playing,
                     *mem_bytes,
                 ));
@@ -1308,16 +1394,9 @@ impl WallpaperManager {
         if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
             cfg.video_rotation = Some(rotation);
             if self.static_players.contains_key(device) {
-                let (path, scale_mode) = (cfg.scale_mode, cfg.clone());
-                let _ = path;
+                let scale_mode = cfg.scale_mode;
                 if let Some((src_path, _)) = self.active_sources.get(device).cloned() {
-                    if let Some(win) = self.windows.get_mut(device) {
-                        if let Ok(mem) =
-                            win.set_static_image(&src_path, scale_mode.scale_mode, rotation)
-                        {
-                            self.static_players.insert(device.to_string(), mem);
-                        }
-                    }
+                    let _ = self.apply_static_on_monitor(device, &src_path, scale_mode, rotation);
                 }
             }
         }
@@ -1357,10 +1436,7 @@ impl WallpaperManager {
             if self.static_players.contains_key(device) {
                 let src = src_path.clone();
                 let rot = cfg.video_rotation.unwrap_or(0);
-                if let Some(win) = self.windows.get_mut(device) {
-                    let mem = win.set_static_image(&src, mode, rot)?;
-                    self.static_players.insert(device.to_string(), mem);
-                }
+                self.apply_static_on_monitor(device, &src, mode, rot)?;
             }
         }
         Ok(())
@@ -1762,7 +1838,7 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
         let mut reports = Vec::with_capacity(
             self.players.len() + self.static_players.len() + self.web_players.len(),
         );
-        for (device, mem_bytes) in &self.static_players {
+        for (device, (_, mem_bytes)) in &self.static_players {
             reports.push(PlayerReport {
                 device: device.clone(),
                 state: PlaybackState::Playing,

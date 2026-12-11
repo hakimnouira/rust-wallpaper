@@ -230,14 +230,11 @@ async fn handle_connection(
         }
     }
 
-    match (method, path) {
-        ("GET", "/api/auth/token") => {
-            let token = get_or_create_api_token();
-            let json = serde_json::json!({ "token": token });
-            send_json_response(&mut stream, 200, "OK", &json, allowed_origin).await?;
-            return Ok(());
-        }
-        _ => {}
+    if (method, path) == ("GET", "/api/auth/token") {
+        let token = get_or_create_api_token();
+        let json = serde_json::json!({ "token": token });
+        send_json_response(&mut stream, 200, "OK", &json, allowed_origin).await?;
+        return Ok(());
     }
 
     // Verify Bearer authorization token or our exact signed companion extension Origin
@@ -261,7 +258,7 @@ async fn handle_connection(
         let is_authed = origin.as_deref() == Some(expected_ext_origin.as_str())
             || auth_header.as_deref().is_some_and(|h| {
                 h.strip_prefix("Bearer ")
-                    .map_or(false, |tok| tok.trim() == expected)
+                    .is_some_and(|tok| tok.trim() == expected)
             })
             || token_header.as_deref().is_some_and(|h| h == expected)
             || path.contains(&format!("token={expected}"));
@@ -1217,7 +1214,7 @@ fn extract_archive_url_from_html(html: &str, base_url: &str) -> Option<String> {
             }
         }
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
     candidates.into_iter().next().map(|(_, u)| u)
 }
 
@@ -1429,6 +1426,7 @@ async fn handle_download_icon_pack(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn import_and_respond(
     stream: &mut TcpStream,
     tx: &SyncSender<PendingRequest>,

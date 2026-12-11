@@ -230,22 +230,20 @@ pub fn extract_video_metadata_and_thumbnail(
                     scene_codec = "scene-webgl2".to_string();
                     if let Some(preview_rel) = meta_json.get("preview").and_then(|v| v.as_str()) {
                         let preview_path = parent.join(preview_rel);
-                        if let Ok(img) = image::ImageReader::open(&preview_path)
-                            .and_then(|r| Ok(r.with_guessed_format()))
+                        if let Ok(Ok(r)) =
+                            image::ImageReader::open(&preview_path).map(|r| r.with_guessed_format())
                         {
-                            if let Ok(r) = img {
-                                if let Ok(decoded) = r.decode() {
-                                    let thumb = decoded.resize_to_fill(
-                                        480,
-                                        270,
-                                        image::imageops::FilterType::Triangle,
-                                    );
-                                    if thumb
-                                        .save_with_format(thumbnail_path, image::ImageFormat::Jpeg)
-                                        .is_ok()
-                                    {
-                                        wrote_scene_thumb = true;
-                                    }
+                            if let Ok(decoded) = r.decode() {
+                                let thumb = decoded.resize_to_fill(
+                                    480,
+                                    270,
+                                    image::imageops::FilterType::Triangle,
+                                );
+                                if thumb
+                                    .save_with_format(thumbnail_path, image::ImageFormat::Jpeg)
+                                    .is_ok()
+                                {
+                                    wrote_scene_thumb = true;
                                 }
                             }
                         }
@@ -313,15 +311,13 @@ pub fn extract_video_metadata_and_thumbnail(
     let ffmpeg_bin = find_ffmpeg_executable();
     let mpv_bin = wallpaper_windows::find_mpv_executable().ok();
 
-    let result = if let Some(ref ffmpeg) = ffmpeg_bin {
+    if let Some(ref ffmpeg) = ffmpeg_bin {
         extract_via_ffmpeg(ffmpeg, source_path, thumbnail_path, file_size, source_mtime)
     } else if let Some(ref mpv) = mpv_bin {
         extract_via_mpv(mpv, source_path, thumbnail_path, file_size, source_mtime)
     } else {
         Err("Neither ffmpeg nor mpv executable found on system".into())
-    };
-
-    result
+    }
 }
 
 fn extract_via_ffmpeg(

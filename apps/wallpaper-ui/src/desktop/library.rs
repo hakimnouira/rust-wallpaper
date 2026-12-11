@@ -637,13 +637,14 @@ impl DesktopApp {
         let mut fav_req: Option<(WallpaperId, bool)> = None;
         let mut toggle_select_req = None;
         let mut rotate_req = None;
-        let mut playback_req: Option<(
+        type PlaybackUpdateReq = (
             WallpaperId,
             Option<u32>,
             Option<wallpaper_core::WallpaperScaleMode>,
             Option<u32>,
             Option<bool>,
-        )> = None;
+        );
+        let mut playback_req: Option<PlaybackUpdateReq> = None;
         let mut benchmark_req: Option<WallpaperId> = None;
 
         // Side Inspector Panel (opened on card click, collapsed by default for full-width 4-col gallery)
@@ -916,14 +917,12 @@ impl DesktopApp {
                                 let mut scene_cfg = scene_settings_cache()
                                     .lock()
                                     .ok()
-                                    .and_then(|mut map| {
-                                        Some(
-                                            map.entry(wp.id)
-                                                .or_insert_with(|| {
-                                                    wallpaper_core::SceneUserSettings::load_from_scene_dir(&scene_dir)
-                                                })
-                                                .clone(),
-                                        )
+                                    .map(|mut map| {
+                                        map.entry(wp.id)
+                                            .or_insert_with(|| {
+                                                wallpaper_core::SceneUserSettings::load_from_scene_dir(&scene_dir)
+                                            })
+                                            .clone()
                                     })
                                     .unwrap_or_default();
                                 let mut scene_changed = false;
@@ -1047,15 +1046,15 @@ impl DesktopApp {
                                     .selected_text("➕ Add to Playlist…")
                                     .show_ui(ui, |ui| {
                                         for pl in &snapshot.playlists {
-                                            if !pl.wallpaper_ids.contains(&wp.id) {
-                                                if ui.button(&pl.name).clicked() {
-                                                    let mut updated = pl.clone();
-                                                    updated.wallpaper_ids.push(wp.id);
-                                                    self.send(
-                                                        Command::SavePlaylist { playlist: updated },
-                                                        "Added to playlist!",
-                                                    );
-                                                }
+                                            if !pl.wallpaper_ids.contains(&wp.id)
+                                                && ui.button(&pl.name).clicked()
+                                            {
+                                                let mut updated = pl.clone();
+                                                updated.wallpaper_ids.push(wp.id);
+                                                self.send(
+                                                    Command::SavePlaylist { playlist: updated },
+                                                    "Added to playlist!",
+                                                );
                                             }
                                         }
                                     });

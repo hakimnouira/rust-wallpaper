@@ -263,6 +263,7 @@ fn build_player_status_items(
     items
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_wallpaper_by_id(
     wallpaper_id: wallpaper_core::WallpaperId,
     monitor: Option<String>,
@@ -752,10 +753,10 @@ pub(super) fn dispatch_ipc(
                 widget_overlay,
                 &stats_snapshot,
             );
-            if icon_policy.auto_hide_when_active {
-                if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
-                    icon_policy.daemon_hid_icons = true;
-                }
+            if icon_policy.auto_hide_when_active
+                && wallpaper_windows::set_desktop_icons_hidden(true).is_ok()
+            {
+                icon_policy.daemon_hid_icons = true;
             }
             Response::Accepted
         }
@@ -1222,7 +1223,7 @@ pub(super) fn dispatch_ipc(
         }
         Command::GetSystemStats => {
             let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
-            Response::SystemStats(stats_snapshot)
+            Response::SystemStats(Box::new(stats_snapshot))
         }
         Command::GetSceneSettings { wallpaper_id } => {
             let wp = match library.get(wallpaper_id) {
@@ -1293,10 +1294,8 @@ pub(super) fn dispatch_ipc(
             icon_policy.auto_hide_when_active = auto_hide_when_active;
             icon_policy.restore_on_exit = restore_on_exit;
             icon_policy.save(library);
-            if auto_hide_when_active {
-                if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
-                    icon_policy.daemon_hid_icons = true;
-                }
+            if auto_hide_when_active && wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
+                icon_policy.daemon_hid_icons = true;
             }
             Response::DesktopIconsState {
                 hidden: wallpaper_windows::are_desktop_icons_hidden(),

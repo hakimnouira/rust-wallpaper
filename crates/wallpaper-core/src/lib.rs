@@ -415,7 +415,7 @@ pub fn current_local_hour() -> u32 {
     #[cfg(windows)]
     {
         #[repr(C)]
-        struct SYSTEMTIME {
+        struct SystemTimeFields {
             w_year: u16,
             w_month: u16,
             w_day_of_week: u16,
@@ -426,9 +426,9 @@ pub fn current_local_hour() -> u32 {
             w_milliseconds: u16,
         }
         extern "system" {
-            fn GetLocalTime(lp_system_time: *mut SYSTEMTIME);
+            fn GetLocalTime(lp_system_time: *mut SystemTimeFields);
         }
-        let mut st = SYSTEMTIME {
+        let mut st = SystemTimeFields {
             w_year: 0,
             w_month: 0,
             w_day_of_week: 0,

@@ -18,6 +18,7 @@ pub mod mpv;
 pub mod policy;
 pub mod scene_player;
 pub mod single_instance;
+pub mod static_wallpaper;
 pub mod web_player;
 pub mod widget_overlay;
 pub mod window;
@@ -64,6 +65,10 @@ pub use policy::{
 pub use scene_player::{NativeScenePlayer, SceneRuntimeControl};
 pub use single_instance::{
     focus_existing_ui_window, SingleInstanceGuard, SingleInstanceRole, UI_WINDOW_TITLE,
+};
+pub use static_wallpaper::{
+    apply_static_desktop_wallpaper, apply_static_desktop_wallpaper_span,
+    query_monitor_desktop_wallpaper,
 };
 pub use web_player::{find_web_browser_executable, WebPlayer, WebPlayerError};
 pub use widget_overlay::{widget_base_dimensions, WidgetOverlayManager};

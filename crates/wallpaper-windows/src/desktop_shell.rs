@@ -1489,7 +1489,7 @@ mod platform {
                             let slot_w = (*ptr).icon_size.clamp(32, 68) as f32 + 16.0;
                             let idx = ((lx - 16.0) / slot_w).floor() as isize;
                             if idx >= 0 {
-                                if let Some(target) = (&(*ptr).targets).get(idx as usize) {
+                                if let Some(target) = (*ptr).targets.as_slice().get(idx as usize) {
                                     (*ptr).clicked_dock_idx = Some(idx as usize);
                                     if let Ok(mut q) = (*ptr).actions.lock() {
                                         q.push(ShellAction::Launch(target.clone()));
@@ -1531,7 +1531,7 @@ mod platform {
                                     let row = ((sy - 38.0) / 74.0).floor() as usize;
                                     if col < cols {
                                         let idx = row * cols + col;
-                                        if let Some(target) = (&(*ptr).targets).get(idx) {
+                                        if let Some(target) = (*ptr).targets.as_slice().get(idx) {
                                             (*ptr).clicked_group_idx = Some(idx);
                                             if let Ok(mut q) = (*ptr).actions.lock() {
                                                 q.push(ShellAction::Launch(target.clone()));
@@ -1603,11 +1603,9 @@ mod platform {
                     }
                 }
             }
-            WM_NCDESTROY => {
-                if !ptr.is_null() {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    drop(Box::from_raw(ptr));
-                }
+            WM_NCDESTROY if !ptr.is_null() => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr));
             }
             _ => {}
         }
@@ -1732,9 +1730,9 @@ mod tests {
             let mut img = image::RgbaImage::new(buf.width, buf.height);
             for y in 0..buf.height {
                 let t = y as f32 / buf.height.max(1) as f32;
-                let bg_r = (34.0 * (1.0 - t) + 18.0 * t) as f32;
-                let bg_g = (88.0 * (1.0 - t) + 42.0 * t) as f32;
-                let bg_b = (148.0 * (1.0 - t) + 76.0 * t) as f32;
+                let bg_r = 34.0 * (1.0 - t) + 18.0 * t;
+                let bg_g = 88.0 * (1.0 - t) + 42.0 * t;
+                let bg_b = 148.0 * (1.0 - t) + 76.0 * t;
                 for x in 0..buf.width {
                     let i = ((y * buf.width + x) * 4) as usize;
                     let pb = buf.data[i] as f32;

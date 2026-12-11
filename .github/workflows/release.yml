@@ -47,19 +47,17 @@ jobs:
           if (-not $version) { throw "Could not determine version from Cargo.toml" }
 
           $pkgDir = Join-Path $root "release-pkg"
-          New-Item -ItemType Directory -Force -Path (Join-Path $pkgDir "assets\wallpapers"), (Join-Path $pkgDir "bin\mpv"), (Join-Path $pkgDir "extension") | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $pkgDir "assets\wallpapers"), (Join-Path $pkgDir "bin\mpv"), (Join-Path $pkgDir "extension\unpacked") | Out-Null
 
           Copy-Item "$root\target\release\RustWallpaper.exe" "$pkgDir\RustWallpaper.exe" -Force
-          Copy-Item "$root\target\release\RustWallpaper.exe" "$pkgDir\wallpaper-ui.exe" -Force
           Copy-Item "$root\target\release\wallpaper-daemon.exe" "$pkgDir\wallpaper-daemon.exe" -Force
           Copy-Item "$root\target\release\RustWallpaper-Setup.exe" "$pkgDir\RustWallpaper-Setup.exe" -Force
           Copy-Item "$root\target\release\uninstall.exe" "$pkgDir\uninstall.exe" -Force
 
           Copy-Item "$root\assets\icon.ico", "$root\assets\icon.png", "$root\assets\app.manifest" "$pkgDir\assets\" -Force
           Copy-Item "$root\assets\wallpapers\*" "$pkgDir\assets\wallpapers\" -Force
-          Copy-Item "$root\extensions\chrome\*" "$pkgDir\extension\" -Recurse -Force
+          Copy-Item "$root\extensions\chrome\*" "$pkgDir\extension\unpacked\" -Recurse -Force
           Copy-Item "$root\extensions\chrome.crx" "$pkgDir\extension\chrome.crx" -Force
-          Copy-Item "$root\extensions\chrome.crx" "$pkgDir\chrome.crx" -Force
 
           # Resolve real MPV and FFmpeg binaries (> 5 MB, avoiding Chocolatey shims)
           $mpvExe = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib" -Filter "mpv.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5MB } | Select-Object -First 1
@@ -80,19 +78,36 @@ jobs:
           if (-not $ffmpegExe) { throw "Could not locate real ffmpeg.exe (> 5 MB)" }
           Copy-Item $ffmpegExe.FullName "$pkgDir\bin\mpv\ffmpeg.exe" -Force
 
+          $required = @(
+            "RustWallpaper.exe",
+            "RustWallpaper-Setup.exe",
+            "wallpaper-daemon.exe",
+            "uninstall.exe",
+            "bin\mpv\mpv.exe",
+            "bin\mpv\ffmpeg.exe",
+            "extension\chrome.crx",
+            "extension\unpacked\manifest.json",
+            "extension\unpacked\icons\icon-16.png"
+          )
+          foreach ($rel in $required) {
+            if (-not (Test-Path (Join-Path $pkgDir $rel) -PathType Leaf)) {
+              throw "Release package missing required file: $rel"
+            }
+          }
+
           $zipName = "RustWallpaper-$version-windows-x64.zip"
           $zipPath = Join-Path $root $zipName
           Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath -Force
           $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$zipHash  $zipName" | Set-Content -Path "$zipPath.sha256" -Encoding ascii
 
-          Compress-Archive -Path "$pkgDir\extension\*" -DestinationPath (Join-Path $root "RustWallpaper-Extension.zip") -Force
+          Compress-Archive -Path "$pkgDir\extension\unpacked\*" -DestinationPath (Join-Path $root "RustWallpaper-Extension.zip") -Force
 
           # Build standalone self-extracting Setup.exe via Windows iexpress.exe
           $stage = Join-Path $env:RUNNER_TEMP "rw-iexpress"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $zipPath (Join-Path $stage "package.zip") -Force
-          $cmdContent = "@echo off`r`nsetlocal`r`nset `"EXTRACT=%TEMP%\RustWallpaper-Setup`"`r`nif exist `"%EXTRACT%`" rmdir /s /q `"%EXTRACT%`"`r`npowershell -NoProfile -ExecutionPolicy Bypass -Command `"Expand-Archive -LiteralPath '%~dp0package.zip' -DestinationPath '%EXTRACT%' -Force`"`r`nif errorlevel 1 exit /b 1`r`n`"%EXTRACT%\RustWallpaper-Setup.exe`"`r`nrmdir /s /q `"%EXTRACT%`" 2>nul`r`n"
+          $cmdContent = "@echo off`r`nsetlocal`r`nset `"EXTRACT=%TEMP%\RustWallpaper-Setup`"`r`nif exist `"%EXTRACT%`" rmdir /s /q `"%EXTRACT%`"`r`nmkdir `"%EXTRACT%`" >nul 2>&1`r`ntar.exe -xf `"%~dp0package.zip`" -C `"%EXTRACT%`" >nul 2>&1`r`nif errorlevel 1 (`r`n  powershell -NoProfile -ExecutionPolicy Bypass -Command `"Expand-Archive -LiteralPath '%~dp0package.zip' -DestinationPath '%EXTRACT%' -Force`"`r`n  if errorlevel 1 exit /b 1`r`)`r`n`"%EXTRACT%\RustWallpaper-Setup.exe`"`r`nrmdir /s /q `"%EXTRACT%`" 2>nul`r`n"
           [System.IO.File]::WriteAllText((Join-Path $stage "run-setup.cmd"), $cmdContent, [System.Text.Encoding]::ASCII)
 
           $setupName = "RustWallpaper-$version-Setup.exe"
@@ -143,8 +158,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.2.0' }}
-          name: RustWallpaper ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.2.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
+          name: RustWallpaper ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
           make_latest: true
           files: |
             RustWallpaper-*-Setup.exe

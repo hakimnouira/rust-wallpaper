@@ -251,6 +251,7 @@ mod desktop {
     }
 
     impl DesktopApp {
+        #[allow(clippy::too_many_arguments)]
         fn new(
             snapshot: Arc<Mutex<Arc<Snapshot>>>,
             commands: mpsc::Sender<Command>,

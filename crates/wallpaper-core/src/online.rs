@@ -885,7 +885,7 @@ fn extract_video_from_video_list(video_list: &serde_json::Value) -> Option<Strin
             Some((pixel_count.unwrap_or(0).max(named_quality), url.to_string()))
         })
         .collect();
-    mp4_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    mp4_candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
     if let Some((_, url)) = mp4_candidates.into_iter().next() {
         return Some(url);
     }
@@ -911,7 +911,7 @@ fn extract_video_from_video_list(video_list: &serde_json::Value) -> Option<Strin
             Some((rank, quality, url.to_string()))
         })
         .collect();
-    hls_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    hls_candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
     hls_candidates.into_iter().next().map(|(_, quality, url)| {
         url.replace("/hls/", &format!("/mc/{quality}/"))
             .replace(".m3u8", ".mp4")
@@ -1201,7 +1201,7 @@ fn extract_pinterest_media_url(html: &str) -> String {
             cur = &cur[pos + prefix.len()..];
         }
     }
-    video_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    video_candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
     if let Some((_, url)) = video_candidates.into_iter().next() {
         return url;
     }
@@ -1643,12 +1643,9 @@ fn extract_desktophut_media_from_html(html: &str) -> Option<ResolvedWebMedia> {
     let mut search_from = 0usize;
     while let Some(rel) = html[search_from..].find("desktophut.com/previews/") {
         let idx = search_from + rel;
-        let url_start = html[..idx]
-            .rfind(|c| c == '"' || c == '\'')
-            .map(|p| p + 1)
-            .unwrap_or(idx);
+        let url_start = html[..idx].rfind(['"', '\'']).map(|p| p + 1).unwrap_or(idx);
         let url_end = html[idx..]
-            .find(|c| c == '"' || c == '\'' || c == ' ')
+            .find(['"', '\'', ' '])
             .map(|p| idx + p)
             .unwrap_or(html.len());
         let candidate = &html[url_start..url_end];
@@ -1673,12 +1670,9 @@ fn extract_motionbgs_media_from_html(html: &str) -> Option<ResolvedWebMedia> {
     let mut search_from = 0usize;
     while let Some(rel) = html[search_from..].find("/dl/") {
         let idx = search_from + rel;
-        let quote_start = html[..idx]
-            .rfind(|c| c == '"' || c == '\'')
-            .map(|p| p + 1)
-            .unwrap_or(idx);
+        let quote_start = html[..idx].rfind(['"', '\'']).map(|p| p + 1).unwrap_or(idx);
         let quote_end = html[idx..]
-            .find(|c| c == '"' || c == '\'' || c == ' ' || c == '>')
+            .find(['"', '\'', ' ', '>'])
             .map(|p| idx + p)
             .unwrap_or(html.len());
         let raw = html[quote_start..quote_end].trim();

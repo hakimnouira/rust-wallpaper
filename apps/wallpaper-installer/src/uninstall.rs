@@ -29,6 +29,13 @@ fn main() {
         }
     }
 
+    // 0. Restore desktop icons and Windows taskbar if hidden by Rust Wallpaper
+    #[cfg(windows)]
+    {
+        let _ = wallpaper_windows::set_desktop_icons_hidden(false);
+        wallpaper_windows::set_windows_taskbar_hidden(false);
+    }
+
     // 1. Terminate running application processes if any
     let mut kill_cmd = std::process::Command::new("taskkill");
     kill_cmd.args([
@@ -47,6 +54,30 @@ fn main() {
         kill_cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let _ = kill_cmd.output();
+
+    #[cfg(windows)]
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(install_dir) = current_exe.parent() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let escaped_dir = install_dir.to_string_lossy().replace('\'', "''");
+            let ps_script = format!(
+                "Get-CimInstance Win32_Process -Filter \"Name='mpv.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+                escaped_dir
+            );
+            let mut mpv_cmd = std::process::Command::new("powershell");
+            mpv_cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_script,
+            ]);
+            mpv_cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = mpv_cmd.output();
+        }
+    }
 
     // 2. Remove desktop shortcut
     if let Ok(userprofile) = std::env::var("USERPROFILE") {

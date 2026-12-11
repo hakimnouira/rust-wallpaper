@@ -372,8 +372,10 @@ impl NativeScenePlayer {
         // In-process renderer shares the daemon working set; report actual process WSS
         // only once at manager level or return current process working set slice.
         unsafe {
-            let mut pmc = PROCESS_MEMORY_COUNTERS::default();
-            pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let mut pmc = PROCESS_MEMORY_COUNTERS {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ..Default::default()
+            };
             if GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb).is_ok() {
                 return pmc.WorkingSetSize as u64;
             }
@@ -1417,12 +1419,10 @@ fn run_gl_render_loop(
             }
             for eff in &obj.effects {
                 let repeat = eff.kind == "waterripple" || eff.kind == "scroll";
-                for t_opt in &eff.textures {
-                    if let Some(rel) = t_opt {
-                        if !tex_map.contains_key(rel) {
-                            if let Some(t) = load_image_texture(&gl, &scene_dir.join(rel), repeat) {
-                                tex_map.insert(rel.clone(), t);
-                            }
+                for rel in eff.textures.iter().flatten() {
+                    if !tex_map.contains_key(rel) {
+                        if let Some(t) = load_image_texture(&gl, &scene_dir.join(rel), repeat) {
+                            tex_map.insert(rel.clone(), t);
                         }
                     }
                 }
