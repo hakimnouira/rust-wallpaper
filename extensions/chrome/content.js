@@ -285,6 +285,13 @@
       }
     }
 
+    if (window.location.hostname.includes("pixabay.com")) {
+      const info = extractPixabayMedia();
+      if (info && info.primaryUrl && info.kind === "video") {
+        return info.primaryUrl;
+      }
+    }
+
     if (
       direct &&
       !direct.startsWith("blob:") &&
@@ -492,6 +499,7 @@
     if (!/^https?:\/\//i.test(rawSrc)) return;
     const pathPart = rawSrc.split("?")[0].toLowerCase();
     if (pathPart.endsWith(".svg")) return;
+    if (/cdn\.pixabay\.com\/video\/.*\.(jpg|jpeg|png|webp)$/i.test(pathPart)) return;
 
     const isStandaloneImageTab =
       typeof document.contentType === "string" && document.contentType.startsWith("image/");
@@ -622,6 +630,10 @@
     const myLiveInfo = hostLower.includes("mylivewallpapers.com")
       ? extractMyLiveWallpapersDownloads()
       : null;
+    const pixabayInfo = hostLower.includes("pixabay.com") ? extractPixabayMedia() : null;
+    if (pixabayInfo && pixabayInfo.primaryUrl) {
+      addItem(pixabayInfo.primaryUrl, pixabayInfo.title, pixabayInfo.kind, "pixabay.com");
+    }
     const skipLowResPreviewVideo =
       (motionInfo && motionInfo.items.length > 0) || (myLiveInfo && myLiveInfo.items.length > 0);
 
@@ -982,6 +994,84 @@
     };
   }
 
+  function extractPixabayMedia() {
+    const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+    if (!host.includes("pixabay.com")) return null;
+    if (path.includes("/search/")) return null;
+
+    const isVideoPage = path.startsWith("/videos/");
+    const isImagePage =
+      path.startsWith("/photos/") ||
+      path.startsWith("/illustrations/") ||
+      path.startsWith("/vectors/");
+    if (!isVideoPage && !isImagePage) return null;
+
+    let primaryUrl = null;
+    let kind = isVideoPage ? "video" : "image";
+
+    if (isVideoPage) {
+      const video = document.querySelector("video.vjs-tech, video");
+      const vSrc =
+        video &&
+        (video.currentSrc || video.src || (video.querySelector("source") && video.querySelector("source").src));
+      if (vSrc && /^https?:\/\//i.test(vSrc) && vSrc.includes(".mp4")) {
+        primaryUrl = vSrc;
+      }
+      if (!primaryUrl) {
+        try {
+          const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+          for (const s of scripts) {
+            const data = JSON.parse(s.textContent || "");
+            const cUrl = data && data.contentUrl;
+            if (typeof cUrl === "string" && /^https?:\/\//i.test(cUrl) && cUrl.includes(".mp4")) {
+              primaryUrl = cUrl;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    } else {
+      const imgs = Array.from(document.querySelectorAll('img[src*="cdn.pixabay.com/photo/"]'));
+      imgs.sort((a, b) => (b.naturalWidth || 0) - (a.naturalWidth || 0));
+      if (imgs[0] && imgs[0].src) {
+        primaryUrl = imgs[0].src;
+      } else {
+        const og = document.querySelector('meta[property="og:image"]');
+        if (og && og.content && /^https?:\/\//i.test(og.content)) {
+          primaryUrl = og.content;
+        }
+      }
+    }
+
+    if (!primaryUrl) return null;
+
+    const h1 = document.querySelector("h1");
+    const rawTitle = (h1 && h1.textContent && h1.textContent.trim()) || document.title || "Pixabay Wallpaper";
+    const title =
+      rawTitle
+        .replace(/\.?\s*Free Stock (Video|Photo|Image).*$/i, "")
+        .replace(/\s*-\s*Pixabay\s*$/i, "")
+        .trim() || "Pixabay Wallpaper";
+
+    const editBtns = document.querySelector('[class*="editDownloadButtons--"]');
+    const dropdown = editBtns ? editBtns.querySelector('[class*="dropdown--"]') : null;
+    const sidePanel = document.querySelector('[class*="sidePanel--"] > div');
+    const anchor = editBtns || sidePanel;
+
+    const sideText = (sidePanel && sidePanel.textContent) || "";
+    const is4k = /3840\s*[×x]\s*2160/i.test(sideText);
+
+    return {
+      primaryUrl,
+      kind,
+      title,
+      anchor,
+      dropdown,
+      buttonLabel: is4k ? "Set 4K in RustWallpaper" : "Set in RustWallpaper",
+    };
+  }
+
   function scanWallpaperSites() {
     const host = window.location.hostname.toLowerCase();
     const existingBtn = document.getElementById("RustWallpaperSiteActionBtn");
@@ -1024,6 +1114,59 @@
       const h1 = document.querySelector("h1, .entry-title");
       defaultTitle = (h1 && h1.textContent && h1.textContent.trim()) || document.title;
       allowBrowserDownloadFallback = true;
+    } else if (host.includes("pixabay.com")) {
+      const info = extractPixabayMedia();
+      if (info && info.primaryUrl && info.anchor) {
+        if (existingBtn && existingBtn.dataset.targetUrl === info.primaryUrl) {
+          return;
+        }
+        if (existingBtn) {
+          existingBtn.remove();
+        }
+        const btn = createActionLinkButton(
+          "button",
+          "RustWallpaperSiteActionBtn",
+          "rust-wp-desktophut-action-btn",
+          info.buttonLabel
+        );
+        btn.dataset.defaultLabel = info.buttonLabel;
+        btn.dataset.targetUrl = info.primaryUrl;
+        btn.style.marginTop = "0";
+        btn.title = "Send directly to RustWallpaper";
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showStatus(btn, "Sending...", null);
+          try {
+            const response = await chrome.runtime.sendMessage({
+              action: "SET_WALLPAPER",
+              url: info.primaryUrl,
+              title: info.title,
+              fromPage: true,
+              allowBrowserDownloadFallback: true,
+            });
+            if (response && response.success) {
+              const okText = response.viaBrowserDownload
+                ? "Downloading..."
+                : successLabel(response.data);
+              showStatus(btn, okText, true);
+            } else if (response && response.daemonOffline) {
+              showStatus(btn, "App Offline", false);
+              daemonOnline = false;
+            } else {
+              showStatus(btn, failureLabel(response), false);
+            }
+          } catch (_) {
+            showStatus(btn, "Offline", false);
+          }
+        });
+        if (info.dropdown && info.dropdown.parentElement === info.anchor) {
+          info.anchor.insertBefore(btn, info.dropdown.nextSibling);
+        } else {
+          info.anchor.appendChild(btn);
+        }
+        return;
+      }
     } else if (host.includes("wallhaven.cc")) {
       const fullImg = document.querySelector("img#wallpaper");
       const fullSrc = fullImg && (fullImg.currentSrc || fullImg.src);

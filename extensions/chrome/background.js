@@ -789,6 +789,8 @@ const TRUSTED_VIDEO_DOWNLOAD_HOSTS = [
   "mylivewallpapers.com",
   "moewalls.com",
   "motionbgs.com",
+  "pixabay.com",
+  "cdn.pixabay.com",
   "wallpaperwaifu.com",
   "wallpaperswaifu.com",
 ];

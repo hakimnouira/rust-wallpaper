@@ -562,6 +562,7 @@ impl WallpaperManager {
                 config.video_rotation.unwrap_or(0),
             )?;
             let _ = win.attach_to_host();
+            win.show();
             self.static_players.insert(device.to_string(), mem_bytes);
             self.active_sources
                 .insert(device.to_string(), (video_path, config));

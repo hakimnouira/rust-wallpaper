@@ -29,7 +29,7 @@ mod platform {
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
         DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect, ReleaseDC,
-        SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        SelectObject, SetBkMode, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
         DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_VCENTER, DT_WORDBREAK, HBITMAP, HBRUSH, HDC,
         PAINTSTRUCT, SRCCOPY, TRANSPARENT,
     };
@@ -646,6 +646,7 @@ mod platform {
                     let _ = DeleteObject(hbitmap);
                 }
                 let _ = InvalidateRect(self.hwnd, None, false);
+                let _ = UpdateWindow(self.hwnd);
             }
 
             Ok(mem_bytes)
@@ -662,6 +663,7 @@ mod platform {
                     }
                 }
                 let _ = InvalidateRect(self.hwnd, None, false);
+                let _ = UpdateWindow(self.hwnd);
             }
         }
     }

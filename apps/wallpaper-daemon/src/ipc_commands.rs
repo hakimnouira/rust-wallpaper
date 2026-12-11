@@ -352,7 +352,9 @@ fn apply_wallpaper_by_id(
                     format!("could not assign wallpaper to {device}: {error}"),
                 )
             })?;
+        runtime.runtime.set_user_paused(Some(device), false);
     }
+    runtime.reconcile(manager, now);
     if let Some(target_dev) = targets.first() {
         *active_benchmark = Some(ActiveBenchmark {
             wallpaper_id,
