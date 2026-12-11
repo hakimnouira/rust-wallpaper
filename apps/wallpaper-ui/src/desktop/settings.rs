@@ -73,8 +73,10 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
-        ui.label("Resource Usage & Memory Control");
-        ui.small("Monitor live RAM & GPU texture footprint and trim working-set memory on demand.");
+        ui.label("Resource Usage, Memory & Storage Cleanup");
+        ui.small(
+            "Monitor live RAM & GPU texture footprint, trim memory, and clean orphaned temp files.",
+        );
         ui.add_space(4.0);
         card_frame(&self.theme).show(ui, |ui| {
             #[cfg(windows)]
@@ -121,6 +123,19 @@ impl DesktopApp {
                         self.send(Command::TrimMemory, "Trimmed UI & daemon memory…");
                     } else {
                         self.notice = "Trimmed UI memory and texture cache.".into();
+                    }
+                }
+                if ui
+                    .button("Clean Temp & Orphaned Files")
+                    .on_hover_text(
+                        "Safely remove orphaned thumbnails, unused download folders, stale streams, and logs older than 7 days (active library wallpapers are never touched)",
+                    )
+                    .clicked()
+                {
+                    if snapshot.connected {
+                        self.send(Command::CleanupStorage, "Cleaning unused temp & orphaned files…");
+                    } else {
+                        self.notice = "Daemon is not connected.".into();
                     }
                 }
                 ui.small("Tip: Minimizing to Tray also flushes all UI GPU textures automatically.");

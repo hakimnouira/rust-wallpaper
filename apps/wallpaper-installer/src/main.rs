@@ -262,10 +262,6 @@ fn execute_installation(
     std::fs::copy(&main_exe, &dest_main_exe)
         .map_err(|e| format!("Failed to copy RustWallpaper.exe: {e}"))?;
 
-    // Also copy alias wallpaper-ui.exe if needed
-    let dest_ui_alias = target_dir.join("wallpaper-ui.exe");
-    copy_required(&main_exe, &dest_ui_alias, "UI executable alias")?;
-
     // 2. The installed UI starts this companion daemon beside itself.
     let _ = tx.send((0.40, "Installing daemon companion binary…".into()));
     let daemon_exe = find_file_candidate(&["wallpaper-daemon.exe"])

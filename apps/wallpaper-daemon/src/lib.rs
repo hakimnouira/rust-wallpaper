@@ -118,6 +118,18 @@ pub fn run_daemon_with_options(
 
     #[cfg(windows)]
     {
+        let _daemon_guard = match wallpaper_windows::SingleInstanceGuard::acquire_daemon() {
+            Ok(Some(guard)) => guard,
+            Ok(None) => {
+                info!("Wallpaper daemon is already running; exiting duplicate instance");
+                return Ok(());
+            }
+            Err(err) => {
+                warn!(%err, "Could not acquire daemon single-instance mutex; continuing");
+                // Fall through without guard only on unexpected OS error
+                return Err(err.into());
+            }
+        };
         enable_per_monitor_dpi_awareness();
         unsafe {
             let _ =
@@ -163,28 +175,8 @@ pub fn run_daemon_with_options(
             library.set_setting("performance_profile", profile_name)?;
         }
 
-        // Import bundled demo assets only once when not already present in the library.
-        // Use canonical absolute paths to avoid relative-path resolution failures.
-        let nature_mp4 = std::fs::canonicalize("assets/wallpapers/sample-nature.mp4")
-            .ok()
-            .or_else(|| {
-                let p = PathBuf::from("assets/wallpapers/sample-nature.mp4");
-                if p.is_file() {
-                    Some(p)
-                } else {
-                    None
-                }
-            });
-        let abstract_webm = std::fs::canonicalize("assets/wallpapers/sample-abstract.webm")
-            .ok()
-            .or_else(|| {
-                let p = PathBuf::from("assets/wallpapers/sample-abstract.webm");
-                if p.is_file() {
-                    Some(p)
-                } else {
-                    None
-                }
-            });
+        let existing_wallpapers = library.list().unwrap_or_default();
+        let mut library_count = existing_wallpapers.len();
 
         let demo_config = PlaybackConfig {
             loop_playback: true,
@@ -194,16 +186,34 @@ pub fn run_daemon_with_options(
             ..Default::default()
         };
 
-        let existing_wallpapers = library.list().unwrap_or_default();
-        let mut library_count = existing_wallpapers.len();
-        let has_nature = existing_wallpapers
-            .iter()
-            .any(|w| w.title() == "Nature Test Video (MP4)");
-        let has_abstract = existing_wallpapers
-            .iter()
-            .any(|w| w.title() == "Abstract Test Video (WebM)");
+        let mut fallback_path = existing_wallpapers
+            .first()
+            .map(|w| PathBuf::from(w.source()))
+            .filter(|p| p.is_file());
 
-        if !has_nature {
+        // Import bundled demo assets only on first run when the library is empty.
+        if existing_wallpapers.is_empty() {
+            let nature_mp4 = std::fs::canonicalize("assets/wallpapers/sample-nature.mp4")
+                .ok()
+                .or_else(|| {
+                    let p = PathBuf::from("assets/wallpapers/sample-nature.mp4");
+                    if p.is_file() {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                });
+            let abstract_webm = std::fs::canonicalize("assets/wallpapers/sample-abstract.webm")
+                .ok()
+                .or_else(|| {
+                    let p = PathBuf::from("assets/wallpapers/sample-abstract.webm");
+                    if p.is_file() {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                });
+
             if let Some(ref path) = nature_mp4 {
                 if library
                     .import_video(
@@ -216,8 +226,6 @@ pub fn run_daemon_with_options(
                     library_count += 1;
                 }
             }
-        }
-        if !has_abstract {
             if let Some(ref path) = abstract_webm {
                 if library
                     .import_video(
@@ -230,10 +238,10 @@ pub fn run_daemon_with_options(
                     library_count += 1;
                 }
             }
+            fallback_path = nature_mp4.or(abstract_webm);
         }
         info!(count = library_count, "Wallpaper library loaded");
 
-        let fallback_path = nature_mp4.or(abstract_webm);
         let fallback = fallback_path.map(|path| Assignment {
             video_path: path,
             config: demo_config,
@@ -295,7 +303,6 @@ pub fn run_daemon_with_options(
         let mut next_listener_attempt = Instant::now() + LISTENER_RETRY;
         let mut tracker = FullscreenTracker::new();
         let control_rx = spawn_control_reader();
-        wallpaper_windows::web_player::cleanup_stale_web_profiles();
         let mut widgets_config = wallpaper_core::WidgetOverlaySettings::load();
         let media_monitor = wallpaper_windows::MediaSessionMonitor::new();
         let audio_capture = wallpaper_windows::AudioVisualizerCapture::new();
@@ -325,7 +332,21 @@ pub fn run_daemon_with_options(
             .map(|w| w.weather_city.trim().to_string())
             .filter(|s| !s.is_empty());
         telemetry_sampler.set_weather_city(initial_city);
-        let initial_stats = telemetry_sampler.sample();
+        let initial_shell_active = widgets_config.widgets.iter().any(|w| w.enabled)
+            || widgets_config.mac_top_bar.enabled
+            || widgets_config.mac_dock.enabled;
+        let initial_needs_gpu = widgets_config
+            .get(wallpaper_core::DesktopWidgetKind::SystemMonitor)
+            .is_some_and(|w| w.enabled);
+        let initial_needs_weather = widgets_config
+            .get(wallpaper_core::DesktopWidgetKind::Weather)
+            .is_some_and(|w| w.enabled)
+            || widgets_config.mac_top_bar.enabled;
+        let initial_stats = if initial_shell_active {
+            telemetry_sampler.sample_with_options(initial_needs_gpu, initial_needs_weather)
+        } else {
+            wallpaper_core::SystemStats::default()
+        };
         let shared_stats = std::sync::Arc::new(std::sync::RwLock::new(initial_stats.clone()));
         let mut widget_overlay = wallpaper_windows::WidgetOverlayManager::new();
         let mut desktop_shell = wallpaper_windows::DesktopShellManager::new();
@@ -376,6 +397,7 @@ pub fn run_daemon_with_options(
         let mut last_reconcile = Instant::now();
         let mut last_rotation = Instant::now();
         let mut active_benchmark: Option<ipc_commands::ActiveBenchmark> = None;
+        let mut startup_trimmed = false;
 
         while RUNNING.load(Ordering::SeqCst)
             && external_running
@@ -775,7 +797,14 @@ pub fn run_daemon_with_options(
                     }
                 }
                 let (stats, media_art) = if shell_active {
-                    let mut stats = telemetry_sampler.sample();
+                    let poll_gpu = widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::SystemMonitor)
+                        .is_some_and(|w| w.enabled);
+                    let fetch_weather = widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::Weather)
+                        .is_some_and(|w| w.enabled)
+                        || widgets_config.mac_top_bar.enabled;
+                    let mut stats = telemetry_sampler.sample_with_options(poll_gpu, fetch_weather);
                     let media_snap = if widgets_config
                         .get(wallpaper_core::DesktopWidgetKind::MediaPlayer)
                         .is_some_and(|w| w.enabled)
@@ -825,6 +854,11 @@ pub fn run_daemon_with_options(
                         &guard,
                     );
                 }
+            }
+
+            if !startup_trimmed && start_time.elapsed() >= Duration::from_secs(5) {
+                startup_trimmed = true;
+                wallpaper_windows::trim_process_working_set();
             }
 
             if now.saturating_duration_since(last_telemetry) >= Duration::from_secs(10) {

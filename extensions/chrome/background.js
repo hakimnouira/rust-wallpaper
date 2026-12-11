@@ -593,13 +593,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const apply = message.apply !== false;
       const showToast = Boolean(sender.tab || message.fromPage);
 
+      const allowBrowserDownloadFallback = Boolean(message.allowBrowserDownloadFallback);
+
       const result = await sendWallpaperWithRetry(
         targetUrl,
         message.title || "Web Video Wallpaper",
         monitor,
         apply,
         tabId,
-        showToast
+        showToast,
+        allowBrowserDownloadFallback
       );
       sendResponse(result);
     })();
@@ -785,9 +788,19 @@ const WALLPAPER_ZIP_HOSTS = [
   "steamcommunity.com",
   "pixabay.com",
   "pexels.com",
-  "livelywallpaper",
   "wallpaperengine",
 ];
+
+const TRUSTED_VIDEO_DOWNLOAD_HOSTS = [
+  "desktophut.com",
+  "mylivewallpapers.com",
+  "moewalls.com",
+  "motionbgs.com",
+  "wallpaperwaifu.com",
+  "wallpaperswaifu.com",
+];
+
+const WALLPAPER_MEDIA_DOWNLOAD_RE = /\.(zip|mp4|webm|mkv|mov)$/i;
 
 function isLikelyWallpaperZipDownload(item) {
   if (!item || !item.filename) return false;
@@ -803,6 +816,17 @@ function isLikelyWallpaperZipDownload(item) {
   }
 
   return /wallpaper|live[-_ ]?wallpaper|scene[-_ ]?pkg/i.test(`${filenameLower} ${sources}`);
+}
+
+function isLikelyTrustedVideoDownload(item) {
+  if (!item || !item.filename) return false;
+  const filenameLower = item.filename.toLowerCase();
+  if (!/\.(mp4|webm|mkv|mov)$/i.test(filenameLower)) return false;
+
+  const sources = [item.finalUrl || "", item.url || "", item.referrer || ""]
+    .join(" ")
+    .toLowerCase();
+  return TRUSTED_VIDEO_DOWNLOAD_HOSTS.some((host) => sources.includes(host));
 }
 
 const ICON_PACK_ARCHIVE_RE = /\.(zip|rar|7z)$/i;
@@ -833,8 +857,9 @@ function isLikelyIconPackDownload(item) {
 function deriveTitleFromDownload(item, fallback = "Web Wallpaper") {
   const rawPath = (item && item.filename) || "";
   const baseName = rawPath.split(/[\\/]/).pop() || "";
-  let stem = baseName.replace(/\.(zip|rar|7z)$/i, "");
+  let stem = baseName.replace(/\.(zip|rar|7z|mp4|webm|mkv|mov)$/i, "");
   stem = stem.replace(/^[a-z0-9]{8,12}-/i, "");
+  stem = stem.replace(/^mylivewallpapers-com-/i, "");
   const cleaned = stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
   if (!cleaned) return fallback;
   return cleaned.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
@@ -967,16 +992,34 @@ async function handleCompletedDownload(downloadId) {
 
     const results = await chrome.downloads.search({ id: downloadId });
     const item = results && results[0];
-    if (!item || !item.filename || !ICON_PACK_ARCHIVE_RE.test(item.filename)) {
+    if (
+      !item ||
+      !item.filename ||
+      (!ICON_PACK_ARCHIVE_RE.test(item.filename) && !WALLPAPER_MEDIA_DOWNLOAD_RE.test(item.filename))
+    ) {
       return;
     }
 
+    const { extensionInitiatedDownloads = {} } = await getSessionState([
+      "extensionInitiatedDownloads",
+    ]);
+    const initiatedMeta = extensionInitiatedDownloads[String(downloadId)] || null;
+    if (initiatedMeta) {
+      const updated = { ...extensionInitiatedDownloads };
+      delete updated[String(downloadId)];
+      await setSessionState({ extensionInitiatedDownloads: updated });
+    }
+
     const isZip = /\.zip$/i.test(item.filename);
-    const likelyIconPack = isLikelyIconPackDownload(item);
-    if (!likelyIconPack && !isZip) {
+    const isTrustedVideo = Boolean(initiatedMeta) || isLikelyTrustedVideoDownload(item);
+    const likelyIconPack = !initiatedMeta && isLikelyIconPackDownload(item);
+    if (!likelyIconPack && !isZip && !isTrustedVideo) {
       return;
     }
     if (likelyIconPack && !autoImportIconPacks && !(isZip && autoImportZip)) {
+      return;
+    }
+    if ((isZip || isTrustedVideo) && !likelyIconPack && !autoImportZip && !initiatedMeta) {
       return;
     }
 
@@ -996,14 +1039,16 @@ async function handleCompletedDownload(downloadId) {
       }
     }
 
-    if (!isZip) return;
+    if (!isZip && !isTrustedVideo) return;
 
-    if (autoImportZip) {
+    if (autoImportZip || initiatedMeta) {
       const autoApply =
-        stored.autoApplyZipDownloads !== undefined
+        initiatedMeta && typeof initiatedMeta.apply === "boolean"
+          ? initiatedMeta.apply
+          : stored.autoApplyZipDownloads !== undefined
           ? Boolean(stored.autoApplyZipDownloads)
           : DEFAULT_SETTINGS.autoApplyZipDownloads;
-      const rawMonitor = stored.targetMonitor || null;
+      const rawMonitor = (initiatedMeta && initiatedMeta.monitor) || stored.targetMonitor || null;
       const cleanMonitor =
         rawMonitor && rawMonitor !== "all" && !(typeof rawMonitor === "string" && rawMonitor.startsWith("hw:"))
           ? rawMonitor
@@ -1013,10 +1058,10 @@ async function handleCompletedDownload(downloadId) {
         path: item.filename,
         source_url: item.finalUrl || item.url || "",
         referrer: item.referrer || "",
-        title: deriveTitleFromDownload(item),
+        title: (initiatedMeta && initiatedMeta.title) || deriveTitleFromDownload(item),
         monitor: cleanMonitor,
         apply: autoApply,
-        only_if_wallpaper_zip: true,
+        only_if_wallpaper_zip: isZip && !initiatedMeta,
       };
 
       const { ok, data: resData } = await postLocalJsonWithRetry(
@@ -1026,7 +1071,7 @@ async function handleCompletedDownload(downloadId) {
       );
 
       if (resData && resData.ignored) {
-        if (autoImportIconPacks) {
+        if (autoImportIconPacks && ICON_PACK_ARCHIVE_RE.test(item.filename)) {
           await tryImportLocalIconPack(item, downloadId, deleteZipAfterImport);
         }
         return;
@@ -1048,16 +1093,25 @@ async function handleCompletedDownload(downloadId) {
       const summary = `${resolvedTitle} · ${mediaType} · ${resolution}`;
 
       notifyUser(
-        applied ? "Wallpaper Imported from ZIP" : "Wallpaper Saved from ZIP",
+        applied
+          ? isZip
+            ? "Wallpaper Imported from ZIP"
+            : "Wallpaper Imported"
+          : "Wallpaper Saved to Library",
         summary
       );
 
       try {
-        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (activeTab && activeTab.id) {
+        const toastTabId = initiatedMeta && initiatedMeta.tabId ? initiatedMeta.tabId : null;
+        const targetTabId =
+          toastTabId ||
+          ((await chrome.tabs.query({ active: true, currentWindow: true }))[0] || {}).id;
+        if (targetTabId) {
           await sendToastToTab(
-            activeTab.id,
-            applied ? `ZIP imported & applied: ${resolvedTitle}` : `ZIP saved to library: ${resolvedTitle}`,
+            targetTabId,
+            applied
+              ? `Imported & applied: ${resolvedTitle}`
+              : `Saved to library: ${resolvedTitle}`,
             "success"
           );
         }
@@ -1091,13 +1145,67 @@ if (chrome.downloads && chrome.downloads.onChanged) {
   });
 }
 
+function shouldTryBrowserDownloadFallback(url, allowFallback) {
+  if (allowFallback) return true;
+  const lower = (url || "").toLowerCase();
+  return TRUSTED_VIDEO_DOWNLOAD_HOSTS.some((host) => lower.includes(host));
+}
+
+async function triggerBrowserDownloadFallback(url, title, monitor, apply, tabId, showToast) {
+  if (!chrome.downloads || !chrome.downloads.download) return null;
+  try {
+    const downloadId = await chrome.downloads.download({
+      url,
+      conflictAction: "uniquify",
+    });
+    if (typeof downloadId !== "number") return null;
+
+    const { extensionInitiatedDownloads = {} } = await getSessionState([
+      "extensionInitiatedDownloads",
+    ]);
+    extensionInitiatedDownloads[String(downloadId)] = {
+      title: title || "Web Wallpaper",
+      monitor: monitor || null,
+      apply: apply !== false,
+      tabId: tabId ?? null,
+      startedAt: Date.now(),
+    };
+    await setSessionState({ extensionInitiatedDownloads });
+
+    if (showToast) {
+      await sendToastToTab(
+        tabId,
+        "Downloading via browser — will auto-apply when done...",
+        "info"
+      );
+    }
+    notifyUser(
+      "Downloading via Browser",
+      "RustWallpaper will automatically import and apply when finished."
+    );
+    return {
+      success: true,
+      viaBrowserDownload: true,
+      data: {
+        media_type: "video",
+        resolution: "Browser download",
+        applied: apply !== false,
+      },
+      message: "Downloading via browser; will auto-import on completion.",
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 async function sendWallpaperWithRetry(
   url,
   title,
   monitor,
   apply = true,
   tabId = null,
-  showToast = false
+  showToast = false,
+  allowBrowserDownloadFallback = false
 ) {
   let { daemonOnline = false, lastHealthCheck = 0 } = await getSessionState([
     "daemonOnline",
@@ -1207,11 +1315,39 @@ async function sendWallpaperWithRetry(
         }
 
         if (response.status >= 400 && response.status < 500) {
+          if (
+            (response.status === 403 || response.status === 422) &&
+            shouldTryBrowserDownloadFallback(url, allowBrowserDownloadFallback)
+          ) {
+            const fallbackRes = await triggerBrowserDownloadFallback(
+              url,
+              title,
+              monitor,
+              apply,
+              tabId,
+              showToast
+            );
+            if (fallbackRes) return fallbackRes;
+          }
           if (showToast) {
             await sendToastToTab(tabId, msg, "error");
           }
           notifyUser("Failed to Download Wallpaper", msg);
           return { success: false, error: msg };
+        }
+        if (
+          response.status === 502 &&
+          shouldTryBrowserDownloadFallback(url, allowBrowserDownloadFallback)
+        ) {
+          const fallbackRes = await triggerBrowserDownloadFallback(
+            url,
+            title,
+            monitor,
+            apply,
+            tabId,
+            showToast
+          );
+          if (fallbackRes) return fallbackRes;
         }
         lastError = msg;
         continue;

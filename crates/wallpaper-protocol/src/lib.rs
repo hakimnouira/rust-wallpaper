@@ -194,6 +194,8 @@ pub enum Command {
     },
     /// Trim daemon working-set memory and return updated RAM usage.
     TrimMemory,
+    /// Safely clean orphaned thumbnails, stale downloads, scenes, streams, and old logs.
+    CleanupStorage,
     /// List all imported custom icon packs.
     ListIconPacks,
     /// Import an icon pack archive (`.zip`, `.rar`, `.7z`).
@@ -370,6 +372,11 @@ pub enum Response {
     },
     MemoryTrimmed {
         daemon_ram_bytes: u64,
+    },
+    StorageCleaned {
+        files_removed: u64,
+        dirs_removed: u64,
+        bytes_freed: u64,
     },
     IconPacks(Vec<wallpaper_core::ImportedIconPack>),
     IconPackImported(wallpaper_core::ImportedIconPack),

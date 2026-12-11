@@ -271,6 +271,20 @@
       }
     }
 
+    if (window.location.hostname.includes("motionbgs.com")) {
+      const info = extractMotionBgsDownloads();
+      if (info && info.primaryUrl) {
+        return info.primaryUrl;
+      }
+    }
+
+    if (window.location.hostname.includes("mylivewallpapers.com")) {
+      const info = extractMyLiveWallpapersDownloads();
+      if (info && info.primaryUrl) {
+        return info.primaryUrl;
+      }
+    }
+
     if (window.location.hostname.includes("pinterest.")) {
       const directLink = video.closest('a[href*="/pin/"]');
       if (directLink && directLink.href) return directLink.href;
@@ -1022,26 +1036,29 @@
     };
 
     // 1. Videos
-    const videos = document.querySelectorAll("video");
-    videos.forEach((video) => {
-      const url = extractBestVideoUrl(video);
-      if (url && !url.startsWith("blob:")) {
-        const dims =
-          video.videoWidth && video.videoHeight
-            ? `${video.videoWidth}x${video.videoHeight}`
-            : null;
-        addItem(url, document.title || "Web Video", "video", "video", dims);
-      }
-    });
+    const hostLower = window.location.hostname.toLowerCase();
+    const motionInfo = hostLower.includes("motionbgs.com") ? extractMotionBgsDownloads() : null;
+    const myLiveInfo = hostLower.includes("mylivewallpapers.com")
+      ? extractMyLiveWallpapersDownloads()
+      : null;
+    const skipLowResPreviewVideo =
+      (motionInfo && motionInfo.items.length > 0) || (myLiveInfo && myLiveInfo.items.length > 0);
 
-    // 2. Pinterest pins
-    if (window.location.hostname.includes("desktophut.com")) {
-      const dhBtn = document.querySelector("a#primaryDownloadBtn");
-      if (dhBtn && dhBtn.href && /^https?:\/\//i.test(dhBtn.href)) {
-        return dhBtn.href;
-      }
+    if (!skipLowResPreviewVideo) {
+      const videos = document.querySelectorAll("video");
+      videos.forEach((video) => {
+        const url = extractBestVideoUrl(video);
+        if (url && !url.startsWith("blob:")) {
+          const dims =
+            video.videoWidth && video.videoHeight
+              ? `${video.videoWidth}x${video.videoHeight}`
+              : null;
+          addItem(url, document.title || "Web Video", "video", "video", dims);
+        }
+      });
     }
 
+    // 2. Pinterest pins
     if (window.location.hostname.includes("pinterest.")) {
       if (window.location.pathname.includes("/pin/")) {
         const h1 = document.querySelector("h1");
@@ -1098,13 +1115,27 @@
       }
     }
 
-    // 3c. MoeWalls / MyLiveWallpapers / MotionBGs / Wallhaven
-    const hostLower = window.location.hostname.toLowerCase();
-    if (
-      hostLower.includes("moewalls.com") ||
-      hostLower.includes("mylivewallpapers.com") ||
-      hostLower.includes("motionbgs.com")
-    ) {
+    // 3c. MotionBGs / MyLiveWallpapers / MoeWalls / Wallhaven
+    if (motionInfo && motionInfo.items.length > 0) {
+      motionInfo.items.forEach((entry) => {
+        addItem(
+          entry.url,
+          `${motionInfo.title} (${entry.label})`,
+          "video",
+          "motionbgs.com",
+          entry.dimensions || null
+        );
+      });
+    } else if (myLiveInfo && myLiveInfo.items.length > 0) {
+      myLiveInfo.items.forEach((entry) => {
+        addItem(
+          entry.url,
+          `${myLiveInfo.title} (${entry.label})`,
+          entry.kind,
+          "mylivewallpapers.com"
+        );
+      });
+    } else if (hostLower.includes("moewalls.com")) {
       const dlLinks = document.querySelectorAll(
         "a[href*='.mp4'], a[href*='.zip'], a[href*='download'], a.download-button, a.btn-download"
       );
@@ -1287,19 +1318,171 @@
     parent.parentElement.insertBefore(rwBtn, parent.nextSibling);
   }
 
+  // --- Site-Specific Extractors (MotionBGs, MyLiveWallpapers, MoeWalls, Wallhaven) ---
+
+  function extractMotionBgsDownloads() {
+    const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+    if (!host.includes("motionbgs.com")) return null;
+    if (
+      path === "/" ||
+      path.startsWith("/4k/") ||
+      path === "/mobile/" ||
+      /^\/mobile\/\d+\/?$/.test(path) ||
+      path.startsWith("/gifs/") ||
+      path.startsWith("/tag:") ||
+      path.startsWith("/page/") ||
+      path.startsWith("/dl/")
+    ) {
+      return null;
+    }
+
+    const links = Array.from(
+      document.querySelectorAll("section.dl a[href^='/dl/'], main a[href^='/dl/']")
+    );
+    if (links.length === 0) return null;
+
+    const items = [];
+    const seen = new Set();
+    const addVariant = (el, label, dimensions) => {
+      if (!el || !el.href || !/^https?:\/\//i.test(el.href) || seen.has(el.href)) return;
+      seen.add(el.href);
+      items.push({ url: el.href, label, dimensions });
+    };
+
+    const link4k = links.find((a) => (a.getAttribute("href") || "").startsWith("/dl/4k/"));
+    const linkHd = links.find((a) => (a.getAttribute("href") || "").startsWith("/dl/hd/"));
+    const linkMhd = links.find((a) => (a.getAttribute("href") || "").startsWith("/dl/mhd/"));
+    addVariant(link4k, "4K MP4", "3840x2160");
+    addVariant(linkHd, "HD MP4", "1920x1080");
+    addVariant(linkMhd, "Mobile HD MP4", "720x1280");
+    for (const a of links) {
+      addVariant(a, "MP4", null);
+    }
+    if (items.length === 0) return null;
+
+    const h1 = document.querySelector("main h1, h1");
+    const rawTitle = (h1 && h1.textContent && h1.textContent.trim()) || document.title || "MotionBGs Wallpaper";
+    const title = rawTitle.replace(/\s*[-|]\s*MotionBGs.*$/i, "").trim() || "MotionBGs Wallpaper";
+    const anchor =
+      document.querySelector("section.dl .download") ||
+      (links[0] && links[0].parentElement) ||
+      h1;
+
+    const primary = items[0];
+    const buttonLabel =
+      primary.label === "4K MP4"
+        ? "Set 4K in RustWallpaper"
+        : primary.label === "HD MP4"
+        ? "Set HD in RustWallpaper"
+        : primary.label === "Mobile HD MP4"
+        ? "Set Mobile HD in RustWallpaper"
+        : "Set in RustWallpaper";
+
+    return {
+      primaryUrl: primary.url,
+      items,
+      title,
+      anchor,
+      buttonLabel,
+      insertInsideAnchor: true,
+    };
+  }
+
+  function extractMyLiveWallpapersDownloads() {
+    const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+    if (!host.includes("mylivewallpapers.com")) return null;
+    if (
+      path === "/" ||
+      path.startsWith("/page/") ||
+      path.startsWith("/privacy-policy") ||
+      path.startsWith("/download/")
+    ) {
+      return null;
+    }
+
+    const anchors = Array.from(
+      document.querySelectorAll(".dd .dbox a.wpdm-download-link[data-downloadurl]")
+    );
+    if (anchors.length === 0) return null;
+
+    const items = [];
+    const seen = new Set();
+    let desktopBox = null;
+
+    for (const a of anchors) {
+      const url = (a.getAttribute("data-downloadurl") || "").trim();
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      const box = a.closest(".dbox");
+      const boxText = (box && box.textContent ? box.textContent : "").toLowerCase();
+      const isMobile = url.toLowerCase().includes("/download/mobile-") || boxText.includes("for mobile");
+      if (!isMobile && !desktopBox) {
+        desktopBox = box;
+      }
+      items.push({
+        url,
+        label: isMobile ? "Mobile MP4" : "Desktop 4K ZIP",
+        kind: isMobile ? "video" : "zip",
+        isDesktop: !isMobile,
+        box,
+      });
+    }
+
+    if (items.length === 0) return null;
+    items.sort((a, b) => Number(b.isDesktop) - Number(a.isDesktop));
+
+    const h1 = document.querySelector("h1.entry-title, h1");
+    const rawTitle =
+      (h1 && h1.textContent && h1.textContent.trim()) ||
+      document.title ||
+      "MyLiveWallpapers";
+    const title =
+      rawTitle.replace(/\s*[-|–]\s*MyLiveWallpapers.*$/i, "").trim() || "MyLiveWallpapers";
+
+    return {
+      primaryUrl: items[0].url,
+      items,
+      title,
+      anchor: desktopBox || items[0].box || h1,
+      buttonLabel: items[0].isDesktop ? "Set 4K in RustWallpaper" : "Set in RustWallpaper",
+      insertInsideAnchor: Boolean(desktopBox || items[0].box),
+    };
+  }
+
   function scanWallpaperSites() {
     const host = window.location.hostname.toLowerCase();
-    if (document.getElementById("RustWallpaperSiteActionBtn")) return;
+    const existingBtn = document.getElementById("RustWallpaperSiteActionBtn");
 
     let targetUrl = null;
     let anchor = null;
     let defaultTitle = "Live Wallpaper";
+    let buttonLabel = "Set in RustWallpaper";
+    let insertInsideAnchor = false;
+    let allowBrowserDownloadFallback = false;
 
-    if (
-      host.includes("moewalls.com") ||
-      host.includes("mylivewallpapers.com") ||
-      host.includes("motionbgs.com")
-    ) {
+    if (host.includes("motionbgs.com")) {
+      const info = extractMotionBgsDownloads();
+      if (info) {
+        targetUrl = info.primaryUrl;
+        anchor = info.anchor;
+        defaultTitle = info.title;
+        buttonLabel = info.buttonLabel;
+        insertInsideAnchor = info.insertInsideAnchor;
+        allowBrowserDownloadFallback = true;
+      }
+    } else if (host.includes("mylivewallpapers.com")) {
+      const info = extractMyLiveWallpapersDownloads();
+      if (info) {
+        targetUrl = info.primaryUrl;
+        anchor = info.anchor;
+        defaultTitle = info.title;
+        buttonLabel = info.buttonLabel;
+        insertInsideAnchor = info.insertInsideAnchor;
+        allowBrowserDownloadFallback = true;
+      }
+    } else if (host.includes("moewalls.com")) {
       const dl =
         document.querySelector("a[href*='.mp4']") ||
         document.querySelector("a[href*='.zip']") ||
@@ -1309,6 +1492,7 @@
       anchor = dl || document.querySelector("main h1, h1, .entry-title");
       const h1 = document.querySelector("h1, .entry-title");
       defaultTitle = (h1 && h1.textContent && h1.textContent.trim()) || document.title;
+      allowBrowserDownloadFallback = true;
     } else if (host.includes("wallhaven.cc")) {
       const fullImg = document.querySelector("img#wallpaper");
       if (fullImg && fullImg.src && /^https?:\/\//i.test(fullImg.src)) {
@@ -1318,14 +1502,22 @@
       }
     }
 
+    if (existingBtn) {
+      if (existingBtn.dataset.targetUrl === (targetUrl || "")) {
+        return;
+      }
+      existingBtn.remove();
+    }
+
     if (!targetUrl || !anchor || !anchor.parentElement) return;
     const btn = createActionLinkButton(
       "button",
       "RustWallpaperSiteActionBtn",
       "rust-wp-desktophut-action-btn",
-      "Set in RustWallpaper"
+      buttonLabel
     );
-    btn.dataset.defaultLabel = "Set in RustWallpaper";
+    btn.dataset.defaultLabel = buttonLabel;
+    btn.dataset.targetUrl = targetUrl;
     btn.title = "Send directly to RustWallpaper";
     btn.addEventListener("click", async (e) => {
       e.preventDefault();
@@ -1337,9 +1529,13 @@
           url: targetUrl,
           title: defaultTitle,
           fromPage: true,
+          allowBrowserDownloadFallback,
         });
         if (response && response.success) {
-          showStatus(btn, successLabel(response.data), true);
+          const okText = response.viaBrowserDownload
+            ? "Downloading..."
+            : successLabel(response.data);
+          showStatus(btn, okText, true);
         } else if (response && response.daemonOffline) {
           showStatus(btn, "App Offline", false);
           daemonOnline = false;
@@ -1350,7 +1546,11 @@
         showStatus(btn, "Offline", false);
       }
     });
-    anchor.parentElement.insertBefore(btn, anchor.nextSibling);
+    if (insertInsideAnchor) {
+      anchor.appendChild(btn);
+    } else {
+      anchor.parentElement.insertBefore(btn, anchor.nextSibling);
+    }
   }
 
   // --- Icon Pack Page Detection & 1-Click Import ---

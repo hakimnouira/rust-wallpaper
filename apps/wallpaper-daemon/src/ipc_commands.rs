@@ -1341,6 +1341,33 @@ pub(super) fn dispatch_ipc(
                 daemon_ram_bytes: wallpaper_windows::get_current_process_ram_bytes(),
             }
         }
+        Command::CleanupStorage => {
+            let Some(app_data_dir) = crate::logging::data_dir() else {
+                return failure(
+                    ErrorCode::Internal,
+                    "could not locate RustWallpaper data directory".into(),
+                );
+            };
+            let active_sources: Vec<String> = runtime
+                .lifecycle
+                .registry()
+                .assigned_video_paths()
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let report = wallpaper_core::inspect_and_clean_storage(
+                library,
+                &app_data_dir,
+                &active_sources,
+                false,
+            );
+            wallpaper_windows::trim_process_working_set();
+            Response::StorageCleaned {
+                files_removed: report.files_removed,
+                dirs_removed: report.dirs_removed,
+                bytes_freed: report.bytes_freed,
+            }
+        }
         Command::ListIconPacks => Response::IconPacks(wallpaper_core::list_imported_icon_packs()),
         Command::ImportIconPack {
             path,

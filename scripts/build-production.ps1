@@ -41,8 +41,6 @@ $ReleaseDir = Join-Path $RootDir "target\release"
 
 # Unified single executable: RustWallpaper.exe
 Copy-Item (Join-Path $ReleaseDir "RustWallpaper.exe") (Join-Path $DistDir "RustWallpaper.exe") -Force -ErrorAction Stop
-# Also provide alias wallpaper-ui.exe
-Copy-Item (Join-Path $ReleaseDir "RustWallpaper.exe") (Join-Path $DistDir "wallpaper-ui.exe") -Force -ErrorAction Stop
 
 # Installer executable: RustWallpaper-Setup.exe
 Copy-Item (Join-Path $ReleaseDir "RustWallpaper-Setup.exe") (Join-Path $DistDir "RustWallpaper-Setup.exe") -Force -ErrorAction Stop
@@ -96,11 +94,6 @@ New-Item -ItemType Directory -Force -Path $DistExtUnpackedDir | Out-Null
 Copy-Item (Join-Path $RootDir "extensions\chrome\*") $DistExtUnpackedDir -Recurse -Force
 if (Test-Path (Join-Path $RootDir "extensions\chrome.crx")) {
     Copy-Item (Join-Path $RootDir "extensions\chrome.crx") (Join-Path $DistExtDir "chrome.crx") -Force
-    Copy-Item (Join-Path $RootDir "extensions\chrome.crx") (Join-Path $DistDir "chrome.crx") -Force
-}
-if (Test-Path (Join-Path $RootDir "scripts\register-browser-extension.cmd")) {
-    Copy-Item (Join-Path $RootDir "scripts\register-browser-extension.cmd") (Join-Path $DistDir "register-browser-extension.cmd") -Force
-    Copy-Item (Join-Path $RootDir "scripts\register-browser-extension.cmd") (Join-Path $DistExtDir "register-browser-extension.cmd") -Force
 }
 Compress-Archive -Path "$DistExtUnpackedDir\*" -DestinationPath (Join-Path $DistDir "RustWallpaper-Extension.zip") -Force
 

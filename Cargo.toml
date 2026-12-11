@@ -4,14 +4,13 @@ members = [
     "apps/wallpaper-daemon",
     "apps/wallpaper-ui",
     "apps/wallpaper-installer",
-    "apps/video-player",
     "crates/wallpaper-core",
     "crates/wallpaper-windows",
     "crates/wallpaper-protocol",
 ]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 license = "UNLICENSED"
 rust-version = "1.78"

@@ -11,6 +11,7 @@ mod tray;
 #[cfg(windows)]
 mod desktop {
     mod appearance;
+    mod browse;
     mod extension;
     mod icons;
     mod library;
@@ -58,6 +59,7 @@ mod desktop {
         desktop_icons_auto_hide: bool,
         desktop_icons_restore_on_exit: bool,
         daemon_ram_bytes: u64,
+        last_cleanup_notice: Option<String>,
         last_updated: Option<Instant>,
     }
 
@@ -84,6 +86,7 @@ mod desktop {
     enum Page {
         Overview,
         Library,
+        Browse,
         Monitors,
         Widgets,
         Appearance,
@@ -228,6 +231,7 @@ mod desktop {
         auto_cycle_index: usize,
         rotation_dirty_until: Option<Instant>,
         last_synced_snapshot_at: Option<Instant>,
+        last_seen_cleanup_notice: Option<String>,
         master_volume: u32,
         master_muted: bool,
         pub(crate) active_playlist_id: Option<String>,
@@ -242,6 +246,8 @@ mod desktop {
         pub(crate) hotkey_pause_char: String,
         pub(crate) hotkey_mute_char: String,
         pub(crate) hotkey_icons_char: String,
+        pub(crate) browse_category: browse::BrowseCategory,
+        pub(crate) browse_use_isolated: bool,
     }
 
     impl DesktopApp {
@@ -312,14 +318,22 @@ mod desktop {
                     .expect("failed to spawn thumbnail worker thread");
             }
 
-            // Run extension registration off the UI thread to avoid blocking startup.
+            // Defer extension registration off the critical boot path and skip if already current.
             #[cfg(windows)]
             std::thread::Builder::new()
                 .name("ext-register".into())
                 .spawn(|| {
-                    let _ = wallpaper_windows::register_browser_extension(None);
+                    std::thread::sleep(Duration::from_secs(4));
+                    if !wallpaper_windows::is_canonical_extension_up_to_date() {
+                        let _ = wallpaper_windows::register_browser_extension(None);
+                    }
                 })
                 .ok();
+
+            #[cfg(windows)]
+            if !visibility_flag.load(Ordering::Relaxed) {
+                wallpaper_windows::trim_process_working_set();
+            }
 
             Self {
                 snapshot,
@@ -381,6 +395,7 @@ mod desktop {
                 auto_cycle_index: 0,
                 rotation_dirty_until: None,
                 last_synced_snapshot_at: None,
+                last_seen_cleanup_notice: None,
                 master_volume: prefs.master_volume,
                 master_muted: prefs.master_muted,
                 active_playlist_id: None,
@@ -395,6 +410,8 @@ mod desktop {
                 hotkey_pause_char: prefs.hotkey_pause_char,
                 hotkey_mute_char: prefs.hotkey_mute_char,
                 hotkey_icons_char: prefs.hotkey_icons_char,
+                browse_category: browse::BrowseCategory::All,
+                browse_use_isolated: false,
             }
         }
 
@@ -661,7 +678,7 @@ mod desktop {
             None
         }
 
-        fn start_direct_url_download(&mut self, auto_apply: bool) {
+        pub(super) fn start_direct_url_download(&mut self, auto_apply: bool) {
             let raw_url = self.direct_url_input.trim().to_string();
             if raw_url.is_empty() {
                 return;
@@ -828,6 +845,16 @@ mod desktop {
                         self.auto_cycle_interval_secs = snapshot.auto_cycle_interval_secs;
                     }
                     self.auto_cycle_shuffle = snapshot.auto_cycle_shuffle;
+                }
+            }
+
+            // Surface daemon storage cleanup results into the status notice
+            if snapshot.last_cleanup_notice.is_some()
+                && snapshot.last_cleanup_notice != self.last_seen_cleanup_notice
+            {
+                self.last_seen_cleanup_notice = snapshot.last_cleanup_notice.clone();
+                if let Some(ref msg) = snapshot.last_cleanup_notice {
+                    self.notice = msg.clone();
                 }
             }
 
@@ -1143,6 +1170,9 @@ mod desktop {
                         if self.nav_tab(ui, Page::Library, "Library") {
                             self.page = Page::Library;
                         }
+                        if self.nav_tab(ui, Page::Browse, "Browse") {
+                            self.page = Page::Browse;
+                        }
                         if self.nav_tab(ui, Page::Monitors, "Monitors") {
                             self.page = Page::Monitors;
                         }
@@ -1447,6 +1477,7 @@ mod desktop {
             egui::CentralPanel::default().show(ctx, |ui| match self.page {
                 Page::Overview => self.render_overview(ui, &snapshot),
                 Page::Library => self.render_library(ui, &snapshot),
+                Page::Browse => self.render_browse(ui, &snapshot),
                 Page::Monitors => self.render_monitors(ui, &snapshot),
                 Page::Widgets => self.render_widgets(ui, &snapshot),
                 Page::Appearance => self.render_appearance(ui),
@@ -1567,6 +1598,10 @@ mod desktop {
     }
 
     fn ensure_daemon_started() {
+        static DAEMON_SPAWN_STARTED: AtomicBool = AtomicBool::new(false);
+        if DAEMON_SPAWN_STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
         #[cfg(windows)]
         {
             if let Ok(exe) = std::env::current_exe() {
@@ -1667,6 +1702,7 @@ mod desktop {
                     let mut next_refresh = Instant::now();
                     let mut attempted_autostart = false;
                     let mut was_active = true;
+                    let start_at = Instant::now();
                     loop {
                         if shutdown_flag.load(Ordering::SeqCst) {
                             break;
@@ -1695,7 +1731,7 @@ mod desktop {
                                     if !attempted_autostart {
                                         attempted_autostart = true;
                                         ensure_daemon_started();
-                                        tokio::time::sleep(Duration::from_millis(500)).await;
+                                        tokio::time::sleep(Duration::from_millis(80)).await;
                                         continue;
                                     }
                                     if let Ok(mut state) = snapshot.lock() {
@@ -1704,12 +1740,14 @@ mod desktop {
                                         next.last_error = Some(error.to_string());
                                         *state = Arc::new(next);
                                     }
-                                    tokio::time::sleep(if active {
+                                    let sleep_dur = if start_at.elapsed() < Duration::from_secs(3) {
+                                        Duration::from_millis(80)
+                                    } else if active {
                                         Duration::from_secs(1)
                                     } else {
                                         Duration::from_secs(5)
-                                    })
-                                    .await;
+                                    };
+                                    tokio::time::sleep(sleep_dur).await;
                                     continue;
                                 }
                             }
@@ -1724,6 +1762,25 @@ mod desktop {
                                         if let Ok(mut state) = snapshot.lock() {
                                             let mut next = (**state).clone();
                                             next.last_error = Some(message);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::StorageCleaned {
+                                        files_removed,
+                                        dirs_removed,
+                                        bytes_freed,
+                                    }) => {
+                                        let msg = if files_removed == 0 && dirs_removed == 0 {
+                                            "Storage is already clean (0 orphaned files found).".to_string()
+                                        } else {
+                                            format!(
+                                                "Cleaned {files_removed} files & {dirs_removed} folders ({} freed).",
+                                                format_file_size(bytes_freed)
+                                            )
+                                        };
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.last_cleanup_notice = Some(msg);
                                             *state = Arc::new(next);
                                         }
                                     }
@@ -1788,6 +1845,10 @@ mod desktop {
                                             desktop_icons_restore_on_exit: dash
                                                 .desktop_icons_restore_on_exit,
                                             daemon_ram_bytes: dash.daemon_ram_bytes,
+                                            last_cleanup_notice: snapshot
+                                                .lock()
+                                                .ok()
+                                                .and_then(|s| s.last_cleanup_notice.clone()),
                                             last_updated: Some(Instant::now()),
                                         };
                                         if let Ok(mut state) = snapshot.lock() {
@@ -1798,6 +1859,25 @@ mod desktop {
                                         if let Ok(mut state) = snapshot.lock() {
                                             let mut next = (**state).clone();
                                             next.last_error = Some(message);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::StorageCleaned {
+                                        files_removed,
+                                        dirs_removed,
+                                        bytes_freed,
+                                    }) => {
+                                        let msg = if files_removed == 0 && dirs_removed == 0 {
+                                            "Storage is already clean (0 orphaned files found).".to_string()
+                                        } else {
+                                            format!(
+                                                "Cleaned {files_removed} files & {dirs_removed} folders ({} freed).",
+                                                format_file_size(bytes_freed)
+                                            )
+                                        };
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.last_cleanup_notice = Some(msg);
                                             *state = Arc::new(next);
                                         }
                                     }
@@ -1880,6 +1960,13 @@ mod desktop {
         let visibility = Arc::new(AtomicBool::new(!start_hidden));
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let restore_icons_on_exit_flag = Arc::new(AtomicBool::new(true));
+        // Start daemon immediately in parallel with tray/UI initialization for fastest boot.
+        std::thread::Builder::new()
+            .name("daemon-early-boot".into())
+            .spawn(|| {
+                ensure_daemon_started();
+            })
+            .ok();
         let commands = spawn_worker(snapshot.clone(), visibility.clone(), shutdown_flag.clone());
         let (tray_tx, tray_rx) = mpsc::channel();
 

@@ -94,7 +94,8 @@ pub struct TelemetrySampler {
     disks: Disks,
     networks: Networks,
     last_net_sample: Instant,
-    last_disk_sample: Instant,
+    last_disk_sample: Option<Instant>,
+    networks_initialized: bool,
     gpu_usage: Arc<Mutex<Option<f32>>>,
     gpu_polling: Arc<AtomicBool>,
     last_gpu_trigger: Option<Instant>,
@@ -116,12 +117,9 @@ impl TelemetrySampler {
         let refresh = RefreshKind::nothing()
             .with_cpu(CpuRefreshKind::everything())
             .with_memory(MemoryRefreshKind::everything());
-        let mut sys = System::new_with_specifics(refresh);
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
-
-        let disks = Disks::new_with_refreshed_list();
-        let networks = Networks::new_with_refreshed_list();
+        let sys = System::new_with_specifics(refresh);
+        let disks = Disks::new();
+        let networks = Networks::new();
         let now = Instant::now();
 
         Self {
@@ -129,7 +127,8 @@ impl TelemetrySampler {
             disks,
             networks,
             last_net_sample: now,
-            last_disk_sample: now,
+            last_disk_sample: None,
+            networks_initialized: false,
             gpu_usage: Arc::new(Mutex::new(None)),
             gpu_polling: Arc::new(AtomicBool::new(false)),
             last_gpu_trigger: None,
@@ -154,16 +153,30 @@ impl TelemetrySampler {
 
     /// Samples current system telemetry without blocking on network or GPU subprocesses.
     pub fn sample(&mut self) -> SystemStats {
+        self.sample_with_options(true, true)
+    }
+
+    /// Samples current system telemetry, optionally skipping GPU probe and Weather HTTP fetches
+    /// when no active widget requires them.
+    pub fn sample_with_options(&mut self, poll_gpu: bool, fetch_weather: bool) -> SystemStats {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
 
         let now = Instant::now();
-        if now.duration_since(self.last_disk_sample) >= Duration::from_secs(5) {
+        if self
+            .last_disk_sample
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5))
+        {
             self.disks.refresh(true);
-            self.last_disk_sample = now;
+            self.last_disk_sample = Some(now);
         }
 
-        self.networks.refresh(true);
+        if !self.networks_initialized {
+            self.networks.refresh(true);
+            self.networks_initialized = true;
+        } else {
+            self.networks.refresh(true);
+        }
         let net_dt = now
             .duration_since(self.last_net_sample)
             .as_secs_f32()
@@ -212,11 +225,23 @@ impl TelemetrySampler {
         }
         self.net_up_history.push(net_up_kbps);
 
-        self.maybe_trigger_gpu_poll(now);
-        let gpu_usage_pct = self.gpu_usage.lock().ok().and_then(|g| *g);
+        if poll_gpu {
+            self.maybe_trigger_gpu_poll(now);
+        }
+        let gpu_usage_pct = if poll_gpu {
+            self.gpu_usage.lock().ok().and_then(|g| *g)
+        } else {
+            None
+        };
 
-        self.maybe_trigger_weather_fetch(now);
-        let weather = self.weather_cache.lock().ok().and_then(|c| c.stats.clone());
+        if fetch_weather {
+            self.maybe_trigger_weather_fetch(now);
+        }
+        let weather = if fetch_weather {
+            self.weather_cache.lock().ok().and_then(|c| c.stats.clone())
+        } else {
+            None
+        };
 
         SystemStats {
             cpu_usage_pct,

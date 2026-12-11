@@ -48,7 +48,7 @@ fn cleanup_orphaned_thumbnails_for_ids(
                     .unwrap_or(false)
             {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if !stem.starts_with("online_") && !known_ids.contains(stem) {
+                    if !known_ids.contains(stem) {
                         info!(thumbnail = %path.display(), "Pruning orphaned thumbnail during startup cleanup");
                         let _ = std::fs::remove_file(&path);
                     }
@@ -100,11 +100,14 @@ pub struct ExtractionPipeline {
 }
 
 impl ExtractionPipeline {
-    /// Defers library scan and missing-thumbnail recovery so daemon startup can begin serving first.
+    /// Defers library scan, stale web profile cleanup, and missing-thumbnail recovery
+    /// so daemon startup can begin serving first.
     pub fn start_recovery(library: WallpaperLibrary, pipeline: Self, thumbnail_dir: PathBuf) {
         if let Err(error) = thread::Builder::new()
             .name("thumbnail-startup-recovery".into())
             .spawn(move || {
+                #[cfg(windows)]
+                wallpaper_windows::web_player::cleanup_stale_web_profiles();
                 if let Ok(wallpapers) = library.list() {
                     cleanup_orphaned_thumbnails_for_ids(
                         wallpapers.iter().map(|wallpaper| wallpaper.id.to_string()),

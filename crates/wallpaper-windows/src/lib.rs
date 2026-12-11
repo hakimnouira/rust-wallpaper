@@ -31,7 +31,8 @@ pub use browser_extension::{
     copy_extension_path_hint, disable_extension, enable_browser_shortcut_integration,
     enable_extension, ensure_canonical_crx, ensure_canonical_unpacked, find_crx_candidate,
     find_installed_browser, find_unpacked_candidate, get_extension_status,
-    is_browser_extension_registered, launch_browser_with_extension, register_browser_extension,
+    is_browser_extension_registered, is_canonical_extension_up_to_date,
+    launch_browser_with_extension, launch_browser_with_extension_url, register_browser_extension,
     register_browser_extension_elevated, unregister_browser_extension, BrowserDetection,
     ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION, UPDATE_URL,
 };

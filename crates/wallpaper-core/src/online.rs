@@ -1505,6 +1505,42 @@ pub fn resolve_web_media_info_with_policy(
         }
     }
 
+    // 2c. MotionBGs direct `/dl/<variant>/<id>` URLs and detail pages.
+    if lower.contains("motionbgs.com") {
+        if lower.contains("motionbgs.com/dl/") {
+            validate_remote_url_with_policy(trimmed, allow_local)?;
+            return Ok(ResolvedWebMedia {
+                media_url: trimmed.to_string(),
+                title: None,
+            });
+        }
+        validate_remote_url_with_policy(trimmed, allow_local)?;
+        if let Some(html) = fetch_html_content_with_policy(trimmed, Some(cancelled), allow_local) {
+            if let Some(resolved) = extract_motionbgs_media_from_html(&html) {
+                validate_remote_url_with_policy(&resolved.media_url, allow_local)?;
+                return Ok(resolved);
+            }
+        }
+    }
+
+    // 2d. MyLiveWallpapers direct WPDM download URLs and detail pages.
+    if lower.contains("mylivewallpapers.com") {
+        if lower.contains("mylivewallpapers.com/download/") || lower.contains("wpdmdl=") {
+            validate_remote_url_with_policy(trimmed, allow_local)?;
+            return Ok(ResolvedWebMedia {
+                media_url: trimmed.to_string(),
+                title: None,
+            });
+        }
+        validate_remote_url_with_policy(trimmed, allow_local)?;
+        if let Some(html) = fetch_html_content_with_policy(trimmed, Some(cancelled), allow_local) {
+            if let Some(resolved) = extract_mylivewallpapers_media_from_html(&html) {
+                validate_remote_url_with_policy(&resolved.media_url, allow_local)?;
+                return Ok(resolved);
+            }
+        }
+    }
+
     // 3. Direct media URLs should not trigger an HTML fetch. Parse the URL path so
     // signed URLs with query parameters and less common still-image formats work too.
     let direct_media_extension = Url::parse(trimmed).ok().and_then(|parsed| {
@@ -1615,6 +1651,92 @@ fn extract_desktophut_media_from_html(html: &str) -> Option<ResolvedWebMedia> {
     }
 
     None
+}
+
+fn extract_motionbgs_media_from_html(html: &str) -> Option<ResolvedWebMedia> {
+    let title = extract_html_tag_inner(html, "<h1")
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    let mut best: Option<(u8, String)> = None;
+    let mut search_from = 0usize;
+    while let Some(rel) = html[search_from..].find("/dl/") {
+        let idx = search_from + rel;
+        let quote_start = html[..idx]
+            .rfind(|c| c == '"' || c == '\'')
+            .map(|p| p + 1)
+            .unwrap_or(idx);
+        let quote_end = html[idx..]
+            .find(|c| c == '"' || c == '\'' || c == ' ' || c == '>')
+            .map(|p| idx + p)
+            .unwrap_or(html.len());
+        let raw = html[quote_start..quote_end].trim();
+        let lower = raw.to_ascii_lowercase();
+        let priority = if lower.contains("/dl/4k/") {
+            3
+        } else if lower.contains("/dl/hd/") {
+            2
+        } else if lower.contains("/dl/mhd/") {
+            1
+        } else {
+            0
+        };
+        if priority > 0 {
+            let abs = if raw.starts_with("http://") || raw.starts_with("https://") {
+                raw.to_string()
+            } else if raw.starts_with('/') {
+                format!("https://motionbgs.com{raw}")
+            } else {
+                format!("https://motionbgs.com/{raw}")
+            };
+            if best.as_ref().is_none_or(|(p, _)| priority > *p) {
+                best = Some((priority, abs));
+            }
+        }
+        search_from = idx + 4;
+        if search_from >= html.len() {
+            break;
+        }
+    }
+
+    best.map(|(_, media_url)| ResolvedWebMedia { media_url, title })
+}
+
+fn extract_mylivewallpapers_media_from_html(html: &str) -> Option<ResolvedWebMedia> {
+    let title = extract_html_tag_inner(html, "<h1")
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    let mut best: Option<(u8, String)> = None;
+    let mut search_from = 0usize;
+    while let Some(rel) = html[search_from..].find("data-downloadurl") {
+        let idx = search_from + rel;
+        let tag_start = html[..idx].rfind('<').unwrap_or(idx);
+        let tag_end = html[idx..].find('>').map(|p| idx + p).unwrap_or(html.len());
+        let tag = &html[tag_start..tag_end];
+        if let Some(raw) = extract_attr_value(tag, "data-downloadurl") {
+            let decoded = raw.replace("&amp;", "&").trim().to_string();
+            if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                let lower = decoded.to_ascii_lowercase();
+                let priority = if lower.contains("/download/4k-") {
+                    3
+                } else if !lower.contains("/download/mobile-") {
+                    2
+                } else {
+                    1
+                };
+                if best.as_ref().is_none_or(|(p, _)| priority > *p) {
+                    best = Some((priority, decoded));
+                }
+            }
+        }
+        search_from = idx + "data-downloadurl".len();
+        if search_from >= html.len() {
+            break;
+        }
+    }
+
+    best.map(|(_, media_url)| ResolvedWebMedia { media_url, title })
 }
 
 fn extract_attr_value(tag: &str, attr: &str) -> Option<String> {
@@ -2497,5 +2619,78 @@ mod tests {
         std::fs::write(&tmp, b"PK\x03\x04\x14\x00\x00\x00").unwrap();
         assert_eq!(detect_media_extension_from_magic_bytes(&tmp), Some("zip"));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_extract_motionbgs_prefers_4k_over_hd_and_preview() {
+        let html = r#"
+            <main>
+              <h1>Columbina Moongoddess</h1>
+              <section class="mb-2">
+                <video autoplay loop muted playsinline>
+                  <source src="/media/10478/columbina-moongoddess.960x540.mp4" type="video/mp4">
+                </video>
+              </section>
+              <section class="dl">
+                <div class="download">
+                  <div><a href="/dl/hd/10478" rel="nofollow" target="_blank">HD Wallpaper</a></div>
+                  <div><a href="/dl/4k/10478" rel="nofollow" target="_blank">4K Wallpaper</a></div>
+                </div>
+              </section>
+            </main>
+        "#;
+        let resolved = extract_motionbgs_media_from_html(html).unwrap();
+        assert_eq!(resolved.media_url, "https://motionbgs.com/dl/4k/10478");
+        assert_eq!(resolved.title.as_deref(), Some("Columbina Moongoddess"));
+    }
+
+    #[test]
+    fn test_extract_mylivewallpapers_reads_data_downloadurl_prefers_desktop_zip() {
+        let html = r##"
+            <main>
+              <h1 class="entry-title">White Hair Anime Girl</h1>
+              <video class="vjs-tech" src="https://mylivewallpapers.com/wp-content/uploads/Sci-Fi/PREVIEW-White-Hair.mp4"></video>
+              <div class="dd">
+                <div class="dbox">
+                  <ul class="info-snippet row-d">
+                    <li>Live Wallpaper for MOBILE:</li>
+                  </ul>
+                  <a class="wpdm-download-link download-on-click btn" href="#" data-downloadurl="https://mylivewallpapers.com/download/mobile-white-hair/?wpdmdl=10&amp;refresh=abc">Download</a>
+                </div>
+                <div class="dbox">
+                  <ul class="info-snippet row-d">
+                    <li>Live Wallpaper for DESKTOP:</li>
+                  </ul>
+                  <a class="wpdm-download-link download-on-click btn" href="#" data-downloadurl="https://mylivewallpapers.com/download/4k-white-hair/?wpdmdl=11&amp;refresh=def">Download</a>
+                </div>
+              </div>
+            </main>
+        "##;
+        let resolved = extract_mylivewallpapers_media_from_html(html).unwrap();
+        assert_eq!(
+            resolved.media_url,
+            "https://mylivewallpapers.com/download/4k-white-hair/?wpdmdl=11&refresh=def"
+        );
+        assert_eq!(resolved.title.as_deref(), Some("White Hair Anime Girl"));
+    }
+
+    #[test]
+    fn test_direct_motionbgs_dl_and_wpdm_urls_skip_html_parse() {
+        let cancel = AtomicBool::new(false);
+        let m =
+            resolve_web_media_info_with_policy("https://motionbgs.com/dl/4k/10478", &cancel, false)
+                .unwrap();
+        assert_eq!(m.media_url, "https://motionbgs.com/dl/4k/10478");
+
+        let w = resolve_web_media_info_with_policy(
+            "https://mylivewallpapers.com/download/4k-white-hair/?wpdmdl=11&refresh=def",
+            &cancel,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            w.media_url,
+            "https://mylivewallpapers.com/download/4k-white-hair/?wpdmdl=11&refresh=def"
+        );
     }
 }

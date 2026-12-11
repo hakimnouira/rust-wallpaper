@@ -19,7 +19,7 @@ use windows::Win32::System::Registry::{
 };
 
 pub const EXTENSION_ID: &str = "gemjknbkapmdcopknokbikcneknbpoij";
-pub const EXTENSION_VERSION: &str = "1.4.0";
+pub const EXTENSION_VERSION: &str = "1.5.0";
 /// The update URL used in HKCU/HKLM External Extensions keys.
 /// NOTE: for the policy ExtensionInstallForcelist we use a file:// URL that points
 /// directly to the CRX so Chrome/Brave accept it without a live HTTP server.
@@ -790,11 +790,35 @@ pub fn browser_extensions_url(exe_path: &Path) -> &'static str {
     }
 }
 
-/// Launches a Chromium browser in an isolated profile with the unpacked extension pre-loaded.
+/// Returns `true` when the canonical unpacked extension matches `EXTENSION_VERSION`
+/// and the browser extension registry keys are already present.
+pub fn is_canonical_extension_up_to_date() -> bool {
+    if !is_browser_extension_registered() {
+        return false;
+    }
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let manifest_path = PathBuf::from(local_app_data)
+        .join("RustWallpaper")
+        .join("extension")
+        .join("unpacked")
+        .join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(manifest_path) else {
+        return false;
+    };
+    text.contains(&format!("\"{EXTENSION_VERSION}\""))
+}
+
+/// Launches a Chromium browser in an isolated profile with the unpacked extension pre-loaded
+/// and opens `start_url`.
 ///
 /// Using `--user-data-dir` bypasses Chromium singleton IPC when the user's main browser
 /// (e.g. Brave or Chrome) is already running.
-pub fn launch_browser_with_extension(browser_exe: Option<&Path>) -> Result<(), String> {
+pub fn launch_browser_with_extension_url(
+    browser_exe: Option<&Path>,
+    start_url: &str,
+) -> Result<(), String> {
     let browser = match browser_exe {
         Some(p) => p.to_path_buf(),
         None => find_installed_browser()
@@ -813,10 +837,15 @@ pub fn launch_browser_with_extension(browser_exe: Option<&Path>) -> Result<(), S
     cmd.arg(format!("--load-extension={}", unpacked.display()));
     cmd.arg("--no-first-run");
     cmd.arg("--no-default-browser-check");
-    cmd.arg("http://127.0.0.1:24242/extension/install");
+    cmd.arg(start_url);
     cmd.spawn()
         .map_err(|e| format!("Failed to spawn browser: {e}"))?;
     Ok(())
+}
+
+/// Launches a Chromium browser in an isolated profile with the unpacked extension pre-loaded.
+pub fn launch_browser_with_extension(browser_exe: Option<&Path>) -> Result<(), String> {
+    launch_browser_with_extension_url(browser_exe, "http://127.0.0.1:24242/extension/install")
 }
 
 /// Syncs the canonical unpacked extension directory and opens the main browser's extensions page.

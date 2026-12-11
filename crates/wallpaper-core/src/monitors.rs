@@ -435,6 +435,17 @@ impl MonitorRegistry {
                 .is_some_and(|assignment| assignment.video_path == path)
     }
 
+    /// Returns all video/scene paths currently referenced by user assignments,
+    /// derived defaults, or the fallback assignment.
+    pub fn assigned_video_paths(&self) -> Vec<std::path::PathBuf> {
+        self.user
+            .values()
+            .chain(self.defaults.values())
+            .chain(self.fallback.iter())
+            .map(|a| a.video_path.clone())
+            .collect()
+    }
+
     /// Applies global performance settings to persisted preferences before the first
     /// topology sync, so a daemon restart restores the user's FPS/RAM/quality choice
     /// instead of replaying whatever was stored with each assignment.

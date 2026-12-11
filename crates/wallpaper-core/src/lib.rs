@@ -9,6 +9,7 @@ pub mod online;
 pub mod registration;
 pub mod runtime;
 pub mod scene_pkg;
+pub mod storage_cleanup;
 pub mod supervisor;
 pub mod telemetry;
 pub mod widgets;
@@ -41,6 +42,7 @@ pub use scene_pkg::{
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
+pub use storage_cleanup::{inspect_and_clean_storage, StorageCleanupReport};
 pub use telemetry::{DriveUsage, MediaNowPlaying, SystemStats, TelemetrySampler, WeatherStats};
 use thiserror::Error;
 use uuid::Uuid;

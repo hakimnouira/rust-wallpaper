@@ -18,7 +18,7 @@ fn browser_exe_name(browser_name: &str) -> &'static str {
     }
 }
 
-fn open_url_in_default_browser(url: &str) {
+pub(super) fn open_url_in_default_browser(url: &str) {
     let mut cmd = std::process::Command::new("rundll32");
     cmd.args(["url.dll,FileProtocolHandler", url]);
     #[cfg(windows)]
