@@ -164,6 +164,16 @@ impl DesktopApp {
                         ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot_rect.center(), 3.5, dot);
                     ui.label(player.monitor.trim_start_matches(r"\\.\"));
+                    if let Some(src) = player.source.as_deref() {
+                        let target_path = std::path::Path::new(src);
+                        if let Some(wp) = snapshot.wallpapers.iter().find(|w| {
+                            w.source().eq_ignore_ascii_case(src)
+                                || std::path::Path::new(w.source()) == target_path
+                        }) {
+                            ui.small(compact_wallpaper_title(wp.title(), 26))
+                                .on_hover_text(wp.title());
+                        }
+                    }
                     let (status_text, status_color) = if player.suspended {
                         let reason = if player
                             .suspension_reasons

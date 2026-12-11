@@ -85,14 +85,55 @@ impl DesktopApp {
         });
 
         ui.add_space(8.0);
-        for monitor in &snapshot.monitors {
+        for (mon_idx, monitor) in snapshot.monitors.iter().enumerate() {
             let device = monitor.device_name.clone();
+            let clean_dev = monitor.device_name.trim_start_matches(r"\\.\");
             let status = snapshot
                 .players
                 .iter()
                 .find(|player| player.monitor == device);
+            let playing_wp = status.and_then(|p| {
+                p.source.as_deref().and_then(|src| {
+                    let target_path = std::path::Path::new(src);
+                    snapshot.wallpapers.iter().find(|w| {
+                        w.source().eq_ignore_ascii_case(src)
+                            || std::path::Path::new(w.source()) == target_path
+                    })
+                })
+            });
+            let active_thumb = playing_wp
+                .and_then(|w| w.metadata.thumbnail_path.as_ref())
+                .map(std::path::PathBuf::from);
+            let active_tex = active_thumb
+                .as_deref()
+                .and_then(|p| self.get_or_load_texture(p));
+
             card_frame(&self.theme).show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    // Mini 16:9 preview of the wallpaper currently playing on this display
+                    let thumb_size = egui::vec2(88.0, 50.0);
+                    let (thumb_rect, _) = ui.allocate_exact_size(thumb_size, egui::Sense::hover());
+                    if let Some(tex_id) = active_tex {
+                        ui.painter().image(
+                            tex_id,
+                            thumb_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    } else {
+                        ui.painter().rect_filled(
+                            thumb_rect,
+                            egui::Rounding::same(6.0),
+                            egui::Color32::from_rgb(12, 14, 20),
+                        );
+                    }
+                    ui.painter().rect_stroke(
+                        thumb_rect,
+                        egui::Rounding::same(6.0),
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(35, 40, 56)),
+                    );
+                    ui.add_space(8.0);
+
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             super::icons::draw_icon(
@@ -101,12 +142,22 @@ impl DesktopApp {
                                 15.0,
                                 accent_color(&self.theme),
                             );
-                            ui.strong(monitor.device_name.trim_start_matches(r"\\.\"));
+                            ui.strong(format!("Monitor {} · {clean_dev}", mon_idx + 1));
                             if monitor.is_primary {
                                 ui.colored_label(accent_color(&self.theme), "Primary");
                             }
+                            ui.small(format!("({} × {})", monitor.width, monitor.height));
                         });
-                        ui.small(format!("{} × {}", monitor.width, monitor.height));
+                        if let Some(wp) = playing_wp {
+                            ui.label(
+                                egui::RichText::new(compact_wallpaper_title(wp.title(), 32))
+                                    .strong()
+                                    .size(13.0),
+                            )
+                            .on_hover_text(wp.title());
+                        } else {
+                            ui.small("No wallpaper assigned");
+                        }
 
                         if let Some(player) = status {
                             let mem_mb = player.memory_bytes / (1024 * 1024);
@@ -150,6 +201,53 @@ impl DesktopApp {
                                 egui::Color32::from_rgb(138, 147, 166),
                                 "Idle (No wallpaper playing)",
                             );
+                        }
+                        if !snapshot.wallpapers.is_empty() {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.small("Wallpaper:");
+                                let selected_label = playing_wp
+                                    .map(|w| compact_wallpaper_title(w.title(), 28))
+                                    .unwrap_or_else(|| "Choose wallpaper…".to_string());
+                                egui::ComboBox::from_id_salt(("mon_wp_picker", &device))
+                                    .selected_text(selected_label)
+                                    .width(230.0)
+                                    .show_ui(ui, |ui| {
+                                        for wp in &snapshot.wallpapers {
+                                            let is_active =
+                                                playing_wp.is_some_and(|aw| aw.id == wp.id);
+                                            let res_tag = wp
+                                                .metadata
+                                                .resolution_category
+                                                .as_deref()
+                                                .unwrap_or("Media");
+                                            let item_lbl = format!(
+                                                "{} ({res_tag})",
+                                                compact_wallpaper_title(wp.title(), 28)
+                                            );
+                                            if ui
+                                                .selectable_label(is_active, item_lbl)
+                                                .on_hover_text(wp.title())
+                                                .clicked()
+                                            {
+                                                self.send(
+                                                    Command::ApplyWallpaper {
+                                                        wallpaper_id: wp.id,
+                                                        monitor: Some(device.clone()),
+                                                    },
+                                                    &format!(
+                                                        "Applying to Monitor {}…",
+                                                        mon_idx + 1
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    });
+                                if ui.small_button("Browse Library…").clicked() {
+                                    self.selected_monitor = Some(device.clone());
+                                    self.page = Page::Library;
+                                }
+                            });
                         }
                         ui.horizontal(|ui| {
                             let mut volume = self.volumes.get(&device).copied().unwrap_or(100);

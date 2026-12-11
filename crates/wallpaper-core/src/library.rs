@@ -35,6 +35,7 @@ impl WallpaperLibrary {
             conn: Arc::new(Mutex::new(conn)),
         };
         library.init_schema()?;
+        let _ = library.deduplicate_by_source();
         Ok(library)
     }
 
@@ -473,7 +474,106 @@ impl WallpaperLibrary {
         Ok(affected > 0)
     }
 
-    /// Imports a video file into the library with metadata.
+    /// Finds an existing wallpaper whose normalized source path matches `path`.
+    pub fn find_by_source(&self, path: &Path) -> Result<Option<Wallpaper>, LibraryError> {
+        let target_key = normalize_source_key(&path.to_string_lossy());
+        let list = self.list()?;
+        Ok(list
+            .into_iter()
+            .find(|wp| normalize_source_key(wp.source()) == target_key))
+    }
+
+    /// Removes duplicate library rows pointing to the same source file, keeping the best
+    /// metadata/title entry and migrating monitor assignments and playlists to it.
+    pub fn deduplicate_by_source(&self) -> Result<usize, LibraryError> {
+        use std::collections::HashMap;
+
+        let all = self.list()?;
+        if all.len() < 2 {
+            return Ok(0);
+        }
+
+        let mut groups: HashMap<String, Vec<Wallpaper>> = HashMap::new();
+        for wp in all {
+            groups
+                .entry(normalize_source_key(wp.source()))
+                .or_default()
+                .push(wp);
+        }
+
+        let mut removed = 0usize;
+        let conn = self.conn.lock().unwrap();
+        let mut playlists = {
+            let mut stmt = conn.prepare("SELECT id, wallpaper_ids_json FROM playlists;")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut items = Vec::new();
+            for r in rows {
+                items.push(r?);
+            }
+            items
+        };
+
+        for (_key, mut group) in groups {
+            if group.len() <= 1 {
+                continue;
+            }
+            // Pick best keeper: favorite > completed+thumb > descriptive title
+            group.sort_by_key(|wp| {
+                let fav = wp.metadata.is_favorite as u8;
+                let ready = (wp.metadata.processing_state == ProcessingStatus::Completed
+                    && wp
+                        .metadata
+                        .thumbnail_path
+                        .as_deref()
+                        .is_some_and(|p| Path::new(p).is_file())) as u8;
+                let descriptive = (!is_bare_stem_title(wp.title(), wp.source())) as u8;
+                std::cmp::Reverse((fav, ready, descriptive))
+            });
+            let keeper = group.remove(0);
+            let keep_id_str = keeper.id.to_string();
+
+            for dup in group {
+                let dup_id_str = dup.id.to_string();
+                conn.execute(
+                    "UPDATE monitor_assignments SET wallpaper_id = ?1 WHERE wallpaper_id = ?2;",
+                    params![keep_id_str, dup_id_str],
+                )?;
+
+                for (pl_id, ids_json) in &mut playlists {
+                    if let Ok(mut ids) = serde_json::from_str::<Vec<WallpaperId>>(ids_json) {
+                        let mut changed = false;
+                        for id in &mut ids {
+                            if *id == dup.id {
+                                *id = keeper.id;
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            let mut seen = std::collections::HashSet::new();
+                            ids.retain(|id| seen.insert(*id));
+                            if let Ok(updated_json) = serde_json::to_string(&ids) {
+                                *ids_json = updated_json.clone();
+                                conn.execute(
+                                    "UPDATE playlists SET wallpaper_ids_json = ?1 WHERE id = ?2;",
+                                    params![updated_json, pl_id.as_str()],
+                                )?;
+                            }
+                        }
+                    }
+                }
+
+                let deleted =
+                    conn.execute("DELETE FROM wallpapers WHERE id = ?1;", params![dup_id_str])?;
+                removed += deleted;
+            }
+        }
+
+        Ok(removed)
+    }
+
+    /// Imports a video file into the library with metadata, deduplicating by source path.
     pub fn import_video(
         &self,
         path: impl AsRef<Path>,
@@ -499,6 +599,42 @@ impl WallpaperLibrary {
             )
         {
             return Err(LibraryError::UnsupportedFormat(extension));
+        }
+
+        if let Some(mut existing) = self.find_by_source(path_ref)? {
+            let mut changed = false;
+            if let Some(new_title) = custom_title.map(str::trim).filter(|t| !t.is_empty()) {
+                if is_bare_stem_title(existing.title(), existing.source())
+                    && !is_bare_stem_title(new_title, existing.source())
+                {
+                    existing.metadata.title = new_title.to_string();
+                    changed = true;
+                }
+            }
+            if let Some(cfg) = config {
+                existing.config = cfg;
+                changed = true;
+            }
+            if let Ok(meta) = std::fs::metadata(path_ref) {
+                let len = meta.len();
+                if existing.metadata.file_size != Some(len) {
+                    existing.metadata.file_size = Some(len);
+                    changed = true;
+                }
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(duration) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        let secs = duration.as_secs();
+                        if existing.metadata.source_mtime != Some(secs) {
+                            existing.metadata.source_mtime = Some(secs);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                self.insert(&existing)?;
+            }
+            return Ok(existing);
         }
 
         let title = custom_title.map(|t| t.to_string()).unwrap_or_else(|| {
@@ -792,6 +928,38 @@ impl WallpaperLibrary {
     }
 }
 
+/// Normalizes a wallpaper source path into a canonical comparison key.
+pub fn normalize_source_key(source: &str) -> String {
+    let trimmed = source.trim();
+    let canonical = std::fs::canonicalize(trimmed)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| trimmed.to_string());
+    let without_verbatim = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
+    if cfg!(windows) {
+        without_verbatim.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        without_verbatim.replace('\\', "/")
+    }
+}
+
+fn is_bare_stem_title(title: &str, source: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() || t.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let stem = Path::new(source)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    !stem.is_empty() && norm(t) == norm(stem)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1009,5 +1177,73 @@ mod tests {
 
         assert!(library.set_favorite(wp.id, false).unwrap());
         assert!(!library.get(wp.id).unwrap().unwrap().metadata.is_favorite);
+    }
+
+    #[test]
+    fn import_video_deduplicates_same_source_path() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rw-lib-dedup-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let file = tmp.join("10621.mp4");
+        std::fs::write(&file, b"mp4bytes").unwrap();
+
+        let lib = WallpaperLibrary::in_memory().unwrap();
+        let first = lib.import_video(&file, None, None).unwrap();
+        let second = lib
+            .import_video(&file, Some("Midnight Lady Carlotta"), None)
+            .unwrap();
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.title(), "Midnight Lady Carlotta");
+        assert_eq!(lib.list().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deduplicate_by_source_cleans_legacy_duplicates_and_migrates_assignments() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rw-lib-legacy-dedup-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let file = tmp.join("wallhaven-d8vvlo.png");
+        std::fs::write(&file, b"pngbytes").unwrap();
+
+        let lib = WallpaperLibrary::in_memory().unwrap();
+        let bare = Wallpaper::new(
+            "wallhaven-d8vvlo",
+            file.to_string_lossy().to_string(),
+            WallpaperKind::Video,
+        );
+        let descriptive = Wallpaper::new(
+            "Wallhaven Neon Skyline",
+            file.to_string_lossy().to_string(),
+            WallpaperKind::Video,
+        );
+        lib.insert(&bare).unwrap();
+        lib.insert(&descriptive).unwrap();
+        lib.set_monitor_assignment(r"\\.\DISPLAY1", bare.id)
+            .unwrap();
+
+        let removed = lib.deduplicate_by_source().unwrap();
+        assert_eq!(removed, 1);
+        let remaining = lib.list().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, descriptive.id);
+        assert_eq!(
+            lib.get_monitor_assignment(r"\\.\DISPLAY1").unwrap(),
+            Some(descriptive.id)
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

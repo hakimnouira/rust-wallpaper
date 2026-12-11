@@ -200,6 +200,138 @@ fn run_capture_loop(control: Arc<(Mutex<CaptureControl>, Condvar)>, bars: Arc<Mu
 }
 
 #[cfg(windows)]
+unsafe fn activate_process_excluding_loopback_client(
+) -> Result<(windows::Win32::Media::Audio::IAudioClient, usize, u16), ()> {
+    use windows::core::{implement, Interface, HRESULT, PROPVARIANT};
+    use windows::Win32::Media::Audio::{
+        ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+        IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+        IAudioClient, AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+        AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        WAVEFORMATEX,
+    };
+    use windows::Win32::System::Com::{IAgileObject, IAgileObject_Impl};
+
+    #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+    struct LoopbackCompletionHandler {
+        done: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl IAgileObject_Impl for LoopbackCompletionHandler_Impl {}
+
+    impl IActivateAudioInterfaceCompletionHandler_Impl for LoopbackCompletionHandler_Impl {
+        fn ActivateCompleted(
+            &self,
+            _activateoperation: Option<&IActivateAudioInterfaceAsyncOperation>,
+        ) -> windows::core::Result<()> {
+            let (lock, cv) = &*self.done;
+            if let Ok(mut ready) = lock.lock() {
+                *ready = true;
+                cv.notify_all();
+            }
+            Ok(())
+        }
+    }
+
+    #[repr(C)]
+    struct BlobPropVariant {
+        vt: u16,
+        reserved1: u16,
+        reserved2: u16,
+        reserved3: u16,
+        cb_size: u32,
+        #[cfg(target_pointer_width = "64")]
+        _pad: u32,
+        p_blob_data: *mut u8,
+    }
+
+    const VT_BLOB: u16 = 65;
+
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: std::process::id(),
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+
+    let propvar = BlobPropVariant {
+        vt: VT_BLOB,
+        reserved1: 0,
+        reserved2: 0,
+        reserved3: 0,
+        cb_size: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+        #[cfg(target_pointer_width = "64")]
+        _pad: 0,
+        p_blob_data: (&mut params as *mut AUDIOCLIENT_ACTIVATION_PARAMS).cast::<u8>(),
+    };
+
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let handler: IActivateAudioInterfaceCompletionHandler = LoopbackCompletionHandler {
+        done: Arc::clone(&done),
+    }
+    .into();
+
+    let op = ActivateAudioInterfaceAsync(
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        &IAudioClient::IID,
+        Some((&propvar as *const BlobPropVariant).cast::<PROPVARIANT>()),
+        &handler,
+    )
+    .map_err(|_| ())?;
+
+    {
+        let (lock, cv) = &*done;
+        let mut ready = lock.lock().map_err(|_| ())?;
+        if !*ready {
+            let (guard, _) = cv
+                .wait_timeout_while(ready, Duration::from_secs(2), |r| !*r)
+                .map_err(|_| ())?;
+            ready = guard;
+        }
+        if !*ready {
+            return Err(());
+        }
+    }
+
+    let mut activate_hr = HRESULT(0);
+    let mut activated_unk = None;
+    op.GetActivateResult(&mut activate_hr, &mut activated_unk)
+        .map_err(|_| ())?;
+    if activate_hr.is_err() {
+        return Err(());
+    }
+    let client: IAudioClient = activated_unk.ok_or(())?.cast().map_err(|_| ())?;
+
+    // Process loopback virtual device requires an explicit capture format (GetMixFormat returns E_NOTIMPL).
+    const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 3;
+    let wfx = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
+        nChannels: 2,
+        nSamplesPerSec: 48_000,
+        nAvgBytesPerSec: 48_000 * 8,
+        nBlockAlign: 8,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    };
+    client
+        .Initialize(
+            windows::Win32::Media::Audio::AUDCLNT_SHAREMODE_SHARED,
+            windows::Win32::Media::Audio::AUDCLNT_STREAMFLAGS_LOOPBACK,
+            200_000,
+            0,
+            &wfx,
+            None,
+        )
+        .map_err(|_| ())?;
+
+    Ok((client, wfx.nBlockAlign as usize, wfx.wBitsPerSample))
+}
+
+#[cfg(windows)]
 unsafe fn run_wasapi_session(
     control: &Arc<(Mutex<CaptureControl>, Condvar)>,
     bars: &Arc<Mutex<Vec<f32>>>,
@@ -213,26 +345,32 @@ unsafe fn run_wasapi_session(
     };
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
-    let enumerator: IMMDeviceEnumerator =
-        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| ())?;
-    let device = enumerator
-        .GetDefaultAudioEndpoint(eRender, eConsole)
-        .map_err(|_| ())?;
-    let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|_| ())?;
-    let mix_fmt_ptr: *mut WAVEFORMATEX = audio_client.GetMixFormat().map_err(|_| ())?;
-    let block_align = (*mix_fmt_ptr).nBlockAlign.max(4) as usize;
-    let bits = (*mix_fmt_ptr).wBitsPerSample;
+    let (audio_client, block_align, bits) =
+        if let Ok(proc_client) = activate_process_excluding_loopback_client() {
+            proc_client
+        } else {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| ())?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .map_err(|_| ())?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|_| ())?;
+            let mix_fmt_ptr: *mut WAVEFORMATEX = client.GetMixFormat().map_err(|_| ())?;
+            let align = (*mix_fmt_ptr).nBlockAlign.max(4) as usize;
+            let sample_bits = (*mix_fmt_ptr).wBitsPerSample;
 
-    let init_res = audio_client.Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK,
-        200_000,
-        0,
-        mix_fmt_ptr,
-        None,
-    );
-    CoTaskMemFree(Some(mix_fmt_ptr as *const _));
-    init_res.map_err(|_| ())?;
+            let init_res = client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                200_000,
+                0,
+                mix_fmt_ptr,
+                None,
+            );
+            CoTaskMemFree(Some(mix_fmt_ptr as *const _));
+            init_res.map_err(|_| ())?;
+            (client, align, sample_bits)
+        };
 
     let capture: IAudioCaptureClient = audio_client.GetService().map_err(|_| ())?;
     audio_client.Start().map_err(|_| ())?;
@@ -323,5 +461,36 @@ mod tests {
         let bars = compute_spectrum_bars(&sine);
         assert_eq!(bars.len(), NUM_BARS);
         assert!(bars.iter().any(|&v| v > 0.25));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_loopback_activation_params_layout() {
+        use windows::Win32::Media::Audio::{
+            AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+            AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+        };
+        let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: 1234,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        };
+        assert_eq!(
+            params.ActivationType,
+            AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
+        );
+        unsafe {
+            assert_eq!(params.Anonymous.ProcessLoopbackParams.TargetProcessId, 1234);
+            assert_eq!(
+                params.Anonymous.ProcessLoopbackParams.ProcessLoopbackMode,
+                PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+            );
+        }
+        assert!(std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() >= 12);
     }
 }

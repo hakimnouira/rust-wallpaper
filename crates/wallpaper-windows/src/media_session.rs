@@ -100,6 +100,63 @@ impl Drop for MediaSessionMonitor {
     }
 }
 
+/// Returns `true` when a GSMTC `SourceAppUserModelId` belongs to RustWallpaper or its
+/// embedded wallpaper players (`mpv.exe`, `wallpaper-daemon.exe`, etc.), so the Media
+/// Now Playing widget ignores wallpaper audio.
+pub fn is_wallpaper_media_session(app_id: &str) -> bool {
+    let lower = app_id.to_ascii_lowercase();
+    lower.contains("mpv")
+        || lower.contains("rustwallpaper")
+        || lower.contains("wallpaper-daemon")
+        || lower.contains("wallpaper_daemon")
+        || lower.contains("wallpaper-ui")
+}
+
+#[cfg(windows)]
+fn select_user_media_session(
+    mgr: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+) -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+
+    if let Ok(current) = mgr.GetCurrentSession() {
+        let app_id = current
+            .SourceAppUserModelId()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        if !is_wallpaper_media_session(&app_id) {
+            return Some(current);
+        }
+    }
+
+    let sessions = mgr.GetSessions().ok()?;
+    let count = sessions.Size().ok()?;
+    let mut fallback = None;
+    for i in 0..count {
+        let Ok(session) = sessions.GetAt(i) else {
+            continue;
+        };
+        let app_id = session
+            .SourceAppUserModelId()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        if is_wallpaper_media_session(&app_id) {
+            continue;
+        }
+        let is_playing = session
+            .GetPlaybackInfo()
+            .and_then(|p| p.PlaybackStatus())
+            .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+            .unwrap_or(false);
+        if is_playing {
+            return Some(session);
+        }
+        if fallback.is_none() {
+            fallback = Some(session);
+        }
+    }
+    fallback
+}
+
 #[cfg(windows)]
 fn friendly_app_name(raw_id: &str) -> String {
     let lower = raw_id.to_ascii_lowercase();
@@ -169,7 +226,7 @@ fn run_media_loop(
         }
 
         if let (Some(act), Some(mgr)) = (action.as_deref(), manager.as_ref()) {
-            if let Ok(session) = mgr.GetCurrentSession() {
+            if let Some(session) = select_user_media_session(mgr) {
                 match act {
                     "play_pause" => {
                         if let Ok(op) = session.TryTogglePlayPauseAsync() {
@@ -202,7 +259,7 @@ fn run_media_loop(
         if enabled {
             let mut next_snap = MediaSessionSnapshot::default();
             if let Some(mgr) = manager.as_ref() {
-                if let Ok(session) = mgr.GetCurrentSession() {
+                if let Some(session) = select_user_media_session(mgr) {
                     let app_id = session
                         .SourceAppUserModelId()
                         .map(|s| s.to_string_lossy())
@@ -357,4 +414,24 @@ fn run_media_loop(
     _state: Arc<(Mutex<MediaControlState>, Condvar)>,
     _snapshot: Arc<Mutex<MediaSessionSnapshot>>,
 ) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_wallpaper_media_session;
+
+    #[test]
+    fn filters_wallpaper_player_sessions_and_keeps_user_apps() {
+        assert!(is_wallpaper_media_session("mpv.exe"));
+        assert!(is_wallpaper_media_session(
+            "C:\\Program Files\\mpv\\mpv.exe"
+        ));
+        assert!(is_wallpaper_media_session("RustWallpaper.exe"));
+        assert!(is_wallpaper_media_session("wallpaper-daemon.exe"));
+        assert!(!is_wallpaper_media_session("Spotify.exe"));
+        assert!(!is_wallpaper_media_session("Brave"));
+        assert!(!is_wallpaper_media_session("Chrome"));
+        assert!(!is_wallpaper_media_session("msedge.exe"));
+        assert!(!is_wallpaper_media_session("vlc.exe"));
+    }
 }

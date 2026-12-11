@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "flate2",
@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-daemon"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "image",
@@ -2756,7 +2756,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-installer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "eframe",
  "image",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-protocol"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "eframe",
  "image",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-windows"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -2811,6 +2811,7 @@ dependencies = [
  "uuid",
  "wallpaper-core",
  "windows 0.58.0",
+ "windows-core 0.58.0",
 ]
 
 [[package]]

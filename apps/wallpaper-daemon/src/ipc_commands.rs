@@ -638,14 +638,25 @@ pub(super) fn dispatch_ipc(
             match library.import_video(&import_path, import_title.as_deref(), None) {
                 Ok(wallpaper) => {
                     info!(wallpaper_id = %wallpaper.id, source = %import_path, "Wallpaper imported through IPC");
-                    if let Err(error) = pipeline.submit(wallpaper.id, PathBuf::from(&import_path)) {
-                        let message = error.to_string();
-                        let _ = library.set_processing_state(
-                            wallpaper.id,
-                            wallpaper_core::ProcessingStatus::Failed,
-                            Some(&message),
-                        );
-                        return failure(ErrorCode::RuntimeFailure, message);
+                    let already_ready = wallpaper.metadata.processing_state
+                        == wallpaper_core::ProcessingStatus::Completed
+                        && wallpaper
+                            .metadata
+                            .thumbnail_path
+                            .as_deref()
+                            .is_some_and(|p| std::path::Path::new(p).is_file());
+                    if !already_ready {
+                        if let Err(error) =
+                            pipeline.submit(wallpaper.id, PathBuf::from(&import_path))
+                        {
+                            let message = error.to_string();
+                            let _ = library.set_processing_state(
+                                wallpaper.id,
+                                wallpaper_core::ProcessingStatus::Failed,
+                                Some(&message),
+                            );
+                            return failure(ErrorCode::RuntimeFailure, message);
+                        }
                     }
                     Response::Accepted
                 }

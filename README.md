@@ -25,20 +25,24 @@
 
 <div align="center">
 
-### Minimalist Command Library & Active Displays
+### Minimalist Command Library, Per-Monitor Assignment & Active Displays
 ![RustWallpaper Library](docs/screenshots/02_library.png)
 
 </div>
 
 <br/>
 
-| ◈ Engine Overview & Diagnostics | 🎨 Live UI Theming & Appearance |
+| ◈ Engine Overview & Diagnostics | ▣ Per-Monitor Wallpaper Picker & Topology |
 |:---:|:---:|
-| ![Overview](docs/screenshots/01_overview.png) | ![Appearance](docs/screenshots/05_appearance.png) |
+| ![Overview](docs/screenshots/01_overview.png) | ![Monitors](docs/screenshots/04_monitors.png) |
 
-| ▣ Display Topology & Assignment | ⚙️ Performance & Engine Tuning |
+| 🕒 10 Live-Resizable Desktop Widgets | 🌐 Zero-RAM Browse Site Launcher |
 |:---:|:---:|
-| ![Monitors](docs/screenshots/04_monitors.png) | ![Settings](docs/screenshots/06_settings.png) |
+| ![Widgets](docs/screenshots/07_widgets.png) | ![Browse](docs/screenshots/03_browse.png) |
+
+| 🎨 Live UI Theming & Appearance | ⚙️ Resource Usage, Memory Trim & Settings |
+|:---:|:---:|
+| ![Appearance](docs/screenshots/05_appearance.png) | ![Settings](docs/screenshots/06_settings.png) |
 
 ---
 
@@ -49,7 +53,10 @@
 - Preserves full icon interactivity, desktop selection rectangles, context menus, and multi-monitor coordinates.
 - Automatic recovery when Windows Explorer restarts or monitor resolutions change.
 
-### 🕒 10-Widget Native Desktop Suite, Native `IDesktopWallpaper` & Storage Cleanup (`v1.0.0`)
+### 🕒 10-Widget Native Desktop Suite, Per-Monitor Customization, Deduplication & Storage Cleanup (`v1.0.1`)
+- **Automatic Library Deduplication & Clean Title Truncation:** Importing an already-known file reuses its existing library entry without duplicates (preserving favorites and upgrading bare numeric stems to descriptive titles), legacy duplicates are merged automatically on startup, and long web-scraped titles are cleanly ellipsized with full-title hover tooltips.
+- **Per-Monitor Customization (`Monitor 1` vs `Monitor 2`):** Assign completely different wallpapers to each screen via the **Assign Target** pill bar and **`M1`/`M2` hover pills** in Library, or pick directly from the inline **Wallpaper** dropdown and mini-preview on every display card in **Monitors**.
+- **Wallpaper-Audio-Free Widgets:** The **Audio Visualizer** uses Windows WASAPI process-tree exclusion (`PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`) and **Media Now Playing** filters out embedded `mpv.exe` / daemon sessions — so widgets react only to your music/browser/game audio, never wallpaper loops.
 - **Zero-RAM `Browse` Site Launcher:** Dedicated **Browse** tab listing verified extension-ready sources (**DesktopHut**, **MotionBGs**, **MyLiveWallpapers**, **MoeWalls**, **Wallhaven**, **Pixabay**, and **VSThemes Icon Packs**) — opens your default browser (or isolated extension browser) with **0 MB** embedded WebView overhead.
 - **Fast Cold Boot & Safe Storage Cleanup:** Parallel daemon boot, deferred extension registration check, lazy disk/network/GPU telemetry, and immediate `--tray` working-set trim (`8.72 MB` daemon / `31.42 MB` `--tray` UI), plus 1-click **Clean Temp & Orphaned Files** in Settings to purge unreferenced downloads, orphaned thumbnails, stale streams, and old logs without touching active library wallpapers.
 - **10 Native Floating Widgets (Live Resizable & Customizable):** `Clock & Date`, `System Monitor`, `Weather`, `Uptime & Battery`, **Apple Music-style `Media Now Playing`** (adaptive album-art ambient glow, live GSMTC progress bar + click-to-seek, pure-Rust anti-aliased vector transport icons, animated 3-bar equalizer, and switchable **Expanded `388×152`** vs **Compact Dynamic Pill `336×74`**), `Audio Visualizer` (WASAPI loopback + 256-pt FFT in 24-bar or circular radial mode), `Mini Calendar`, `Quick Notes & To-Do`, `Pomodoro Focus Timer`, and `Drives & Network Sparkline`. Drag any unlocked widget to move, drag its bottom-right corner grip or scroll the mouse wheel to resize live (`0.50×–2.50×`), or customize exact `X`/`Y`, `S`/`M`/`L`/`XL` presets, opacity, and accent color swatches in the Widgets tab.
@@ -138,13 +145,13 @@ graph TD
 
 ### Option 1: One-Click Windows Installer (Recommended)
 
-1. Download [**`RustWallpaper-1.0.0-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.0/RustWallpaper-1.0.0-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v1.0.0).
-2. Double-click `RustWallpaper-1.0.0-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard (automatically installs MPV, FFmpeg, and the unpacked/registered browser extension).
+1. Download [**`RustWallpaper-1.0.1-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.1/RustWallpaper-1.0.1-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v1.0.1).
+2. Double-click `RustWallpaper-1.0.1-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard (automatically installs MPV, FFmpeg, and the unpacked/registered browser extension).
 3. Launch **Rust Wallpaper** from your Start Menu or Desktop shortcut!
 
 ### Option 2: Portable Mode
 
-Download and extract [**`RustWallpaper-1.0.0-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.0/RustWallpaper-1.0.0-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
+Download and extract [**`RustWallpaper-1.0.1-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.1/RustWallpaper-1.0.1-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
 
 ---
 

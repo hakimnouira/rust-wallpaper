@@ -185,6 +185,72 @@ mod desktop {
     const MAX_TEXTURE_CACHE_BYTES: usize = 32 * 1024 * 1024; // 32 MB
     const TARGET_TEXTURE_CACHE_BYTES: usize = 24 * 1024 * 1024; // 24 MB low watermark
 
+    pub(crate) fn compact_wallpaper_title(raw: &str, max_chars: usize) -> String {
+        let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let trimmed = collapsed.trim();
+        let cleaned = [" | ", " – Free ", " - Free "]
+            .iter()
+            .filter_map(|sep| trimmed.split(sep).next())
+            .map(str::trim)
+            .find(|prefix| prefix.chars().count() >= 8 && prefix.len() < trimmed.len())
+            .unwrap_or(trimmed);
+        if max_chars == 0 {
+            return String::new();
+        }
+        let count = cleaned.chars().count();
+        if count <= max_chars {
+            cleaned.to_string()
+        } else if max_chars == 1 {
+            "…".to_string()
+        } else {
+            let mut out: String = cleaned.chars().take(max_chars - 1).collect();
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push('…');
+            out
+        }
+    }
+
+    pub(crate) fn compact_source_filename(source: &str, max_chars: usize) -> String {
+        let file = std::path::Path::new(source)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(source);
+        compact_wallpaper_title(file, max_chars)
+    }
+
+    struct ScreenshotRunner {
+        out_dir: std::path::PathBuf,
+        started_at: Instant,
+        step_idx: usize,
+        frames_on_step: u32,
+        waiting_event: bool,
+    }
+
+    impl ScreenshotRunner {
+        const STEPS: &'static [(Page, &'static str)] = &[
+            (Page::Overview, "01_overview.png"),
+            (Page::Library, "02_library.png"),
+            (Page::Browse, "03_browse.png"),
+            (Page::Monitors, "04_monitors.png"),
+            (Page::Appearance, "05_appearance.png"),
+            (Page::Settings, "06_settings.png"),
+            (Page::Widgets, "07_widgets.png"),
+        ];
+
+        fn new(out_dir: std::path::PathBuf) -> Self {
+            let _ = std::fs::create_dir_all(&out_dir);
+            Self {
+                out_dir,
+                started_at: Instant::now(),
+                step_idx: 0,
+                frames_on_step: 0,
+                waiting_event: false,
+            }
+        }
+    }
+
     struct DesktopApp {
         snapshot: Arc<Mutex<Arc<Snapshot>>>,
         commands: mpsc::Sender<Command>,
@@ -248,6 +314,7 @@ mod desktop {
         pub(crate) hotkey_icons_char: String,
         pub(crate) browse_category: browse::BrowseCategory,
         pub(crate) browse_use_isolated: bool,
+        screenshot_runner: Option<ScreenshotRunner>,
     }
 
     impl DesktopApp {
@@ -262,6 +329,7 @@ mod desktop {
             visibility_flag: Arc<AtomicBool>,
             shutdown_flag: Arc<AtomicBool>,
             restore_icons_on_exit_flag: Arc<AtomicBool>,
+            capture_screenshots: Option<std::path::PathBuf>,
         ) -> Self {
             let (download_tx, download_rx) = mpsc::channel();
 
@@ -413,6 +481,69 @@ mod desktop {
                 hotkey_icons_char: prefs.hotkey_icons_char,
                 browse_category: browse::BrowseCategory::All,
                 browse_use_isolated: false,
+                screenshot_runner: capture_screenshots.map(ScreenshotRunner::new),
+            }
+        }
+
+        fn tick_screenshot_runner(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+            let Some(ref mut runner) = self.screenshot_runner else {
+                return;
+            };
+            ctx.request_repaint_after(Duration::from_millis(33));
+
+            if runner.step_idx >= ScreenshotRunner::STEPS.len() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+
+            let ready = (snapshot.connected && !snapshot.wallpapers.is_empty())
+                || runner.started_at.elapsed() >= Duration::from_secs(6);
+            if !ready {
+                return;
+            }
+
+            let (target_page, filename) = ScreenshotRunner::STEPS[runner.step_idx];
+            if self.page != target_page {
+                self.page = target_page;
+                runner.frames_on_step = 0;
+                runner.waiting_event = false;
+                return;
+            }
+
+            if runner.waiting_event {
+                let captured = ctx.input(|i| {
+                    i.raw.events.iter().find_map(|ev| {
+                        if let egui::Event::Screenshot { image, .. } = ev {
+                            Some(image.clone())
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some(color_img) = captured {
+                    let [w, h] = color_img.size;
+                    let rgba: Vec<u8> =
+                        color_img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                        let out_path = runner.out_dir.join(filename);
+                        let _ = buf.save_with_format(&out_path, image::ImageFormat::Png);
+                    }
+                    runner.waiting_event = false;
+                    runner.frames_on_step = 0;
+                    runner.step_idx += 1;
+                    if runner.step_idx < ScreenshotRunner::STEPS.len() {
+                        self.page = ScreenshotRunner::STEPS[runner.step_idx].0;
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                return;
+            }
+
+            runner.frames_on_step += 1;
+            if runner.frames_on_step >= 25 {
+                runner.waiting_event = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             }
         }
 
@@ -1550,6 +1681,7 @@ mod desktop {
 
             // Keep GPU texture memory bounded and retain only thumbnails used by this frame.
             self.prune_texture_cache();
+            self.tick_screenshot_runner(ctx, &snapshot);
 
             // Drag-and-drop overlay indicator
             if has_hover_files {
@@ -1952,9 +2084,13 @@ mod desktop {
         ctx.set_fonts(fonts);
     }
 
-    pub fn run(start_hidden: bool) -> eframe::Result<()> {
+    pub fn run(
+        start_hidden: bool,
+        capture_screenshots: Option<std::path::PathBuf>,
+    ) -> eframe::Result<()> {
         wallpaper_daemon::logging::init("ui", true);
-        tracing::info!(start_hidden, "Rust Wallpaper UI starting");
+        let screenshot_mode = capture_screenshots.is_some();
+        tracing::info!(start_hidden, screenshot_mode, "Rust Wallpaper UI starting");
         let theme = UiTheme::load();
         let prefs = UiPrefs::load();
         let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
@@ -1984,13 +2120,17 @@ mod desktop {
             });
 
         let mut viewport = egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 760.0])
+            .with_inner_size(if screenshot_mode {
+                [1280.0, 800.0]
+            } else {
+                [1180.0, 760.0]
+            })
             .with_min_inner_size([860.0, 560.0])
             // Start fully on the primary monitor; a saved/resized position can
             // otherwise leave the panel partly off-screen after a restart.
             .with_position([60.0, 60.0])
             .with_title("Rust Wallpaper")
-            .with_visible(!start_hidden);
+            .with_visible(!start_hidden || screenshot_mode);
 
         if let Some(icon) = icon_data {
             viewport = viewport.with_icon(icon);
@@ -2010,24 +2150,28 @@ mod desktop {
                 let tray_quit_flag = shutdown_flag.clone();
                 let tray_restore_flag = restore_icons_on_exit_flag.clone();
                 let app_restore_flag = restore_icons_on_exit_flag.clone();
-                let tray_icon = crate::tray::TrayIcon::start(
-                    cc.egui_ctx.clone(),
-                    tray_tx,
-                    tray_shutdown_flag,
-                    Arc::new(move || {
-                        let restore = tray_restore_flag.load(Ordering::Relaxed);
-                        initiate_full_shutdown(&tray_quit_flag, None, restore);
-                    }),
-                    &prefs.hotkey_next_char,
-                    &prefs.hotkey_pause_char,
-                    &prefs.hotkey_mute_char,
-                    &prefs.hotkey_icons_char,
-                )
-                .map_err(|error| {
-                    tracing::warn!(%error, "Could not create notification-area icon");
-                    error
-                })
-                .ok();
+                let tray_icon = if screenshot_mode {
+                    None
+                } else {
+                    crate::tray::TrayIcon::start(
+                        cc.egui_ctx.clone(),
+                        tray_tx,
+                        tray_shutdown_flag,
+                        Arc::new(move || {
+                            let restore = tray_restore_flag.load(Ordering::Relaxed);
+                            initiate_full_shutdown(&tray_quit_flag, None, restore);
+                        }),
+                        &prefs.hotkey_next_char,
+                        &prefs.hotkey_pause_char,
+                        &prefs.hotkey_mute_char,
+                        &prefs.hotkey_icons_char,
+                    )
+                    .map_err(|error| {
+                        tracing::warn!(%error, "Could not create notification-area icon");
+                        error
+                    })
+                    .ok()
+                };
                 Ok(Box::new(DesktopApp::new(
                     snapshot,
                     commands,
@@ -2038,6 +2182,7 @@ mod desktop {
                     visibility,
                     shutdown_flag,
                     app_restore_flag,
+                    capture_screenshots,
                 )))
             }),
         );
@@ -2101,22 +2246,35 @@ fn main() -> eframe::Result<()> {
         println!("  --help, -h     Print this help message");
         return Ok(());
     }
-    let _ui_guard = match wallpaper_windows::SingleInstanceGuard::acquire_ui() {
-        Ok(Some(guard)) => guard,
-        Ok(None) => {
-            if !wallpaper_windows::focus_existing_ui_window() {
-                eprintln!("Rust Wallpaper is already running, but its window could not be found.");
+    let capture_screenshots = args
+        .iter()
+        .position(|a| a == "--capture-screenshots")
+        .and_then(|pos| args.get(pos + 1))
+        .map(std::path::PathBuf::from);
+
+    let _ui_guard = if capture_screenshots.is_some() {
+        None
+    } else {
+        match wallpaper_windows::SingleInstanceGuard::acquire_ui() {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => {
+                if !wallpaper_windows::focus_existing_ui_window() {
+                    eprintln!(
+                        "Rust Wallpaper is already running, but its window could not be found."
+                    );
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
-        Err(error) => {
-            eprintln!("Could not acquire the UI single-instance lock: {error}");
-            return Ok(());
+            Err(error) => {
+                eprintln!("Could not acquire the UI single-instance lock: {error}");
+                return Ok(());
+            }
         }
     };
     let start_hidden = args
         .iter()
-        .any(|arg| arg == "--tray" || arg == "--minimized");
+        .any(|arg| arg == "--tray" || arg == "--minimized")
+        && capture_screenshots.is_none();
     if let Some(pos) = args.iter().position(|arg| arg == "--startup-delay") {
         if let Some(secs) = args.get(pos + 1).and_then(|s| s.parse::<u64>().ok()) {
             let clamped = secs.min(30);
@@ -2125,7 +2283,27 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
-    desktop::run(start_hidden)
+    desktop::run(start_hidden, capture_screenshots)
+}
+
+#[cfg(all(windows, test))]
+mod ui_helper_tests {
+    #[test]
+    fn compact_wallpaper_title_strips_seo_and_truncates_unicode() {
+        let seo = "Peeking Black Cat (Interactive) Live Wallpaper – Free Animated Desktop Background | Live Wallpapers for PC: 25,915+ Free 4K";
+        assert_eq!(
+            super::desktop::compact_wallpaper_title(seo, 28),
+            "Peeking Black Cat (Interact…"
+        );
+        assert_eq!(
+            super::desktop::compact_wallpaper_title("Short Title", 28),
+            "Short Title"
+        );
+        assert_eq!(
+            super::desktop::compact_wallpaper_title("Midnight Lady Carlotta - Wuthering Waves", 22),
+            "Midnight Lady Carlott…"
+        );
+    }
 }
 
 #[cfg(not(windows))]

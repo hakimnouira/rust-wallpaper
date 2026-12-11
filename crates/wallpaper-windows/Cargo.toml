@@ -18,3 +18,4 @@ wallpaper-core = { path = "../wallpaper-core" }
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+windows-core = "0.58"

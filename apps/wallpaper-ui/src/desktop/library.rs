@@ -187,12 +187,9 @@ impl DesktopApp {
                                     None => (egui::Color32::from_rgb(120, 128, 145), "Idle"),
                                 };
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&item.title).size(13.0).strong(),
-                                        )
-                                        .truncate(),
-                                    );
+                                    let short_title = compact_wallpaper_title(&item.title, 22);
+                                    ui.label(egui::RichText::new(&short_title).size(13.0).strong())
+                                        .on_hover_text(&item.title);
                                     ui.colored_label(
                                         dot_col,
                                         egui::RichText::new(format!("· {state_label}")).size(11.5),
@@ -277,6 +274,35 @@ impl DesktopApp {
     pub(super) fn render_library(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         if self.library_subtab == LibrarySubtab::Wallpapers {
             self.render_active_displays_strip(ui, snapshot);
+            if snapshot.monitors.len() > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.small("Assign Target:");
+                    if ui
+                        .selectable_label(self.selected_monitor.is_none(), "All Displays")
+                        .clicked()
+                    {
+                        self.selected_monitor = None;
+                    }
+                    for (idx, mon) in snapshot.monitors.iter().enumerate() {
+                        let clean = mon.device_name.trim_start_matches(r"\\.\");
+                        let label = if mon.is_primary {
+                            format!("Monitor {} ({clean} · Primary)", idx + 1)
+                        } else {
+                            format!("Monitor {} ({clean})", idx + 1)
+                        };
+                        let active =
+                            self.selected_monitor.as_deref() == Some(mon.device_name.as_str());
+                        if ui.selectable_label(active, label).clicked() {
+                            self.selected_monitor = Some(mon.device_name.clone());
+                        }
+                    }
+                    let is_span = self.selected_monitor.as_deref() == Some(r"\\.\SPAN");
+                    if ui.selectable_label(is_span, "Panoramic Span").clicked() {
+                        self.selected_monitor = Some(r"\\.\SPAN".to_string());
+                    }
+                });
+                ui.add_space(4.0);
+            }
         }
 
         // Sleek Subtab & Filter Strip
@@ -630,7 +656,7 @@ impl DesktopApp {
         }
 
         // Virtualized Viewport Rendering
-        let mut assign_req = None;
+        let mut assign_req: Option<(WallpaperId, Option<String>)> = None;
         let mut select_req: Option<Option<WallpaperId>> = None;
         let mut retry_req = None;
         let mut remove_prompt_req: Option<(WallpaperId, String)> = None;
@@ -726,12 +752,12 @@ impl DesktopApp {
                             let inspector_playing =
                                 wallpaper_playing_monitors(snapshot, wp.source());
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(wp.title()).strong().size(14.0),
-                                    )
-                                    .wrap(),
-                                );
+                                ui.label(
+                                    egui::RichText::new(compact_wallpaper_title(wp.title(), 54))
+                                        .strong()
+                                        .size(14.0),
+                                )
+                                .on_hover_text(wp.title());
                             });
                             ui.horizontal(|ui| {
                                 let fav_label = if wp.metadata.is_favorite {
@@ -755,8 +781,21 @@ impl DesktopApp {
 
                             ui.add_space(6.0);
                             // Primary Apply Button
+                            let target_label = match self.selected_monitor.as_deref() {
+                                Some(r"\\.\SPAN") => "▶  Set Panoramic Span".to_string(),
+                                Some(dev) => {
+                                    let idx_label = snapshot
+                                        .monitors
+                                        .iter()
+                                        .position(|m| m.device_name == dev)
+                                        .map(|i| format!("Monitor {} ({})", i + 1, dev.trim_start_matches(r"\\.\")))
+                                        .unwrap_or_else(|| dev.trim_start_matches(r"\\.\").to_string());
+                                    format!("▶  Set on {idx_label}")
+                                }
+                                None => "▶  Set on All Displays".to_string(),
+                            };
                             let apply_btn = egui::Button::new(
-                                egui::RichText::new("▶  Set as Desktop Wallpaper")
+                                egui::RichText::new(target_label)
                                     .strong()
                                     .size(13.5)
                                     .color(egui::Color32::WHITE),
@@ -768,24 +807,26 @@ impl DesktopApp {
                                 .add_sized(egui::vec2(ui.available_width(), 36.0), apply_btn)
                                 .clicked()
                             {
-                                assign_req = Some(wp.id);
+                                assign_req = Some((wp.id, self.selected_monitor.clone()));
                             }
 
                             if snapshot.monitors.len() > 1 {
                                 ui.add_space(4.0);
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.small("Apply to screen:");
-                                    for mon in &snapshot.monitors {
+                                    ui.small("Quick assign:");
+                                    for (idx, mon) in snapshot.monitors.iter().enumerate() {
                                         let is_sel = self.selected_monitor.as_deref()
                                             == Some(&mon.device_name);
+                                        let clean = mon.device_name.trim_start_matches(r"\\.\");
                                         let label = if mon.is_primary {
-                                            format!("🖥 {} (Primary)", mon.device_name)
+                                            format!("🖥 M{} · {clean} (Primary)", idx + 1)
                                         } else {
-                                            format!("🖥 {}", mon.device_name)
+                                            format!("🖥 M{} · {clean}", idx + 1)
                                         };
                                         if ui.selectable_label(is_sel, label).clicked() {
                                             self.selected_monitor = Some(mon.device_name.clone());
-                                            assign_req = Some(wp.id);
+                                            assign_req =
+                                                Some((wp.id, Some(mon.device_name.clone())));
                                         }
                                     }
                                 });
@@ -1168,7 +1209,11 @@ impl DesktopApp {
                                                     !wallpaper.metadata.is_favorite,
                                                 ));
                                             }
-                                            ui.strong(wallpaper.title());
+                                            ui.strong(compact_wallpaper_title(
+                                                wallpaper.title(),
+                                                36,
+                                            ))
+                                            .on_hover_text(wallpaper.title());
                                             let row_playing = wallpaper_playing_monitors(
                                                 snapshot,
                                                 wallpaper.source(),
@@ -1217,7 +1262,8 @@ impl DesktopApp {
                                                 );
                                             }
                                         });
-                                        ui.small(wallpaper.source());
+                                        ui.small(compact_source_filename(wallpaper.source(), 44))
+                                            .on_hover_text(wallpaper.source());
                                     });
 
                                     // Actions on the right
@@ -1231,7 +1277,37 @@ impl DesktopApp {
                                                 )
                                                 .clicked()
                                             {
-                                                assign_req = Some(wallpaper.id);
+                                                assign_req = Some((
+                                                    wallpaper.id,
+                                                    self.selected_monitor.clone(),
+                                                ));
+                                            }
+                                            if snapshot.monitors.len() > 1 {
+                                                for (m_idx, mon) in
+                                                    snapshot.monitors.iter().take(3).enumerate()
+                                                {
+                                                    if ui
+                                                        .add_enabled(
+                                                            snapshot.connected,
+                                                            egui::Button::new(format!(
+                                                                "M{}",
+                                                                m_idx + 1
+                                                            )),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "Set on Monitor {} ({})",
+                                                            m_idx + 1,
+                                                            mon.device_name
+                                                                .trim_start_matches(r"\\.\")
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        assign_req = Some((
+                                                            wallpaper.id,
+                                                            Some(mon.device_name.clone()),
+                                                        ));
+                                                    }
+                                                }
                                             }
                                             if ui.selectable_label(is_current, "Details").clicked()
                                             {
@@ -1329,21 +1405,32 @@ impl DesktopApp {
                                     // Context menu (Right-click)
                                     response.context_menu(|ui| {
                                         if ui.button("Set as Wallpaper").clicked() {
-                                            assign_req = Some(wallpaper.id);
+                                            assign_req =
+                                                Some((wallpaper.id, self.selected_monitor.clone()));
                                             ui.close_menu();
                                         }
                                         if snapshot.monitors.len() > 1 {
                                             ui.menu_button("Set on Specific Monitor…", |ui| {
-                                                for mon in &snapshot.monitors {
+                                                for (m_idx, mon) in
+                                                    snapshot.monitors.iter().enumerate()
+                                                {
+                                                    let clean =
+                                                        mon.device_name.trim_start_matches(r"\\.\");
                                                     let label = if mon.is_primary {
-                                                        format!("{} (Primary)", mon.device_name)
+                                                        format!(
+                                                            "Monitor {} ({clean} · Primary)",
+                                                            m_idx + 1
+                                                        )
                                                     } else {
-                                                        mon.device_name.clone()
+                                                        format!("Monitor {} ({clean})", m_idx + 1)
                                                     };
                                                     if ui.button(label).clicked() {
                                                         self.selected_monitor =
                                                             Some(mon.device_name.clone());
-                                                        assign_req = Some(wallpaper.id);
+                                                        assign_req = Some((
+                                                            wallpaper.id,
+                                                            Some(mon.device_name.clone()),
+                                                        ));
                                                         ui.close_menu();
                                                     }
                                                 }
@@ -1456,10 +1543,10 @@ impl DesktopApp {
                                         ),
                                     );
 
-                                    // Flicker-free hover Apply pill button in bottom-right of thumbnail
+                                    // Flicker-free hover Apply + per-monitor M1/M2 quick-assign pills
                                     let mut apply_btn_clicked = false;
                                     if card_hovered {
-                                        let btn_size = egui::vec2(64.0, 26.0);
+                                        let btn_size = egui::vec2(58.0, 26.0);
                                         let btn_rect = egui::Rect::from_min_size(
                                             thumb_rect.max - btn_size - egui::vec2(8.0, 8.0),
                                             btn_size,
@@ -1470,7 +1557,8 @@ impl DesktopApp {
                                             egui::Sense::click(),
                                         );
                                         if apply_btn_resp.clicked() {
-                                            assign_req = Some(wallpaper.id);
+                                            assign_req =
+                                                Some((wallpaper.id, self.selected_monitor.clone()));
                                             apply_btn_clicked = true;
                                         }
                                         let btn_fill = if apply_btn_resp.hovered() {
@@ -1495,11 +1583,77 @@ impl DesktopApp {
                                             egui::FontId::new(11.5, egui::FontFamily::Proportional),
                                             egui::Color32::WHITE,
                                         );
+
+                                        if snapshot.monitors.len() > 1 {
+                                            let pill_w = 30.0;
+                                            let pill_gap = 4.0;
+                                            let mon_count = snapshot.monitors.len().min(3);
+                                            for m_idx in 0..mon_count {
+                                                let mon = &snapshot.monitors[mon_count - 1 - m_idx];
+                                                let actual_idx = mon_count - 1 - m_idx;
+                                                let right_edge = btn_rect.min.x
+                                                    - 6.0
+                                                    - (m_idx as f32) * (pill_w + pill_gap);
+                                                let pill_rect = egui::Rect::from_min_size(
+                                                    egui::pos2(right_edge - pill_w, btn_rect.min.y),
+                                                    egui::vec2(pill_w, 26.0),
+                                                );
+                                                let pill_resp = ui.interact(
+                                                    pill_rect,
+                                                    ui.id().with((
+                                                        "card_mon_pill",
+                                                        wallpaper.id,
+                                                        actual_idx,
+                                                    )),
+                                                    egui::Sense::click(),
+                                                );
+                                                if pill_resp.clicked() {
+                                                    self.selected_monitor =
+                                                        Some(mon.device_name.clone());
+                                                    assign_req = Some((
+                                                        wallpaper.id,
+                                                        Some(mon.device_name.clone()),
+                                                    ));
+                                                    apply_btn_clicked = true;
+                                                }
+                                                let pill_fill = if pill_resp.hovered() {
+                                                    accent_color(&self.theme)
+                                                } else {
+                                                    egui::Color32::from_rgba_unmultiplied(
+                                                        15, 18, 28, 225,
+                                                    )
+                                                };
+                                                ui.painter().rect_filled(
+                                                    pill_rect,
+                                                    egui::Rounding::same(13.0),
+                                                    pill_fill,
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    pill_rect,
+                                                    egui::Rounding::same(13.0),
+                                                    egui::Stroke::new(
+                                                        1.0_f32,
+                                                        egui::Color32::from_rgb(75, 85, 110),
+                                                    ),
+                                                );
+                                                ui.painter().text(
+                                                    pill_rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    format!("M{}", actual_idx + 1),
+                                                    egui::FontId::new(
+                                                        10.5,
+                                                        egui::FontFamily::Proportional,
+                                                    ),
+                                                    egui::Color32::WHITE,
+                                                );
+                                            }
+                                        }
                                     }
 
                                     // Double-click: Instant Apply! Single-click: Open Inspector
                                     if response.double_clicked() {
-                                        assign_req = Some(wallpaper.id);
+                                        assign_req =
+                                            Some((wallpaper.id, self.selected_monitor.clone()));
                                     } else if response.clicked() && !apply_btn_clicked {
                                         select_req = Some(Some(wallpaper.id));
                                     }
@@ -1524,19 +1678,25 @@ impl DesktopApp {
                                         );
                                     }
 
-                                    // Clean single-line Title + Metadata below thumbnail
+                                    // Clean single-line Title + Metadata below thumbnail (strictly clipped to card)
                                     let title_pos = rect.min + egui::vec2(2.0, thumb_h + 7.0);
+                                    let max_title_chars =
+                                        ((card_width - 8.0) / 7.2).floor().clamp(14.0, 36.0)
+                                            as usize;
+                                    let display_title =
+                                        compact_wallpaper_title(wallpaper.title(), max_title_chars);
                                     let title_col = if self.theme.dark_mode {
                                         egui::Color32::from_rgb(243, 244, 246)
                                     } else {
                                         egui::Color32::from_rgb(15, 23, 42)
                                     };
-                                    let title_galley = ui.painter().layout_no_wrap(
-                                        wallpaper.title().to_string(),
+                                    let card_painter = ui.painter().with_clip_rect(rect);
+                                    let title_galley = card_painter.layout_no_wrap(
+                                        display_title,
                                         egui::FontId::new(13.5, egui::FontFamily::Proportional),
                                         title_col,
                                     );
-                                    ui.painter().galley(title_pos, title_galley, title_col);
+                                    card_painter.galley(title_pos, title_galley, title_col);
 
                                     let res_part = wallpaper
                                         .metadata
@@ -1559,16 +1719,19 @@ impl DesktopApp {
                                     } else {
                                         egui::Color32::from_rgb(138, 147, 166)
                                     };
-                                    let meta_galley = ui.painter().layout_no_wrap(
+                                    let meta_galley = card_painter.layout_no_wrap(
                                         meta_str,
                                         egui::FontId::new(11.5, egui::FontFamily::Proportional),
                                         meta_col,
                                     );
-                                    ui.painter().galley(
+                                    card_painter.galley(
                                         title_pos + egui::vec2(0.0, 18.0),
                                         meta_galley,
                                         meta_col,
                                     );
+                                    if wallpaper.title().chars().count() > max_title_chars {
+                                        response.on_hover_text(wallpaper.title());
+                                    }
                                 }
                             });
                             ui.add_space(spacing);
@@ -1587,11 +1750,11 @@ impl DesktopApp {
             }
         }
 
-        if let Some(id) = assign_req {
+        if let Some((id, target_mon)) = assign_req {
             self.send(
                 Command::ApplyWallpaper {
                     wallpaper_id: id,
-                    monitor: self.selected_monitor.clone(),
+                    monitor: target_mon,
                 },
                 "Wallpaper assignment requested…",
             );
