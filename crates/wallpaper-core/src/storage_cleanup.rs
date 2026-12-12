@@ -168,9 +168,36 @@ fn is_path_protected_locked(
         if pfiles.contains(&cand_norm) || pdirs.contains(&cand_norm) {
             return true;
         }
+        // Protect temporary `.part` download files belonging to a registered destination
+        // (e.g., `.<name>.<uuid>.part` or `<name>.part` in the same directory).
+        if is_part_file_for_registered(candidate, reg_path) {
+            return true;
+        }
         let _ = (&downloads_norm, &scenes_norm);
     }
     false
+}
+
+fn is_part_file_for_registered(candidate: &Path, registered: &Path) -> bool {
+    let Some(cand_name) = candidate.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(reg_name) = registered.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let cand_lower = cand_name.to_ascii_lowercase();
+    let reg_lower = reg_name.to_ascii_lowercase();
+    if !cand_lower.ends_with(".part") {
+        return false;
+    }
+    let same_parent = match (candidate.parent(), registered.parent()) {
+        (Some(cp), Some(rp)) => normalize_path_key(cp) == normalize_path_key(rp),
+        _ => false,
+    };
+    if !same_parent {
+        return false;
+    }
+    cand_lower == format!("{reg_lower}.part") || cand_lower.starts_with(&format!(".{reg_lower}."))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,8 +323,8 @@ pub fn inspect_and_clean_storage(
     )
 }
 
-#[cfg(test)]
-fn inspect_and_clean_storage_with_grace(
+#[doc(hidden)]
+pub fn inspect_and_clean_storage_with_grace(
     library: &WallpaperLibrary,
     app_data_dir: &Path,
     active_sources: &[String],

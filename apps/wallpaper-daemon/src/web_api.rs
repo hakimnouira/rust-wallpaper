@@ -4,6 +4,7 @@
 //! userscripts, and local web applications to set online wallpapers, query
 //! active monitors, and control playback.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -12,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
+use wallpaper_core::storage_cleanup::ActivePathGuard;
 use wallpaper_protocol::{Command, RequestEnvelope, Response};
 
 use crate::ipc::PendingRequest;
@@ -22,6 +24,11 @@ pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PAIRING_CODE_TTL_SECS: u64 = 300;
+pub const PAIRING_MAX_FAILURES: u32 = 5;
+pub const PAIRING_BASE_BACKOFF: Duration = Duration::from_secs(1);
+pub const PAIRING_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
+pub const REGISTER_NONCE_TTL: Duration = Duration::from_secs(300);
+const MAX_REGISTER_NONCES: usize = 64;
 
 const WEB_ASSET_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' http://127.0.0.1:24242; style-src 'unsafe-inline' http://127.0.0.1:24242; img-src data: blob: http://127.0.0.1:24242; media-src data: blob: http://127.0.0.1:24242; font-src data: http://127.0.0.1:24242; connect-src 'none'; form-action 'none';";
 
@@ -81,11 +88,34 @@ fn create_pairing_code_in_dir(data_dir: &Path, ttl_secs: u64) -> Result<PairingC
     Ok(info)
 }
 
+#[derive(Debug, Default)]
+struct PairingThrottleState {
+    consecutive_failures: u32,
+    locked_until: Option<tokio::time::Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairConsumeResult {
+    Accepted,
+    Rejected {
+        invalidated_code: bool,
+        retry_after_secs: u64,
+    },
+    RateLimited {
+        retry_after_secs: u64,
+    },
+}
+
 #[derive(Clone)]
 struct WebApiState {
     api_token: String,
     data_dir: PathBuf,
-    pairing_lock: Arc<Mutex<()>>,
+    pairing_state: Arc<Mutex<PairingThrottleState>>,
+    pairing_max_failures: u32,
+    pairing_base_backoff: Duration,
+    pairing_lockout: Duration,
+    register_nonces: Arc<Mutex<HashMap<String, tokio::time::Instant>>>,
+    register_nonce_ttl: Duration,
     max_connections: usize,
     header_timeout: Duration,
     body_timeout: Duration,
@@ -97,7 +127,12 @@ impl WebApiState {
         Self {
             api_token: get_or_create_api_token(),
             data_dir: default_data_dir(),
-            pairing_lock: Arc::new(Mutex::new(())),
+            pairing_state: Arc::new(Mutex::new(PairingThrottleState::default())),
+            pairing_max_failures: PAIRING_MAX_FAILURES,
+            pairing_base_backoff: Duration::ZERO,
+            pairing_lockout: PAIRING_LOCKOUT_DURATION,
+            register_nonces: Arc::new(Mutex::new(HashMap::new())),
+            register_nonce_ttl: REGISTER_NONCE_TTL,
             max_connections: MAX_CONCURRENT_CONNECTIONS,
             header_timeout: HEADER_READ_TIMEOUT,
             body_timeout: BODY_READ_TIMEOUT,
@@ -105,30 +140,120 @@ impl WebApiState {
         }
     }
 
-    fn consume_pairing_code(&self, candidate: &str) -> bool {
+    fn issue_register_nonce(&self) -> String {
+        let nonce = format!("{:032x}", uuid::Uuid::new_v4().as_u128());
+        let now = tokio::time::Instant::now();
+        let expires_at = now + self.register_nonce_ttl;
+        let mut map = match self.register_nonces.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        map.retain(|_, exp| *exp > now);
+        if map.len() >= MAX_REGISTER_NONCES {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, exp)| *exp)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(nonce.clone(), expires_at);
+        nonce
+    }
+
+    fn consume_register_nonce(&self, candidate: &str) -> bool {
         let trimmed = candidate.trim();
         if trimmed.is_empty() {
             return false;
         }
-        let _guard = match self.pairing_lock.lock() {
+        let now = tokio::time::Instant::now();
+        let mut map = match self.register_nonces.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let path = pairing_code_path(&self.data_dir);
-        let Ok(contents) = std::fs::read_to_string(&path) else {
-            return false;
-        };
-        let Ok(info) = serde_json::from_str::<PairingCodeInfo>(&contents) else {
-            let _ = std::fs::remove_file(&path);
-            return false;
-        };
-        let now = unix_now_secs();
-        let valid = now <= info.expires_at_unix
-            && constant_time_eq(trimmed.as_bytes(), info.code.as_bytes());
-        if valid || now > info.expires_at_unix {
-            let _ = std::fs::remove_file(&path);
+        map.retain(|_, exp| *exp > now);
+        let matched = map
+            .keys()
+            .find(|k| constant_time_eq(trimmed.as_bytes(), k.as_bytes()))
+            .cloned();
+        if let Some(key) = matched {
+            map.remove(&key);
+            true
+        } else {
+            false
         }
-        valid
+    }
+
+    fn consume_pairing_code(&self, candidate: &str) -> PairConsumeResult {
+        let now_inst = tokio::time::Instant::now();
+        let mut throttle = match self.pairing_state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(until) = throttle.locked_until {
+            if until > now_inst {
+                let remaining = until.saturating_duration_since(now_inst);
+                let retry_after_secs = remaining.as_secs().max(1);
+                return PairConsumeResult::RateLimited { retry_after_secs };
+            }
+            throttle.locked_until = None;
+        }
+
+        let trimmed = candidate.trim();
+        let path = pairing_code_path(&self.data_dir);
+        let mut valid = false;
+        if !trimmed.is_empty() {
+            if let Ok(contents) = std::fs::read_to_string(&path) {
+                match serde_json::from_str::<PairingCodeInfo>(&contents) {
+                    Ok(info) => {
+                        let now_unix = unix_now_secs();
+                        valid = now_unix <= info.expires_at_unix
+                            && constant_time_eq(trimmed.as_bytes(), info.code.as_bytes());
+                        if valid || now_unix > info.expires_at_unix {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+
+        if valid {
+            throttle.consecutive_failures = 0;
+            throttle.locked_until = None;
+            return PairConsumeResult::Accepted;
+        }
+
+        throttle.consecutive_failures = throttle.consecutive_failures.saturating_add(1);
+        let max_failures = self.pairing_max_failures.max(1);
+        let invalidated_code = if throttle.consecutive_failures >= max_failures {
+            let _ = std::fs::remove_file(&path);
+            throttle.consecutive_failures = 0;
+            throttle.locked_until = Some(now_inst + self.pairing_lockout);
+            true
+        } else {
+            let shift = (throttle.consecutive_failures - 1).min(10);
+            let backoff = self
+                .pairing_base_backoff
+                .saturating_mul(1u32 << shift)
+                .min(self.pairing_lockout);
+            if !backoff.is_zero() {
+                throttle.locked_until = Some(now_inst + backoff);
+            }
+            false
+        };
+
+        let retry_after_secs = throttle
+            .locked_until
+            .map(|u| u.saturating_duration_since(now_inst).as_secs().max(1))
+            .unwrap_or(0);
+        PairConsumeResult::Rejected {
+            invalidated_code,
+            retry_after_secs,
+        }
     }
 }
 
@@ -439,6 +564,7 @@ async fn handle_connection(
 
     // Require Bearer or X-RustWallpaper-Token header with constant-time comparison
     // on all mutating / privileged routes. Never trust Origin or query-parameter tokens.
+    // `POST /extension/register` also accepts a short-lived, single-use nonce issued by `/extension/install`.
     if requires_auth(method, route_path) {
         let expected = state.api_token.as_bytes();
         let auth_header = header_str.lines().find_map(|line| {
@@ -451,12 +577,29 @@ async fn handle_connection(
                 .filter(|(name, _)| name.trim().eq_ignore_ascii_case("x-rustwallpaper-token"))
                 .map(|(_, value)| value.trim().to_owned())
         });
+        let is_register_route = method.eq_ignore_ascii_case("POST")
+            && (route_path == "/extension/register" || route_path == "/extension/register/");
+        let nonce_header = if is_register_route {
+            header_str.lines().find_map(|line| {
+                line.split_once(':')
+                    .filter(|(name, _)| {
+                        name.trim()
+                            .eq_ignore_ascii_case("x-rustwallpaper-register-nonce")
+                    })
+                    .map(|(_, value)| value.trim().to_owned())
+            })
+        } else {
+            None
+        };
         let is_authed = auth_header.as_deref().is_some_and(|h| {
             h.strip_prefix("Bearer ")
                 .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected))
         }) || token_header
             .as_deref()
-            .is_some_and(|h| constant_time_eq(h.as_bytes(), expected));
+            .is_some_and(|h| constant_time_eq(h.as_bytes(), expected))
+            || nonce_header
+                .as_deref()
+                .is_some_and(|nonce| state.consume_register_nonce(nonce));
 
         if !is_authed {
             warn!(
@@ -539,7 +682,7 @@ async fn handle_connection(
             handle_extension_register(&mut stream, allowed_origin).await?;
         }
         ("GET", "/extension/install") | ("GET", "/extension/install/") => {
-            handle_extension_install_page(&mut stream).await?;
+            handle_extension_install_page(&mut stream, &state).await?;
         }
         _ => {
             let json = serde_json::json!({
@@ -576,18 +719,58 @@ async fn handle_auth_pair(
         }
     };
 
-    if state.consume_pairing_code(&req.code) {
-        let json = serde_json::json!({
-            "token": state.api_token
-        });
-        send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
-    } else {
-        warn!("Rejected pairing attempt: invalid, expired, or already used pairing code");
-        let json = serde_json::json!({
-            "error": "Unauthorized",
-            "message": "Invalid, expired, or already used pairing code"
-        });
-        send_json_response(stream, 401, "Unauthorized", &json, allowed_origin).await?;
+    match state.consume_pairing_code(&req.code) {
+        PairConsumeResult::Accepted => {
+            let json = serde_json::json!({
+                "token": state.api_token
+            });
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+        }
+        PairConsumeResult::RateLimited { retry_after_secs } => {
+            warn!(
+                retry_after_secs,
+                "Rate-limited pairing attempt due to repeated invalid codes"
+            );
+            let json = serde_json::json!({
+                "error": "Too Many Requests",
+                "message": format!("Too many failed pairing attempts. Retry in {retry_after_secs}s."),
+                "retry_after_secs": retry_after_secs
+            });
+            send_json_response_with_headers(
+                stream,
+                429,
+                "Too Many Requests",
+                &json,
+                allowed_origin,
+                &[("Retry-After", &retry_after_secs.to_string())],
+            )
+            .await?;
+        }
+        PairConsumeResult::Rejected {
+            invalidated_code,
+            retry_after_secs,
+        } => {
+            if invalidated_code {
+                warn!(
+                    retry_after_secs,
+                    "Invalidated active pairing code after too many failed attempts"
+                );
+            } else {
+                warn!("Rejected pairing attempt: invalid, expired, or already used pairing code");
+            }
+            let message = if invalidated_code {
+                "Invalid pairing code; active code was invalidated after too many failed attempts"
+            } else {
+                "Invalid, expired, or already used pairing code"
+            };
+            let json = serde_json::json!({
+                "error": "Unauthorized",
+                "message": message,
+                "code_invalidated": invalidated_code,
+                "retry_after_secs": retry_after_secs
+            });
+            send_json_response(stream, 401, "Unauthorized", &json, allowed_origin).await?;
+        }
     }
     Ok(())
 }
@@ -847,7 +1030,7 @@ async fn handle_wallpaper(
         return Ok(());
     }
 
-    let (final_dest, title) = if let Some((steam_path, steam_title)) = {
+    let (final_dest, title, download_guards) = if let Some((steam_path, steam_title)) = {
         if raw_url.contains("steamcommunity.com") && raw_url.contains("id=") {
             raw_url
                 .split("id=")
@@ -867,7 +1050,8 @@ async fn handle_wallpaper(
             .title
             .filter(|t| !t.trim().is_empty())
             .unwrap_or(steam_title);
-        (steam_path, title)
+        let guard = ActivePathGuard::global(&steam_path);
+        (steam_path, title, vec![guard])
     } else {
         let resolved = match tokio::task::spawn_blocking({
             let raw_url = raw_url.clone();
@@ -959,6 +1143,7 @@ async fn handle_wallpaper(
             .join("RustWallpaper")
             .join("downloads");
         let dest = downloads_dir.join(format!("{safe_name}.{ext}"));
+        let mut download_guards = vec![ActivePathGuard::global(&dest)];
 
         let title = req
             .title
@@ -1011,17 +1196,19 @@ async fn handle_wallpaper(
         if let Some(detected_ext) = wallpaper_core::detect_media_extension_from_magic_bytes(&dest) {
             let candidate = dest.with_extension(detected_ext);
             if candidate != dest {
+                download_guards.push(ActivePathGuard::global(&candidate));
                 if let Ok(()) = std::fs::rename(&dest, &candidate) {
                     final_dest = candidate;
                 }
             }
         }
-        (final_dest, title)
+        (final_dest, title, download_guards)
     };
 
     let mut from_zip = false;
     let mut final_dest = final_dest;
     let mut title = title;
+    let mut _active_guards = download_guards;
     if wallpaper_core::is_zip_file(&final_dest) {
         let local_app_data = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -1035,6 +1222,7 @@ async fn handle_wallpaper(
         .await
         {
             Ok(Ok(extracted)) => {
+                _active_guards.push(ActivePathGuard::global(&extracted.media_path));
                 let _ = std::fs::remove_file(&final_dest);
                 final_dest = extracted.media_path;
                 title = extracted.title;
@@ -1146,6 +1334,7 @@ async fn handle_import_local(
                 .unwrap_or_else(|| "Web Wallpaper".to_string())
         });
 
+    let mut _local_guards: Vec<ActivePathGuard> = vec![ActivePathGuard::global(&src_path)];
     if wallpaper_core::is_zip_file(&src_path) {
         let local_app_data = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -1163,6 +1352,7 @@ async fn handle_import_local(
         .await
         {
             Ok(Ok(extracted)) => {
+                _local_guards.push(ActivePathGuard::global(&extracted.media_path));
                 final_dest = extracted.media_path;
                 title = extracted.title;
                 from_zip = true;
@@ -1551,6 +1741,7 @@ async fn handle_download_icon_pack(
         "icon_pack_{temp_id}.{}",
         archive_ext_from_url(&archive_url).unwrap_or("bin")
     ));
+    let mut _icon_pack_guards = vec![ActivePathGuard::global(&temp_archive)];
 
     if let Err(err) = download_bounded_with_timeout(
         archive_url.clone(),
@@ -1588,6 +1779,7 @@ async fn handle_download_icon_pack(
             "icon_pack_{temp_id}.{}",
             archive_ext_from_url(&archive_url).unwrap_or("bin")
         ));
+        _icon_pack_guards.push(ActivePathGuard::global(&temp_archive));
         if let Err(err) = download_bounded_with_timeout(
             archive_url.clone(),
             temp_archive.clone(),
@@ -1610,6 +1802,7 @@ async fn handle_download_icon_pack(
     if !wallpaper_core::is_icon_pack_archive_ext(&temp_archive) {
         if let Some(ext) = detect_archive_ext_from_magic(&temp_archive) {
             let renamed = temp_archive.with_extension(ext);
+            _icon_pack_guards.push(ActivePathGuard::global(&renamed));
             if std::fs::rename(&temp_archive, &renamed).is_ok() {
                 temp_archive = renamed;
             }
@@ -2087,7 +2280,9 @@ async fn handle_extension_register(
 
 async fn handle_extension_install_page(
     stream: &mut TcpStream,
+    state: &WebApiState,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let register_nonce = state.issue_register_nonce();
     let is_reg = wallpaper_windows::is_browser_extension_registered();
     let status_html = if is_reg {
         r#"<span class="pill pill-ok">Active &amp; Registered</span>"#
@@ -2271,12 +2466,17 @@ async fn handle_extension_install_page(
       }}
     }}
     async function register() {{
-      const res = await fetch('/extension/register', {{ method: 'POST' }});
-      const data = await res.json();
-      if (data.success) {{
+      const res = await fetch('/extension/register', {{
+        method: 'POST',
+        headers: {{
+          'X-RustWallpaper-Register-Nonce': '{}'
+        }}
+      }});
+      const data = await res.json().catch(() => ({{}}));
+      if (res.ok && data.success) {{
         location.reload();
       }} else {{
-        alert('Registration failed: ' + (data.error || 'Unknown error'));
+        alert('Registration failed: ' + (data.error || data.message || ('HTTP ' + res.status)));
       }}
     }}
     checkDaemon();
@@ -2287,6 +2487,7 @@ async fn handle_extension_install_page(
         wallpaper_windows::EXTENSION_ID,
         env!("CARGO_PKG_VERSION"),
         unpacked_display,
+        register_nonce,
     );
 
     let response = format!(
@@ -2350,7 +2551,7 @@ async fn send_cors_preflight(
         "HTTP/1.1 204 No Content\r\n\
 Access-Control-Allow-Origin: {cors_origin}\r\n\
 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token\r\n\
+Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token, X-RustWallpaper-Register-Nonce\r\n\
 Access-Control-Max-Age: 86400\r\n\
 Vary: Origin\r\n\
 Content-Length: 0\r\n\
@@ -2368,15 +2569,35 @@ async fn send_json_response(
     payload: &serde_json::Value,
     allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    send_json_response_with_headers(stream, status_code, status_text, payload, allowed_origin, &[])
+        .await
+}
+
+async fn send_json_response_with_headers(
+    stream: &mut TcpStream,
+    status_code: u16,
+    status_text: &str,
+    payload: &serde_json::Value,
+    allowed_origin: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let body = serde_json::to_string_pretty(payload)?;
     let cors_origin = resolve_cors_origin(allowed_origin);
+    let mut extra = String::new();
+    for (name, value) in extra_headers {
+        extra.push_str(name);
+        extra.push_str(": ");
+        extra.push_str(value);
+        extra.push_str("\r\n");
+    }
     let response = format!(
         "HTTP/1.1 {status_code} {status_text}\r\n\
 Content-Type: application/json; charset=utf-8\r\n\
 Access-Control-Allow-Origin: {cors_origin}\r\n\
 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token\r\n\
+Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token, X-RustWallpaper-Register-Nonce\r\n\
 Vary: Origin\r\n\
+{extra}\
 Content-Length: {}\r\n\
 Connection: close\r\n\r\n\
 {}",
@@ -2491,7 +2712,12 @@ mod security_tests {
         let state = WebApiState {
             api_token: "0123456789abcdef0123456789abcdef".to_string(),
             data_dir: temp_dir.clone(),
-            pairing_lock: Arc::new(Mutex::new(())),
+            pairing_state: Arc::new(Mutex::new(PairingThrottleState::default())),
+            pairing_max_failures: PAIRING_MAX_FAILURES,
+            pairing_base_backoff: Duration::ZERO,
+            pairing_lockout: PAIRING_LOCKOUT_DURATION,
+            register_nonces: Arc::new(Mutex::new(HashMap::new())),
+            register_nonce_ttl: REGISTER_NONCE_TTL,
             max_connections,
             header_timeout,
             body_timeout: Duration::from_secs(5),
@@ -2827,5 +3053,211 @@ mod security_tests {
             Some("https://vsthemes.org/icons/pack.zip")
         );
         assert_eq!(remote.title.as_deref(), Some("Glass"));
+    }
+
+    fn test_state(data_dir: PathBuf) -> WebApiState {
+        WebApiState {
+            api_token: "test-secret-api-token-0123456789abcdef".to_string(),
+            data_dir,
+            pairing_state: Arc::new(Mutex::new(PairingThrottleState::default())),
+            pairing_max_failures: 3,
+            pairing_base_backoff: Duration::from_millis(200),
+            pairing_lockout: Duration::from_secs(2),
+            register_nonces: Arc::new(Mutex::new(HashMap::new())),
+            register_nonce_ttl: Duration::from_secs(60),
+            max_connections: 64,
+            header_timeout: Duration::from_secs(2),
+            body_timeout: Duration::from_secs(5),
+            body_idle_timeout: Duration::from_secs(2),
+        }
+    }
+
+    async fn spawn_test_server_with_state(
+        state: WebApiState,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+        std::sync::mpsc::Receiver<PendingRequest>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PendingRequest>(8);
+        let stats = Arc::new(std::sync::RwLock::new(wallpaper_core::SystemStats::default()));
+        let handle = tokio::spawn(async move {
+            server_loop_with_listener(listener, tx, stats, state).await;
+        });
+        (addr, handle, rx)
+    }
+
+    #[test]
+    fn extension_install_page_issues_single_use_route_scoped_nonce() {
+        run_async(async {
+            let temp_dir =
+                std::env::temp_dir().join(format!("rw_webapi_nonce_{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&temp_dir).unwrap();
+            let state = test_state(temp_dir.clone());
+            let expected_token = state.api_token.clone();
+            let (addr, handle, _rx) = spawn_test_server_with_state(state).await;
+            let port = addr.port();
+
+            let page_resp = send_raw_http(
+                addr,
+                &format!("GET /extension/install HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(page_resp.starts_with("HTTP/1.1 200 OK"), "{page_resp}");
+            assert!(
+                !page_resp.contains(&expected_token),
+                "install page must never embed the long-lived API token"
+            );
+            let marker = "'X-RustWallpaper-Register-Nonce': '";
+            let start = page_resp.find(marker).expect("nonce header missing in page") + marker.len();
+            let end = start + page_resp[start..].find('\'').unwrap();
+            let nonce = &page_resp[start..end];
+            assert_eq!(nonce.len(), 32);
+
+            // Unauthenticated POST /extension/register is rejected
+            let unauthed = send_raw_http(
+                addr,
+                &format!("POST /extension/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(unauthed.starts_with("HTTP/1.1 401 Unauthorized"), "{unauthed}");
+
+            // The install-page nonce must NOT authenticate other routes
+            let wrong_route = send_raw_http(
+                addr,
+                &format!(
+                    "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RustWallpaper-Register-Nonce: {nonce}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                ),
+            )
+            .await;
+            assert!(wrong_route.starts_with("HTTP/1.1 401 Unauthorized"), "{wrong_route}");
+
+            // Valid nonce on POST /extension/register passes auth (reaches handler, not 401)
+            let first_reg = send_raw_http(
+                addr,
+                &format!(
+                    "POST /extension/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RustWallpaper-Register-Nonce: {nonce}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                !first_reg.starts_with("HTTP/1.1 401"),
+                "valid install-page nonce was rejected: {first_reg}"
+            );
+
+            // Replay of the same nonce is rejected
+            let replay = send_raw_http(
+                addr,
+                &format!(
+                    "POST /extension/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RustWallpaper-Register-Nonce: {nonce}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(replay.starts_with("HTTP/1.1 401 Unauthorized"), "{replay}");
+
+            handle.abort();
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn pairing_rate_limit_throttles_and_invalidates_after_max_failures() {
+        run_async(async {
+            let temp_dir =
+                std::env::temp_dir().join(format!("rw_webapi_pair_{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&temp_dir).unwrap();
+            let info = create_pairing_code_in_dir(&temp_dir, 300).unwrap();
+            let state = test_state(temp_dir.clone());
+            let (addr, handle, _rx) = spawn_test_server_with_state(state).await;
+            let port = addr.port();
+
+            let bad_body = r#"{"code":"0000-0000-0000"}"#;
+            let bad_req = format!(
+                "POST /api/auth/pair HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                bad_body.len(),
+                bad_body
+            );
+
+            // 1st failure -> 401 Unauthorized + sets backoff
+            let r1 = send_raw_http(addr, &bad_req).await;
+            assert!(r1.starts_with("HTTP/1.1 401 Unauthorized"), "{r1}");
+
+            // Immediate retry during backoff -> 429 Too Many Requests + Retry-After
+            let r_throttled = send_raw_http(addr, &bad_req).await;
+            assert!(r_throttled.starts_with("HTTP/1.1 429 Too Many Requests"), "{r_throttled}");
+            assert!(r_throttled.contains("Retry-After:"), "{r_throttled}");
+
+            // Wait out backoff twice to hit max_failures=3 and invalidate the active pairing code
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let r2 = send_raw_http(addr, &bad_req).await;
+            assert!(r2.starts_with("HTTP/1.1 401 Unauthorized"), "{r2}");
+
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            let r3 = send_raw_http(addr, &bad_req).await;
+            assert!(r3.starts_with("HTTP/1.1 401 Unauthorized"), "{r3}");
+            assert!(r3.contains("\"code_invalidated\": true"), "{r3}");
+
+            // Wait out lockout, then even the previously valid code must be rejected because it was invalidated
+            tokio::time::sleep(Duration::from_millis(2100)).await;
+            let good_body = format!(r#"{{"code":"{}"}}"#, info.code);
+            let good_req = format!(
+                "POST /api/auth/pair HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                good_body.len(),
+                good_body
+            );
+            let r_after_invalidation = send_raw_http(addr, &good_req).await;
+            assert!(
+                r_after_invalidation.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{r_after_invalidation}"
+            );
+
+            handle.abort();
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn web_api_active_path_guards_protect_downloads_and_icon_packs_from_concurrent_cleanup() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("rw_webapi_cleanup_{}", uuid::Uuid::new_v4()));
+        let downloads_dir = temp_dir.join("downloads");
+        std::fs::create_dir_all(&downloads_dir).unwrap();
+
+        let active_dl = downloads_dir.join("slow_wallpaper.mp4");
+        let active_part = downloads_dir.join(".slow_wallpaper.mp4.testuuid.part");
+        let active_pack = downloads_dir.join("icon_pack_123.zip");
+        let stale_part = downloads_dir.join("abandoned.mp4.part");
+
+        std::fs::write(&active_dl, b"partial-video").unwrap();
+        std::fs::write(&active_part, b"part-bytes").unwrap();
+        std::fs::write(&active_pack, b"pack-bytes").unwrap();
+        std::fs::write(&stale_part, b"stale-bytes").unwrap();
+
+        // Hold guards just as handle_wallpaper and handle_download_icon_pack do.
+        let _g1 = ActivePathGuard::global(&active_dl);
+        let _g2 = ActivePathGuard::global(&active_pack);
+
+        let db_path = temp_dir.join("library.db");
+        let lib = wallpaper_core::WallpaperLibrary::open(&db_path).unwrap();
+
+        // Simulate zero-grace cleanup running concurrently during slow transfer/import.
+        let report = wallpaper_core::storage_cleanup::inspect_and_clean_storage_with_grace(
+            &lib,
+            &temp_dir,
+            &[],
+            false,
+            Duration::ZERO,
+        );
+
+        assert!(active_dl.exists(), "guarded download destination was deleted");
+        assert!(active_part.exists(), "guarded .part sibling was deleted");
+        assert!(active_pack.exists(), "guarded icon pack archive was deleted");
+        assert!(!stale_part.exists(), "unguarded stale .part file should be cleaned");
+        assert_eq!(report.files_removed, 1);
+
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

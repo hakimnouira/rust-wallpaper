@@ -502,6 +502,310 @@ fn validate_tar_listing_output(listing: &str) -> Result<(), IconPackImportError>
     Ok(())
 }
 
+const TAR_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const TAR_EXTRACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_TAR_LISTING_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TAR_STDERR_BYTES: usize = 256 * 1024;
+const EXTRACTION_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+struct ExtractionLimits {
+    timeout: std::time::Duration,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+    max_entries: usize,
+}
+
+impl Default for ExtractionLimits {
+    fn default() -> Self {
+        Self {
+            timeout: TAR_EXTRACT_TIMEOUT,
+            max_entry_bytes: MAX_ENTRY_BYTES,
+            max_total_bytes: MAX_TOTAL_BYTES,
+            max_entries: MAX_ENTRIES,
+        }
+    }
+}
+
+fn read_bounded_stream<R: Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+    overflow_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let remaining = max_bytes.saturating_sub(out.len());
+                    if remaining == 0 {
+                        overflow_flag.store(true, std::sync::atomic::Ordering::Release);
+                        break;
+                    }
+                    let take = n.min(remaining);
+                    out.extend_from_slice(&buf[..take]);
+                    if n > take {
+                        overflow_flag.store(true, std::sync::atomic::Ordering::Release);
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+fn run_bounded_listing_command(
+    mut cmd: std::process::Command,
+    timeout: std::time::Duration,
+    max_stdout_bytes: usize,
+    max_stderr_bytes: usize,
+) -> Result<String, IconPackImportError> {
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| IconPackImportError::ExtractorFailed("Missing stdout pipe".into()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| IconPackImportError::ExtractorFailed("Missing stderr pipe".into()))?;
+
+    let stdout_overflow = Arc::new(AtomicBool::new(false));
+    let stderr_overflow = Arc::new(AtomicBool::new(false));
+    let stdout_handle = read_bounded_stream(stdout, max_stdout_bytes, Arc::clone(&stdout_overflow));
+    let stderr_handle = read_bounded_stream(stderr, max_stderr_bytes, Arc::clone(&stderr_overflow));
+
+    let started = std::time::Instant::now();
+    let status = loop {
+        if stdout_overflow.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(IconPackImportError::ArchiveTooLarge(max_stdout_bytes as u64));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(IconPackImportError::ExtractorFailed(format!(
+                        "Archive listing timed out after {}s",
+                        timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(EXTRACTION_POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(IconPackImportError::ExtractorFailed(e.to_string()));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    if stdout_overflow.load(Ordering::Acquire) {
+        return Err(IconPackImportError::ArchiveTooLarge(max_stdout_bytes as u64));
+    }
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+        return Err(IconPackImportError::ExtractorFailed(if stderr.is_empty() {
+            format!("Archive listing exited with {status}")
+        } else {
+            stderr
+        }));
+    }
+    Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
+}
+
+fn validate_staging_tree_with_limits(
+    root: &Path,
+    dir: &Path,
+    total_bytes: &mut u64,
+    entry_count: &mut usize,
+    limits: &ExtractionLimits,
+    allow_transient_not_found: bool,
+) -> Result<(), IconPackImportError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if allow_transient_not_found && e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) if allow_transient_not_found && e.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let path = entry.path();
+        *entry_count += 1;
+        if *entry_count > limits.max_entries {
+            return Err(IconPackImportError::InvalidArchive(
+                "Archive contains too many entries".into(),
+            ));
+        }
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if allow_transient_not_found && e.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(IconPackImportError::UnsafePath(
+                path.to_string_lossy().to_string(),
+            ));
+        }
+        match fs::canonicalize(&path) {
+            Ok(canon) => {
+                if !canon.starts_with(root) {
+                    return Err(IconPackImportError::UnsafePath(
+                        path.to_string_lossy().to_string(),
+                    ));
+                }
+            }
+            Err(e) if allow_transient_not_found && e.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if meta.is_dir() {
+            validate_staging_tree_with_limits(
+                root,
+                &path,
+                total_bytes,
+                entry_count,
+                limits,
+                allow_transient_not_found,
+            )?;
+        } else if meta.is_file() {
+            if meta.len() > limits.max_entry_bytes {
+                return Err(IconPackImportError::ArchiveTooLarge(meta.len()));
+            }
+            *total_bytes = total_bytes.saturating_add(meta.len());
+            if *total_bytes > limits.max_total_bytes {
+                return Err(IconPackImportError::ArchiveTooLarge(*total_bytes));
+            }
+        } else {
+            return Err(IconPackImportError::UnsafePath(
+                path.to_string_lossy().to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn run_monitored_extraction_command(
+    mut cmd: std::process::Command,
+    staging_dir: &Path,
+    limits: &ExtractionLimits,
+) -> Result<(), IconPackImportError> {
+    use std::process::Stdio;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let canonical_root = fs::canonicalize(staging_dir)?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| IconPackImportError::ExtractorFailed("Missing stderr pipe".into()))?;
+    let stderr_overflow = Arc::new(AtomicBool::new(false));
+    let stderr_handle =
+        read_bounded_stream(stderr, MAX_TAR_STDERR_BYTES, Arc::clone(&stderr_overflow));
+
+    let started = std::time::Instant::now();
+    let status = loop {
+        let mut total_bytes = 0u64;
+        let mut entry_count = 0usize;
+        if let Err(err) = validate_staging_tree_with_limits(
+            &canonical_root,
+            &canonical_root,
+            &mut total_bytes,
+            &mut entry_count,
+            limits,
+            true,
+        ) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_handle.join();
+            return Err(err);
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= limits.timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stderr_handle.join();
+                    return Err(IconPackImportError::ExtractorFailed(format!(
+                        "Archive extraction timed out after {}s",
+                        limits.timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(EXTRACTION_POLL_INTERVAL);
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_handle.join();
+                return Err(IconPackImportError::ExtractorFailed(e.to_string()));
+            }
+        }
+    };
+
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+        return Err(IconPackImportError::ExtractorFailed(if stderr.is_empty() {
+            format!("Archive extractor exited with {status}")
+        } else {
+            stderr
+        }));
+    }
+
+    // Final post-extraction validation (non-transient) as defense in depth.
+    let mut total_bytes = 0u64;
+    let mut entry_count = 0usize;
+    validate_staging_tree_with_limits(
+        &canonical_root,
+        &canonical_root,
+        &mut total_bytes,
+        &mut entry_count,
+        limits,
+        false,
+    )?;
+    Ok(())
+}
+
 fn extract_with_tar_to_staging(
     archive_path: &Path,
     staging_dir: &Path,
@@ -515,18 +819,12 @@ fn extract_with_tar_to_staging(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         list_cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let list_out = list_cmd
-        .output()
-        .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
-    if !list_out.status.success() {
-        let stderr = String::from_utf8_lossy(&list_out.stderr).trim().to_string();
-        return Err(IconPackImportError::ExtractorFailed(if stderr.is_empty() {
-            format!("{tar_bin} -tvf exited with {}", list_out.status)
-        } else {
-            stderr
-        }));
-    }
-    let listing = String::from_utf8_lossy(&list_out.stdout);
+    let listing = run_bounded_listing_command(
+        list_cmd,
+        TAR_LIST_TIMEOUT,
+        MAX_TAR_LISTING_BYTES,
+        MAX_TAR_STDERR_BYTES,
+    )?;
     validate_tar_listing_output(&listing)?;
 
     let mut extract_cmd = std::process::Command::new(tar_bin);
@@ -541,75 +839,7 @@ fn extract_with_tar_to_staging(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         extract_cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = extract_cmd
-        .output()
-        .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(IconPackImportError::ExtractorFailed(if stderr.is_empty() {
-            format!("{tar_bin} exited with {}", out.status)
-        } else {
-            stderr
-        }));
-    }
-
-    // Validate extracted tree: reject symlinks, special files, path traversal, and excessive size/entries
-    let canonical_root = fs::canonicalize(staging_dir)?;
-    let mut total_bytes: u64 = 0;
-    let mut entry_count: usize = 0;
-    validate_staging_tree(
-        &canonical_root,
-        &canonical_root,
-        &mut total_bytes,
-        &mut entry_count,
-    )?;
-    Ok(())
-}
-
-fn validate_staging_tree(
-    root: &Path,
-    dir: &Path,
-    total_bytes: &mut u64,
-    entry_count: &mut usize,
-) -> Result<(), IconPackImportError> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        *entry_count += 1;
-        if *entry_count > MAX_ENTRIES {
-            return Err(IconPackImportError::InvalidArchive(
-                "Archive contains too many entries".into(),
-            ));
-        }
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
-            return Err(IconPackImportError::UnsafePath(
-                path.to_string_lossy().to_string(),
-            ));
-        }
-        let canon = fs::canonicalize(&path)?;
-        if !canon.starts_with(root) {
-            return Err(IconPackImportError::UnsafePath(
-                path.to_string_lossy().to_string(),
-            ));
-        }
-        if meta.is_dir() {
-            validate_staging_tree(root, &path, total_bytes, entry_count)?;
-        } else if meta.is_file() {
-            if meta.len() > MAX_ENTRY_BYTES {
-                return Err(IconPackImportError::ArchiveTooLarge(meta.len()));
-            }
-            *total_bytes = total_bytes.saturating_add(meta.len());
-            if *total_bytes > MAX_TOTAL_BYTES {
-                return Err(IconPackImportError::ArchiveTooLarge(*total_bytes));
-            }
-        } else {
-            return Err(IconPackImportError::UnsafePath(
-                path.to_string_lossy().to_string(),
-            ));
-        }
-    }
-    Ok(())
+    run_monitored_extraction_command(extract_cmd, staging_dir, &ExtractionLimits::default())
 }
 
 struct StagedIcon {
@@ -720,6 +950,7 @@ pub(crate) fn import_icon_pack_archive_in_dir(
     let pack_id = Uuid::new_v4().to_string();
     let staging_dir = root_dir.join(format!(".staging_{pack_id}"));
     fs::create_dir_all(&staging_dir)?;
+    let _staging_guard = crate::storage_cleanup::ActivePathGuard::global(&staging_dir);
 
     let extract_res = if ext == "zip" {
         extract_zip_to_staging(archive_path, &staging_dir)
@@ -1334,5 +1565,78 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
             validate_tar_listing_output(&many),
             Err(IconPackImportError::InvalidArchive(_))
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn monitored_extraction_kills_process_exceeding_byte_limit_mid_flight() {
+        let temp_base = std::env::temp_dir().join(format!("rw_tar_limit_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_base).unwrap();
+        let done_marker = temp_base.join("completed.txt");
+
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "[IO.File]::WriteAllBytes('{}', (New-Object byte[] 4096)); Start-Sleep -Seconds 30; Set-Content -Path '{}' -Value 'done'",
+                temp_base.join("big.bin").display(),
+                done_marker.display()
+            ),
+        ]);
+        let limits = ExtractionLimits {
+            timeout: std::time::Duration::from_secs(30),
+            max_entry_bytes: 1024,
+            max_total_bytes: 2048,
+            max_entries: 100,
+        };
+        let started = std::time::Instant::now();
+        let err = run_monitored_extraction_command(cmd, &temp_base, &limits).unwrap_err();
+        assert!(matches!(err, IconPackImportError::ArchiveTooLarge(_)), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+        assert!(!done_marker.exists(), "process was not killed before completion");
+
+        let _ = fs::remove_dir_all(&temp_base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn monitored_extraction_kills_process_exceeding_timeout() {
+        let temp_base = std::env::temp_dir().join(format!("rw_tar_timeout_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_base).unwrap();
+
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+        let limits = ExtractionLimits {
+            timeout: std::time::Duration::from_millis(250),
+            max_entry_bytes: 1024 * 1024,
+            max_total_bytes: 1024 * 1024,
+            max_entries: 100,
+        };
+        let started = std::time::Instant::now();
+        let err = run_monitored_extraction_command(cmd, &temp_base, &limits).unwrap_err();
+        assert!(matches!(err, IconPackImportError::ExtractorFailed(_)), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let _ = fs::remove_dir_all(&temp_base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bounded_listing_kills_process_exceeding_output_limit() {
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            "1..5000 | ForEach-Object { Write-Output ('line_' + $_) }",
+        ]);
+        let err = run_bounded_listing_command(
+            cmd,
+            std::time::Duration::from_secs(10),
+            512,
+            1024,
+        )
+        .unwrap_err();
+        assert!(matches!(err, IconPackImportError::ArchiveTooLarge(512)), "{err:?}");
     }
 }
