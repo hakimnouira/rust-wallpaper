@@ -6,22 +6,136 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 use wallpaper_protocol::{Command, RequestEnvelope, Response};
 
 use crate::ipc::PendingRequest;
 
 pub const DEFAULT_PORT: u16 = 24242;
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const PAIRING_CODE_TTL_SECS: u64 = 300;
 
-/// Retrieves the existing API bearer token or securely generates and persists a new 32-hex secret token.
-pub fn get_or_create_api_token() -> String {
+const WEB_ASSET_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' http://127.0.0.1:24242; style-src 'unsafe-inline' http://127.0.0.1:24242; img-src data: blob: http://127.0.0.1:24242; media-src data: blob: http://127.0.0.1:24242; font-src data: http://127.0.0.1:24242; connect-src 'none'; form-action 'none';";
+
+fn default_data_dir() -> PathBuf {
     let local_app_data = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
-    let token_file = local_app_data.join("RustWallpaper").join("api_token.txt");
+    local_app_data.join("RustWallpaper")
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PairingCodeInfo {
+    pub code: String,
+    pub expires_at_unix: u64,
+}
+
+fn pairing_code_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("pairing_code.json")
+}
+
+/// Creates and persists a short-lived, single-use pairing code for extension bootstrap.
+pub fn create_pairing_code() -> Result<PairingCodeInfo, String> {
+    create_pairing_code_in_dir(&default_data_dir(), PAIRING_CODE_TTL_SECS)
+}
+
+fn create_pairing_code_in_dir(data_dir: &Path, ttl_secs: u64) -> Result<PairingCodeInfo, String> {
+    let raw = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
+    let code = format!("{}-{}-{}", &raw[0..4], &raw[4..8], &raw[8..12]);
+    let info = PairingCodeInfo {
+        code,
+        expires_at_unix: unix_now_secs().saturating_add(ttl_secs),
+    };
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("Failed to create RustWallpaper data directory: {e}"))?;
+    let json = serde_json::to_string(&info)
+        .map_err(|e| format!("Failed to serialize pairing code: {e}"))?;
+    std::fs::write(pairing_code_path(data_dir), json)
+        .map_err(|e| format!("Failed to write pairing code file: {e}"))?;
+    Ok(info)
+}
+
+#[derive(Clone)]
+struct WebApiState {
+    api_token: String,
+    data_dir: PathBuf,
+    pairing_lock: Arc<Mutex<()>>,
+    max_connections: usize,
+    header_timeout: Duration,
+    body_timeout: Duration,
+    body_idle_timeout: Duration,
+}
+
+impl WebApiState {
+    fn from_env() -> Self {
+        Self {
+            api_token: get_or_create_api_token(),
+            data_dir: default_data_dir(),
+            pairing_lock: Arc::new(Mutex::new(())),
+            max_connections: MAX_CONCURRENT_CONNECTIONS,
+            header_timeout: HEADER_READ_TIMEOUT,
+            body_timeout: BODY_READ_TIMEOUT,
+            body_idle_timeout: BODY_IDLE_TIMEOUT,
+        }
+    }
+
+    fn consume_pairing_code(&self, candidate: &str) -> bool {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let _guard = match self.pairing_lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let path = pairing_code_path(&self.data_dir);
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let Ok(info) = serde_json::from_str::<PairingCodeInfo>(&contents) else {
+            let _ = std::fs::remove_file(&path);
+            return false;
+        };
+        let now = unix_now_secs();
+        let valid = now <= info.expires_at_unix
+            && constant_time_eq(trimmed.as_bytes(), info.code.as_bytes());
+        if valid || now > info.expires_at_unix {
+            let _ = std::fs::remove_file(&path);
+        }
+        valid
+    }
+}
+
+/// Retrieves the existing API bearer token or securely generates and persists a new 32-hex secret token.
+pub fn get_or_create_api_token() -> String {
+    let data_dir = default_data_dir();
+    let token_file = data_dir.join("api_token.txt");
     if let Ok(token) = std::fs::read_to_string(&token_file) {
         let trimmed = token.trim();
         if !trimmed.is_empty() {
@@ -29,7 +143,7 @@ pub fn get_or_create_api_token() -> String {
         }
     }
     let new_token = format!("{:032x}", uuid::Uuid::new_v4().as_u128());
-    let _ = std::fs::create_dir_all(token_file.parent().unwrap_or(&local_app_data));
+    let _ = std::fs::create_dir_all(&data_dir);
     let _ = std::fs::write(&token_file, &new_token);
     new_token
 }
@@ -75,13 +189,35 @@ async fn server_loop(
         }
     };
 
+    let state = WebApiState::from_env();
+    server_loop_with_listener(listener, tx, stats, state).await;
+}
+
+async fn server_loop_with_listener(
+    listener: TcpListener,
+    tx: SyncSender<PendingRequest>,
+    stats: std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
+    state: WebApiState,
+) {
+    let semaphore = Arc::new(Semaphore::new(state.max_connections));
+
     loop {
         match listener.accept().await {
             Ok((stream, client_addr)) => {
+                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                    warn!(%client_addr, "Web API connection limit reached; rejecting with 503");
+                    let _ = stream.try_write(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 47\r\nConnection: close\r\n\r\n{\"error\":\"Service Unavailable\",\"status\":503}",
+                    );
+                    drop(stream);
+                    continue;
+                };
                 let tx = tx.clone();
                 let stats = stats.clone();
+                let state = state.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = handle_connection(stream, tx, stats).await {
+                    let _permit = permit;
+                    if let Err(e) = handle_connection(stream, tx, stats, state).await {
                         tracing::debug!(%e, %client_addr, "Web API connection closed with error");
                     }
                 });
@@ -94,18 +230,50 @@ async fn server_loop(
     }
 }
 
+fn requires_auth(method: &str, route_path: &str) -> bool {
+    if route_path == "/api/auth/pair" || route_path == "/api/auth/pair/" {
+        return false;
+    }
+    if route_path.starts_with("/api/wallpaper")
+        || route_path.starts_with("/api/action")
+        || route_path.starts_with("/api/import-local")
+        || route_path.starts_with("/api/icon-pack")
+        || route_path == "/extension/register"
+        || route_path == "/extension/register/"
+    {
+        return true;
+    }
+    method.eq_ignore_ascii_case("POST")
+}
+
 async fn handle_connection(
     mut stream: TcpStream,
     tx: SyncSender<PendingRequest>,
     stats: std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
+    state: WebApiState,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut buffer = Vec::with_capacity(4096);
     let mut temp = [0u8; 2048];
 
-    // Read headers
+    // Enforce an absolute deadline for the entire header read (prevents slowloris).
+    let header_deadline = tokio::time::Instant::now() + state.header_timeout;
     let mut headers_end = None;
     while headers_end.is_none() {
-        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut temp)).await??;
+        let n = match tokio::time::timeout_at(header_deadline, stream.read(&mut temp)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {
+                let _ = send_response(
+                    &mut stream,
+                    408,
+                    "Request Timeout",
+                    "Header read timed out",
+                    None,
+                )
+                .await;
+                return Ok(());
+            }
+        };
         if n == 0 {
             return Ok(());
         }
@@ -171,7 +339,7 @@ async fn handle_connection(
 
     if origin
         .as_deref()
-        .is_some_and(|value| !is_allowed_origin(value))
+        .is_some_and(|value| !is_allowed_origin_for_port(value, expected_port))
     {
         send_response(&mut stream, 403, "Forbidden", "Origin is not allowed", None).await?;
         return Ok(());
@@ -190,7 +358,20 @@ async fn handle_connection(
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().unwrap_or(0);
+                match v.trim().parse::<usize>() {
+                    Ok(len) => content_length = len,
+                    Err(_) => {
+                        send_response(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            "Invalid Content-Length header",
+                            allowed_origin,
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
             }
         }
     }
@@ -207,13 +388,37 @@ async fn handle_connection(
         return Ok(());
     }
 
-    // Read remaining body if necessary
+    // Read remaining body with both absolute deadline and per-chunk idle timeout
     let body_start = headers_pos + 4;
     let mut body_bytes = buffer[body_start..].to_vec();
+    let body_deadline = tokio::time::Instant::now() + state.body_timeout;
     while body_bytes.len() < content_length {
-        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut temp)).await??;
+        let step_deadline = body_deadline.min(tokio::time::Instant::now() + state.body_idle_timeout);
+        let n = match tokio::time::timeout_at(step_deadline, stream.read(&mut temp)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {
+                let _ = send_response(
+                    &mut stream,
+                    408,
+                    "Request Timeout",
+                    "Request body timed out",
+                    allowed_origin,
+                )
+                .await;
+                return Ok(());
+            }
+        };
         if n == 0 {
-            break;
+            send_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "Incomplete request body",
+                allowed_origin,
+            )
+            .await?;
+            return Ok(());
         }
         body_bytes.extend_from_slice(&temp[..n]);
         if body_bytes.len() > 5 * 1024 * 1024 {
@@ -230,21 +435,12 @@ async fn handle_connection(
         }
     }
 
-    if (method, path) == ("GET", "/api/auth/token") {
-        let token = get_or_create_api_token();
-        let json = serde_json::json!({ "token": token });
-        send_json_response(&mut stream, 200, "OK", &json, allowed_origin).await?;
-        return Ok(());
-    }
+    let route_path = path.split('?').next().unwrap_or(path);
 
-    // Verify Bearer authorization token or our exact signed companion extension Origin
-    if path.starts_with("/api/wallpaper")
-        || path.starts_with("/api/action")
-        || path.starts_with("/api/import-local")
-        || path.starts_with("/api/icon-pack")
-    {
-        let expected = get_or_create_api_token();
-        let expected_ext_origin = format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID);
+    // Require Bearer or X-RustWallpaper-Token header with constant-time comparison
+    // on all mutating / privileged routes. Never trust Origin or query-parameter tokens.
+    if requires_auth(method, route_path) {
+        let expected = state.api_token.as_bytes();
         let auth_header = header_str.lines().find_map(|line| {
             line.split_once(':')
                 .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
@@ -255,17 +451,16 @@ async fn handle_connection(
                 .filter(|(name, _)| name.trim().eq_ignore_ascii_case("x-rustwallpaper-token"))
                 .map(|(_, value)| value.trim().to_owned())
         });
-        let is_authed = origin.as_deref() == Some(expected_ext_origin.as_str())
-            || auth_header.as_deref().is_some_and(|h| {
-                h.strip_prefix("Bearer ")
-                    .is_some_and(|tok| tok.trim() == expected)
-            })
-            || token_header.as_deref().is_some_and(|h| h == expected)
-            || path.contains(&format!("token={expected}"));
+        let is_authed = auth_header.as_deref().is_some_and(|h| {
+            h.strip_prefix("Bearer ")
+                .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected))
+        }) || token_header
+            .as_deref()
+            .is_some_and(|h| constant_time_eq(h.as_bytes(), expected));
 
         if !is_authed {
             warn!(
-                path,
+                path = route_path,
                 "Rejected Web API request: missing or invalid bearer token"
             );
             let json = serde_json::json!({
@@ -277,8 +472,11 @@ async fn handle_connection(
         }
     }
 
-    let route_path = path.split('?').next().unwrap_or(path);
     match (method, route_path) {
+        ("POST", "/api/auth/pair") | ("POST", "/api/auth/pair/") => {
+            let body_str = String::from_utf8_lossy(&body_bytes);
+            handle_auth_pair(&mut stream, &state, &body_str, allowed_origin).await?;
+        }
         ("GET", "/api/status") | ("GET", "/api/status/") => {
             handle_status(&mut stream, &tx, allowed_origin).await?;
         }
@@ -352,6 +550,45 @@ async fn handle_connection(
         }
     }
 
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PairRequest {
+    code: String,
+}
+
+async fn handle_auth_pair(
+    stream: &mut TcpStream,
+    state: &WebApiState,
+    body: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let req: PairRequest = match serde_json::from_str(body) {
+        Ok(r) => r,
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "Bad Request",
+                "message": format!("Invalid JSON body: {e}")
+            });
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    if state.consume_pairing_code(&req.code) {
+        let json = serde_json::json!({
+            "token": state.api_token
+        });
+        send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+    } else {
+        warn!("Rejected pairing attempt: invalid, expired, or already used pairing code");
+        let json = serde_json::json!({
+            "error": "Unauthorized",
+            "message": "Invalid, expired, or already used pairing code"
+        });
+        send_json_response(stream, 401, "Unauthorized", &json, allowed_origin).await?;
+    }
     Ok(())
 }
 
@@ -456,7 +693,9 @@ async fn handle_local_web_asset(
     let header = format!(
         "HTTP/1.1 200 OK\r\n\
 Content-Type: text/html; charset=utf-8\r\n\
-Referrer-Policy: strict-origin-when-cross-origin\r\n\
+Content-Security-Policy: {WEB_ASSET_CSP}\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Referrer-Policy: no-referrer\r\n\
 Content-Length: {}\r\n\
 Connection: close\r\n\r\n",
         bytes.len()
@@ -558,6 +797,9 @@ async fn handle_scene_web_asset(
     let header = format!(
         "HTTP/1.1 200 OK\r\n\
 Content-Type: {content_type}\r\n\
+Content-Security-Policy: {WEB_ASSET_CSP}\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Referrer-Policy: no-referrer\r\n\
 Cache-Control: no-cache\r\n\
 Content-Length: {}\r\n\
 Connection: close\r\n\r\n",
@@ -2080,22 +2322,23 @@ async fn dispatch_command(
     }
 }
 
-fn is_allowed_origin(origin: &str) -> bool {
-    if let Some(ext_id) = origin.strip_prefix("chrome-extension://") {
-        return !ext_id.is_empty()
-            && ext_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    }
-    origin == format!("http://127.0.0.1:{DEFAULT_PORT}")
-        || origin == format!("http://localhost:{DEFAULT_PORT}")
+fn expected_extension_origin() -> String {
+    format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID)
 }
 
-fn resolve_cors_origin(allowed_origin: Option<&str>) -> String {
-    match allowed_origin {
-        Some(origin) if is_allowed_origin(origin) => origin.to_string(),
-        _ => format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID),
-    }
+fn is_allowed_origin_for_port(origin: &str, port: u16) -> bool {
+    origin == expected_extension_origin()
+        || origin == format!("http://127.0.0.1:{port}")
+        || origin == format!("http://localhost:{port}")
+}
+
+#[cfg(test)]
+fn is_allowed_origin(origin: &str) -> bool {
+    is_allowed_origin_for_port(origin, DEFAULT_PORT)
+}
+
+fn resolve_cors_origin(_allowed_origin: Option<&str>) -> String {
+    expected_extension_origin()
 }
 
 async fn send_cors_preflight(
@@ -2164,17 +2407,15 @@ mod security_tests {
     use super::*;
 
     #[test]
-    fn only_extension_and_loopback_origins_are_allowed() {
+    fn only_companion_extension_and_loopback_origins_are_allowed() {
         assert!(is_allowed_origin(&format!(
             "chrome-extension://{}",
             wallpaper_windows::EXTENSION_ID
         )));
-        assert!(is_allowed_origin(
-            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        ));
         assert!(is_allowed_origin("http://127.0.0.1:24242"));
         assert!(is_allowed_origin("http://localhost:24242"));
         for origin in [
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "https://evil.example",
             "null",
             "http://127.0.0.1.evil.example:24242",
@@ -2210,18 +2451,285 @@ mod security_tests {
     }
 
     #[test]
-    fn resolve_cors_origin_echoes_allowed_and_falls_back() {
+    fn resolve_cors_origin_is_strictly_pinned_to_companion_extension() {
         let local = format!("chrome-extension://{}", wallpaper_windows::EXTENSION_ID);
         assert_eq!(resolve_cors_origin(Some(&local)), local);
 
         let cws = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        assert_eq!(resolve_cors_origin(Some(cws)), cws);
+        assert_eq!(resolve_cors_origin(Some(cws)), local);
 
         let loopback = "http://127.0.0.1:24242";
-        assert_eq!(resolve_cors_origin(Some(loopback)), loopback);
+        assert_eq!(resolve_cors_origin(Some(loopback)), local);
 
         assert_eq!(resolve_cors_origin(Some("https://evil.example")), local);
         assert_eq!(resolve_cors_origin(None), local);
+    }
+
+    #[test]
+    fn constant_time_eq_checks_exact_bytes() {
+        assert!(constant_time_eq(b"abcdef123456", b"abcdef123456"));
+        assert!(!constant_time_eq(b"abcdef123456", b"abcdef123457"));
+        assert!(!constant_time_eq(b"abcdef123456", b"abcdef12345"));
+        assert!(!constant_time_eq(b"", b"a"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    async fn spawn_test_server(
+        max_connections: usize,
+        header_timeout: Duration,
+    ) -> (
+        std::net::SocketAddr,
+        WebApiState,
+        PathBuf,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "rw_web_api_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = WebApiState {
+            api_token: "0123456789abcdef0123456789abcdef".to_string(),
+            data_dir: temp_dir.clone(),
+            pairing_lock: Arc::new(Mutex::new(())),
+            max_connections,
+            header_timeout,
+            body_timeout: Duration::from_secs(5),
+            body_idle_timeout: Duration::from_secs(2),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(8);
+        let stats = std::sync::Arc::new(std::sync::RwLock::new(
+            wallpaper_core::SystemStats::default(),
+        ));
+        let server_state = state.clone();
+        let handle = tokio::spawn(async move {
+            server_loop_with_listener(listener, tx, stats, server_state).await;
+        });
+        (addr, state, temp_dir, handle)
+    }
+
+    async fn send_raw_http(addr: std::net::SocketAddr, req: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(req.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut resp = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut resp)).await;
+        String::from_utf8_lossy(&resp).to_string()
+    }
+
+    fn run_async<F: std::future::Future>(fut: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(fut)
+    }
+
+    #[test]
+    fn mutating_routes_reject_unauthenticated_and_forged_origin_and_query_token() {
+        run_async(async {
+        let (addr, state, temp_dir, handle) =
+            spawn_test_server(16, Duration::from_secs(5)).await;
+        let expected_ext = expected_extension_origin();
+
+        // GET /api/auth/token must be removed (404)
+        let res = send_raw_http(
+            addr,
+            &format!("GET /api/auth/token HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(res.starts_with("HTTP/1.1 404 "), "got: {res}");
+
+        // Forged chrome-extension:// Origin (arbitrary ID) must be rejected with 403 and never reflected
+        let res = send_raw_http(
+            addr,
+            &format!(
+                "OPTIONS /api/status HTTP/1.1\r\nHost: {addr}\r\nOrigin: chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(res.starts_with("HTTP/1.1 403 "), "got: {res}");
+        assert!(!res.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+
+        // Exact companion extension Origin must NOT bypass token auth on mutating routes
+        for (method, path) in [
+            ("POST", "/api/wallpaper"),
+            ("POST", "/api/action"),
+            ("POST", "/api/import-local"),
+            ("POST", "/api/icon-pack"),
+            ("POST", "/api/icon-pack/import-local"),
+            ("GET", "/api/icon-packs"),
+            ("POST", "/extension/register"),
+        ] {
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {expected_ext}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let res = send_raw_http(addr, &req).await;
+            assert!(
+                res.starts_with("HTTP/1.1 401 "),
+                "expected 401 for {method} {path} with forged/origin-only auth, got: {res}"
+            );
+        }
+
+        // Query parameter ?token=... must NOT authenticate
+        let req = format!(
+            "POST /api/action?token={} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            state.api_token
+        );
+        let res = send_raw_http(addr, &req).await;
+        assert!(res.starts_with("HTTP/1.1 401 "), "got: {res}");
+
+        // Valid X-RustWallpaper-Token header passes auth (reaches JSON/action validation -> 400 Bad Request on `{}`)
+        let req = format!(
+            "POST /api/action HTTP/1.1\r\nHost: {addr}\r\nX-RustWallpaper-Token: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            state.api_token
+        );
+        let res = send_raw_http(addr, &req).await;
+        assert!(res.starts_with("HTTP/1.1 400 "), "got: {res}");
+
+        // Valid Authorization: Bearer header passes auth
+        let req = format!(
+            "POST /api/action HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            state.api_token
+        );
+        let res = send_raw_http(addr, &req).await;
+        assert!(res.starts_with("HTTP/1.1 400 "), "got: {res}");
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn pairing_code_bootstrap_valid_invalid_single_use_and_expired() {
+        run_async(async {
+        let (addr, state, temp_dir, handle) =
+            spawn_test_server(16, Duration::from_secs(5)).await;
+
+        // Invalid code -> 401
+        let body = r#"{"code":"WRONG-CODE-0000"}"#;
+        let res = send_raw_http(
+            addr,
+            &format!(
+                "POST /api/auth/pair HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(res.starts_with("HTTP/1.1 401 "), "got: {res}");
+
+        // Valid code -> 200 with bearer token, then single-use -> second attempt 401
+        let info = create_pairing_code_in_dir(&temp_dir, 60).unwrap();
+        let body = format!(r#"{{"code":"{}"}}"#, info.code);
+        let req = format!(
+            "POST /api/auth/pair HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let res1 = send_raw_http(addr, &req).await;
+        assert!(res1.starts_with("HTTP/1.1 200 "), "got: {res1}");
+        assert!(res1.contains(&state.api_token), "missing token in {res1}");
+
+        let res2 = send_raw_http(addr, &req).await;
+        assert!(
+            res2.starts_with("HTTP/1.1 401 "),
+            "expected single-use rejection, got: {res2}"
+        );
+
+        // Expired code -> 401
+        let expired_info = PairingCodeInfo {
+            code: "EXPI-RED0-0001".to_string(),
+            expires_at_unix: unix_now_secs().saturating_sub(10),
+        };
+        std::fs::write(
+            pairing_code_path(&temp_dir),
+            serde_json::to_string(&expired_info).unwrap(),
+        )
+        .unwrap();
+        let body = r#"{"code":"EXPI-RED0-0001"}"#;
+        let res3 = send_raw_http(
+            addr,
+            &format!(
+                "POST /api/auth/pair HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(res3.starts_with("HTTP/1.1 401 "), "got: {res3}");
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn connection_cap_and_slow_header_absolute_deadline() {
+        run_async(async {
+        // Cap = 2, header_timeout = 250ms
+        let (addr, _state, temp_dir, handle) =
+            spawn_test_server(2, Duration::from_millis(250)).await;
+
+        // Hold 2 connections open without finishing headers
+        let mut s1 = TcpStream::connect(addr).await.unwrap();
+        s1.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
+        let mut s2 = TcpStream::connect(addr).await.unwrap();
+        s2.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
+
+        // Yield briefly so server accepts both and acquires permits
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // 3rd connection should hit cap -> 503 or immediate close
+        let res3 = send_raw_http(
+            addr,
+            &format!("GET /api/status HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            res3.starts_with("HTTP/1.1 503 ") || res3.is_empty(),
+            "expected 503 or clean drop when saturated, got: {res3}"
+        );
+
+        // Now test slowloris absolute deadline: trickle bytes every 80ms (> 250ms total)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut slow = TcpStream::connect(addr).await.unwrap();
+        let start = tokio::time::Instant::now();
+        slow.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
+        let mut got_timeout = false;
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            if slow.write_all(b"X-Slow: 1\r\n").await.is_err() {
+                got_timeout = true;
+                break;
+            }
+            let mut buf = [0u8; 256];
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(Duration::from_millis(20), slow.read(&mut buf)).await
+            {
+                if n == 0 || String::from_utf8_lossy(&buf[..n]).contains("408 Request Timeout") {
+                    got_timeout = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            got_timeout && start.elapsed() < Duration::from_secs(2),
+            "slowloris connection was not terminated by absolute deadline"
+        );
+
+        drop(s1);
+        drop(s2);
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn web_asset_csp_disables_connect_and_same_origin() {
+        assert!(WEB_ASSET_CSP.contains("sandbox allow-scripts"));
+        assert!(!WEB_ASSET_CSP.contains("allow-same-origin"));
+        assert!(WEB_ASSET_CSP.contains("connect-src 'none'"));
+        assert!(WEB_ASSET_CSP.contains("form-action 'none'"));
     }
 
     #[test]

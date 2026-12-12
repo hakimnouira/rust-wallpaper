@@ -306,6 +306,82 @@ impl DesktopApp {
 
         ui.add_space(8.0);
 
+        // --- 2b. Extension Pairing Card ---
+        let pairing_code_id = egui::Id::new("ext_pairing_code_info");
+        let pairing_info = ui
+            .ctx()
+            .data(|d| d.get_temp::<wallpaper_daemon::web_api::PairingCodeInfo>(pairing_code_id));
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        card_frame(&self.theme).show(ui, |ui| {
+            ui.label(egui::RichText::new("Extension Pairing").strong());
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Generate a short-lived one-time pairing code and enter it in the browser extension popup.",
+                )
+                .small()
+                .color(muted),
+            );
+            ui.add_space(8.0);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Generate Pairing Code")
+                                .color(egui::Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(accent),
+                    )
+                    .clicked()
+                {
+                    match wallpaper_daemon::web_api::create_pairing_code() {
+                        Ok(info) => {
+                            ui.ctx().copy_text(info.code.clone());
+                            ui.ctx().data_mut(|d| d.insert_temp(pairing_code_id, info));
+                            self.notice = "Generated one-time pairing code and copied to clipboard.".into();
+                        }
+                        Err(e) => {
+                            self.notice = format!("Failed to generate pairing code: {e}");
+                        }
+                    }
+                }
+
+                if let Some(ref info) = pairing_info {
+                    if info.expires_at_unix > now_unix {
+                        let remaining = info.expires_at_unix - now_unix;
+                        ui.label(
+                            egui::RichText::new(&info.code)
+                                .monospace()
+                                .strong()
+                                .color(egui::Color32::from_rgb(52, 211, 153)),
+                        );
+                        if ui.button("Copy Code").clicked() {
+                            ui.ctx().copy_text(info.code.clone());
+                            self.notice = "Pairing code copied to clipboard.".into();
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("Expires in {remaining}s"))
+                                .small()
+                                .color(muted),
+                        );
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(245, 158, 11),
+                            "Pairing code expired — generate a new one.",
+                        );
+                    }
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
         // --- 3. Chrome Web Store Publishing Card ---
         let cws_zip = wallpaper_windows::browser_extension::find_cws_zip_candidate();
         card_frame(&self.theme).show(ui, |ui| {
