@@ -73,9 +73,9 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
-        ui.label("Resource Usage, Memory & Storage Cleanup");
+        ui.label("Resource Usage, Diagnostics & Storage Cleanup");
         ui.small(
-            "Monitor live RAM & GPU texture footprint, trim memory, and clean orphaned temp files.",
+            "Measured process memory & FPS versus estimated GPU texture/framebuffer footprint.",
         );
         ui.add_space(4.0);
         card_frame(&self.theme).show(ui, |ui| {
@@ -84,24 +84,79 @@ impl DesktopApp {
             #[cfg(not(windows))]
             let ui_ram_bytes = 0_u64;
             let players_ram_bytes: u64 = snapshot.players.iter().map(|p| p.memory_bytes).sum();
+            let players_gpu_tex_bytes: u64 = snapshot
+                .players
+                .iter()
+                .map(|p| p.estimated_gpu_texture_bytes)
+                .sum();
+            let players_gpu_fb_bytes: u64 = snapshot
+                .players
+                .iter()
+                .map(|p| p.estimated_gpu_framebuffer_bytes)
+                .sum();
 
             ui.columns(4, |cols| {
-                cols[0].small("Daemon RAM");
+                cols[0].small("Daemon RAM (Measured)");
                 cols[0].strong(format_file_size(snapshot.daemon_ram_bytes));
 
-                cols[1].small("UI RAM");
+                cols[1].small("UI RAM (Measured)");
                 cols[1].strong(format_file_size(ui_ram_bytes));
 
-                cols[2].small("Active Players RAM");
-                cols[2].strong(format_file_size(players_ram_bytes));
+                cols[2].small("Players RAM (Measured)");
+                let budget_suffix = snapshot
+                    .total_ram_budget_mb
+                    .map(|b| format!(" / {b} MB"))
+                    .unwrap_or_default();
+                cols[2].strong(format!(
+                    "{}{}",
+                    format_file_size(players_ram_bytes),
+                    budget_suffix
+                ));
 
-                cols[3].small("Loaded GPU Textures");
+                cols[3].small("GPU Cost (Estimated)");
                 cols[3].strong(format!(
-                    "{} ({})",
-                    self.textures.len(),
-                    format_file_size(self.current_cache_bytes as u64)
+                    "Tex {} · FB {}",
+                    format_file_size(players_gpu_tex_bytes + self.current_cache_bytes as u64),
+                    format_file_size(players_gpu_fb_bytes)
                 ));
             });
+
+            if !snapshot.players.is_empty() {
+                ui.add_space(6.0);
+                ui.small("Per-Wallpaper Resource Breakdown:");
+                egui::Grid::new("per_wallpaper_diag_grid")
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.small("Display");
+                        ui.small("Renderer");
+                        ui.small("RAM (Meas.)");
+                        ui.small("CPU (Meas.)");
+                        ui.small("FPS (Meas.)");
+                        ui.small("GPU Tex (Est.)");
+                        ui.small("Framebuffer (Est.)");
+                        ui.end_row();
+
+                        for p in &snapshot.players {
+                            ui.label(p.monitor.trim_start_matches(r"\\.\"));
+                            ui.label(if p.renderer.is_empty() {
+                                &p.active_decoder
+                            } else {
+                                &p.renderer
+                            });
+                            ui.label(format_file_size(p.memory_bytes));
+                            ui.label(format!("{:.1}%", p.cpu_percent));
+                            ui.label(
+                                p.measured_fps
+                                    .map(|f| format!("{f:.1}"))
+                                    .unwrap_or_else(|| "—".into()),
+                            );
+                            ui.label(format_file_size(p.estimated_gpu_texture_bytes));
+                            ui.label(format_file_size(p.estimated_gpu_framebuffer_bytes));
+                            ui.end_row();
+                        }
+                    });
+            }
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -148,6 +203,7 @@ impl DesktopApp {
                 (PerformanceProfile::Eco, "Eco (Aggressive)"),
                 (PerformanceProfile::Balanced, "Balanced (Recommended)"),
                 (PerformanceProfile::Performance, "Performance (High Uptime)"),
+                (PerformanceProfile::Custom, "Custom (Manual Tuning)"),
             ] {
                 if ui
                     .selectable_label(snapshot.profile == profile, label)
@@ -211,6 +267,26 @@ impl DesktopApp {
                 "Pause while running on battery power (Laptop Saver)",
             )
             .changed();
+        automation_changed |= ui
+            .checkbox(
+                &mut automation.adaptive_resource_mode,
+                "Adaptive Resource Mode (lower FPS & scene render scale on battery, busy apps, or frame drops)",
+            )
+            .on_hover_text(
+                "Reduces FPS and scene render scale under pressure instead of pausing outright, then restores quality after cooldown.",
+            )
+            .changed();
+        if snapshot.adaptive_active {
+            ui.colored_label(
+                egui::Color32::from_rgb(245, 158, 11),
+                format!(
+                    "Adaptive active: {} ({} FPS · {:.0}% scale)",
+                    snapshot.adaptive_reason.as_deref().unwrap_or("Throttled"),
+                    snapshot.effective_fps_cap.unwrap_or(60),
+                    snapshot.effective_render_scale * 100.0
+                ),
+            );
+        }
         if automation_changed {
             self.send(
                 Command::SetPlaybackSettings(automation),
@@ -226,7 +302,10 @@ impl DesktopApp {
         let mut settings_changed = false;
         let mut target_fps = snapshot.target_fps;
         let mut ram_budget = snapshot.ram_budget_mb;
+        let mut total_ram_budget = snapshot.total_ram_budget_mb;
         let mut quality = snapshot.quality;
+        let mut scene_render_scale = snapshot.scene_render_scale;
+        let mut switch_to_custom = false;
 
         ui.horizontal(|ui| {
             ui.label("Framerate Limit (FPS):");
@@ -283,14 +362,17 @@ impl DesktopApp {
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label("Memory Usage (RAM Limit):");
+            ui.label("Video Cache Budget (MPV Demuxer, Per Player):");
             let current_ram_text = match ram_budget {
-                Some(32) => "32 MB (Low Memory)",
+                Some(32) => "32 MB (Low Cache)",
                 Some(64) => "64 MB (Balanced)",
                 Some(128) => "128 MB (High Performance)",
                 Some(256) => "256 MB (Instant Seeking)",
                 None | Some(0) => "Default (Auto)",
-                Some(_) => "Custom",
+                Some(v) => {
+                    let _ = v;
+                    "Custom"
+                }
             };
             egui::ComboBox::from_id_salt("ram_combo")
                 .selected_text(current_ram_text)
@@ -302,7 +384,7 @@ impl DesktopApp {
                         settings_changed = true;
                     }
                     if ui
-                        .selectable_value(&mut ram_budget, Some(32), "32 MB (Low Memory)")
+                        .selectable_value(&mut ram_budget, Some(32), "32 MB (Low Cache)")
                         .clicked()
                     {
                         settings_changed = true;
@@ -324,6 +406,41 @@ impl DesktopApp {
                         .clicked()
                     {
                         settings_changed = true;
+                    }
+                });
+        })
+        .response
+        .on_hover_text(
+            "Controls MPV's per-player --demuxer-max-bytes video buffer, not total process RAM.",
+        );
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Total Wallpaper RAM Budget (Shared Across Players):");
+            let total_text = match total_ram_budget {
+                None | Some(0) => "Unlimited (Auto)".to_string(),
+                Some(256) => "256 MB (Shared)".to_string(),
+                Some(512) => "512 MB (Shared)".to_string(),
+                Some(768) => "768 MB (Shared)".to_string(),
+                Some(1024) => "1024 MB (Shared)".to_string(),
+                Some(v) => format!("{v} MB (Custom)"),
+            };
+            egui::ComboBox::from_id_salt("total_ram_combo")
+                .selected_text(total_text)
+                .show_ui(ui, |ui| {
+                    for (val, label) in [
+                        (None, "Unlimited (Auto)"),
+                        (Some(256), "256 MB (Shared)"),
+                        (Some(512), "512 MB (Shared)"),
+                        (Some(768), "768 MB (Shared)"),
+                        (Some(1024), "1024 MB (Shared)"),
+                    ] {
+                        if ui
+                            .selectable_value(&mut total_ram_budget, val, label)
+                            .clicked()
+                        {
+                            settings_changed = true;
+                        }
                     }
                 });
         });
@@ -372,16 +489,241 @@ impl DesktopApp {
                 });
         });
 
+        ui.add_space(6.0);
+        ui.collapsing("Custom Tuning Controls (FPS, Cache, Global RAM & Scene Render Scale)", |ui| {
+            ui.horizontal(|ui| {
+                let mut uncapped = target_fps.is_none();
+                if ui.checkbox(&mut uncapped, "Uncapped FPS").changed() {
+                    target_fps = if uncapped { None } else { Some(30) };
+                    settings_changed = true;
+                    switch_to_custom = true;
+                }
+                if let Some(mut fps_val) = target_fps {
+                    if ui
+                        .add(egui::Slider::new(&mut fps_val, 10..=144).text("FPS"))
+                        .changed()
+                    {
+                        target_fps = Some(fps_val);
+                        settings_changed = true;
+                        switch_to_custom = true;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut auto_cache = ram_budget.is_none();
+                if ui.checkbox(&mut auto_cache, "Auto Video Cache").changed() {
+                    ram_budget = if auto_cache { None } else { Some(64) };
+                    settings_changed = true;
+                    switch_to_custom = true;
+                }
+                if let Some(mut cache_val) = ram_budget {
+                    if ui
+                        .add(egui::Slider::new(&mut cache_val, 16..=512).text("MB Video Cache"))
+                        .changed()
+                    {
+                        ram_budget = Some(cache_val);
+                        settings_changed = true;
+                        switch_to_custom = true;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut unlimited = total_ram_budget.is_none();
+                if ui.checkbox(&mut unlimited, "Unlimited Total RAM").changed() {
+                    total_ram_budget = if unlimited { None } else { Some(512) };
+                    settings_changed = true;
+                    switch_to_custom = true;
+                }
+                if let Some(mut total_val) = total_ram_budget {
+                    if ui
+                        .add(egui::Slider::new(&mut total_val, 128..=4096).text("MB Total RAM"))
+                        .changed()
+                    {
+                        total_ram_budget = Some(total_val);
+                        settings_changed = true;
+                        switch_to_custom = true;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut scale = scene_render_scale.unwrap_or(snapshot.effective_render_scale);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut scale, 0.50..=1.00)
+                            .step_by(0.05)
+                            .text("Scene Render Scale"),
+                    )
+                    .changed()
+                {
+                    scene_render_scale = Some(scale.clamp(0.5, 1.0));
+                    settings_changed = true;
+                    switch_to_custom = true;
+                }
+            });
+        });
+
         if settings_changed {
+            if switch_to_custom && snapshot.profile != PerformanceProfile::Custom {
+                self.send(
+                    Command::SetProfile {
+                        profile: PerformanceProfile::Custom,
+                    },
+                    "Switched to Custom profile…",
+                );
+            }
             self.send(
                 Command::SetPerformanceSettings {
                     target_fps,
                     ram_budget_mb: ram_budget,
                     quality,
+                    total_ram_budget_mb: total_ram_budget,
+                    scene_render_scale,
                 },
                 "Performance settings applied…",
             );
         }
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label("Lightweight Profile Comparison");
+        ui.small("Benchmark one wallpaper under two profiles, then stop automatically and restore your settings.");
+        ui.add_space(4.0);
+        card_frame(&self.theme).show(ui, |ui| {
+            if self.compare_wallpaper_id.is_none() {
+                self.compare_wallpaper_id = snapshot.wallpapers.first().map(|w| w.id);
+            }
+            let selected_title = self
+                .compare_wallpaper_id
+                .and_then(|id| snapshot.wallpapers.iter().find(|w| w.id == id))
+                .map(|w| compact_wallpaper_title(w.title(), 32))
+                .unwrap_or_else(|| "Select wallpaper…".into());
+            ui.horizontal(|ui| {
+                ui.label("Wallpaper:");
+                egui::ComboBox::from_id_salt("cmp_wp_combo")
+                    .selected_text(selected_title)
+                    .show_ui(ui, |ui| {
+                        for wp in &snapshot.wallpapers {
+                            ui.selectable_value(
+                                &mut self.compare_wallpaper_id,
+                                Some(wp.id),
+                                compact_wallpaper_title(wp.title(), 36),
+                            );
+                        }
+                    });
+                ui.label("Duration:");
+                egui::ComboBox::from_id_salt("cmp_dur_combo")
+                    .selected_text(format!("{}s / profile", self.compare_duration_secs))
+                    .show_ui(ui, |ui| {
+                        for secs in [3_u64, 5, 8] {
+                            ui.selectable_value(
+                                &mut self.compare_duration_secs,
+                                secs,
+                                format!("{secs}s / profile"),
+                            );
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Profile A:");
+                egui::ComboBox::from_id_salt("cmp_pa_combo")
+                    .selected_text(format!("{:?}", self.compare_profile_a))
+                    .show_ui(ui, |ui| {
+                        for p in [
+                            PerformanceProfile::Eco,
+                            PerformanceProfile::Balanced,
+                            PerformanceProfile::Performance,
+                            PerformanceProfile::Custom,
+                        ] {
+                            ui.selectable_value(&mut self.compare_profile_a, p, format!("{p:?}"));
+                        }
+                    });
+                ui.label("Profile B:");
+                egui::ComboBox::from_id_salt("cmp_pb_combo")
+                    .selected_text(format!("{:?}", self.compare_profile_b))
+                    .show_ui(ui, |ui| {
+                        for p in [
+                            PerformanceProfile::Eco,
+                            PerformanceProfile::Balanced,
+                            PerformanceProfile::Performance,
+                            PerformanceProfile::Custom,
+                        ] {
+                            ui.selectable_value(&mut self.compare_profile_b, p, format!("{p:?}"));
+                        }
+                    });
+                let running = snapshot
+                    .profile_comparison
+                    .as_ref()
+                    .is_some_and(|c| c.in_progress);
+                if ui
+                    .add_enabled(
+                        !running && self.compare_wallpaper_id.is_some() && snapshot.connected,
+                        egui::Button::new(if running {
+                            "Comparing…"
+                        } else {
+                            "Compare Profiles"
+                        }),
+                    )
+                    .clicked()
+                {
+                    if let Some(wp_id) = self.compare_wallpaper_id {
+                        self.send(
+                            Command::CompareProfiles {
+                                wallpaper_id: wp_id,
+                                monitor: self.selected_monitor.clone(),
+                                profile_a: self.compare_profile_a,
+                                profile_b: self.compare_profile_b,
+                                duration_secs: Some(self.compare_duration_secs),
+                            },
+                            "Running lightweight profile comparison…",
+                        );
+                    }
+                }
+            });
+
+            if let Some(cmp) = &snapshot.profile_comparison {
+                ui.add_space(4.0);
+                ui.small(&cmp.status_text);
+                if let (Some(a), Some(b)) = (&cmp.profile_a, &cmp.profile_b) {
+                    egui::Grid::new("cmp_results_grid")
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.small("Metric");
+                            ui.strong(format!("{:?}", a.profile));
+                            ui.strong(format!("{:?}", b.profile));
+                            ui.end_row();
+
+                            ui.label("Avg FPS (Meas.)");
+                            ui.label(
+                                a.avg_fps
+                                    .map(|f| format!("{f:.1}"))
+                                    .unwrap_or_else(|| "—".into()),
+                            );
+                            ui.label(
+                                b.avg_fps
+                                    .map(|f| format!("{f:.1}"))
+                                    .unwrap_or_else(|| "—".into()),
+                            );
+                            ui.end_row();
+
+                            ui.label("Avg / Peak CPU (Meas.)");
+                            ui.label(format!("{:.1}% / {:.1}%", a.avg_cpu_percent, a.peak_cpu_percent));
+                            ui.label(format!("{:.1}% / {:.1}%", b.avg_cpu_percent, b.peak_cpu_percent));
+                            ui.end_row();
+
+                            ui.label("Avg / Peak RAM (Meas.)");
+                            ui.label(format!("{} MB / {} MB", a.avg_ram_mb, a.peak_ram_mb));
+                            ui.label(format!("{} MB / {} MB", b.avg_ram_mb, b.peak_ram_mb));
+                            ui.end_row();
+
+                            ui.label("Startup Time (Meas.)");
+                            ui.label(format!("{} ms", a.startup_ms));
+                            ui.label(format!("{} ms", b.startup_ms));
+                            ui.end_row();
+                        });
+                }
+            }
+        });
 
         ui.add_space(6.0);
         ui.separator();

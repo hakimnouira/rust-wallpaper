@@ -171,6 +171,7 @@ pub fn run_daemon_with_options(
                 PerformanceProfile::Eco => "eco",
                 PerformanceProfile::Balanced => "balanced",
                 PerformanceProfile::Performance => "performance",
+                PerformanceProfile::Custom => "custom",
             };
             library.set_setting("performance_profile", profile_name)?;
         }
@@ -409,6 +410,8 @@ pub fn run_daemon_with_options(
         let mut last_reconcile = Instant::now();
         let mut last_rotation = Instant::now();
         let mut active_benchmark: Option<ipc_commands::ActiveBenchmark> = None;
+        let mut adaptive_ctrl = wallpaper_core::AdaptiveResourceController::default();
+        let mut last_adaptive_tick = Instant::now();
         let mut startup_trimmed = false;
 
         while RUNNING.load(Ordering::SeqCst)
@@ -653,6 +656,183 @@ pub fn run_daemon_with_options(
                         "10-second initial wallpaper benchmark completed. Profiling stopped to save system resources."
                     );
                     active_benchmark = None;
+                }
+            }
+
+            // Lightweight two-profile comparison (bounded finite duration; stops automatically)
+            if let Some(mut cmp) = daemon_cache.active_comparison.take() {
+                if cmp.current.last_sample.elapsed() >= Duration::from_millis(250) {
+                    let fps = manager.get_player_fps(&cmp.device);
+                    let cpu = manager.sample_player_cpu(&cmp.device) as f32;
+                    let ram = manager.get_player_memory(&cmp.device);
+                    cmp.current.record(fps, cpu, ram, now);
+                }
+                if cmp.current.started_at.elapsed() >= Duration::from_secs(cmp.duration_secs) {
+                    let finished = cmp.current.finish(cmp.duration_secs);
+                    if cmp.phase == 0 {
+                        cmp.sample_a = Some(finished);
+                        cmp.phase = 1;
+                        runtime.runtime.set_profile(cmp.profile_b);
+                        let ext_perf = ipc_commands::load_extended_performance_settings(&library);
+                        let scale_b = ipc_commands::effective_scene_render_scale(
+                            cmp.profile_b,
+                            ext_perf.scene_render_scale,
+                            ext_perf.quality,
+                        );
+                        let fps_b = if cmp.profile_b == PerformanceProfile::Eco
+                            && ext_perf.target_fps.is_none()
+                        {
+                            Some(30)
+                        } else {
+                            ext_perf.target_fps
+                        };
+                        manager.apply_scene_performance(fps_b, scale_b);
+                        let start_t = Instant::now();
+                        if let Ok(Some(wp)) = library.get(cmp.wallpaper_id) {
+                            let mut cfg = wp.config.clone();
+                            cfg.target_fps = fps_b;
+                            cfg.ram_budget_mb = wallpaper_core::effective_per_player_cache_mb(
+                                ext_perf.ram_budget_mb,
+                                ext_perf.total_ram_budget_mb,
+                                known_monitors.len(),
+                            );
+                            cfg.quality = ext_perf.quality;
+                            let _ = runtime.assign_user(
+                                &cmp.device,
+                                Assignment {
+                                    video_path: PathBuf::from(&wp.metadata.source),
+                                    config: cfg,
+                                },
+                                &mut manager,
+                                now,
+                            );
+                        }
+                        let startup_ms = start_t.elapsed().as_millis() as u64;
+                        cmp.current = ipc_commands::ProfileSampleAccumulator::new(
+                            cmp.profile_b,
+                            startup_ms,
+                            now,
+                        );
+                        daemon_cache.last_comparison = Some(wallpaper_protocol::ProfileComparisonResult {
+                            wallpaper_id: cmp.wallpaper_id,
+                            monitor: cmp.device.clone(),
+                            profile_a: cmp.sample_a.clone(),
+                            profile_b: None,
+                            in_progress: true,
+                            status_text: format!(
+                                "Measuring {:?} (2/2) for {}s…",
+                                cmp.profile_b, cmp.duration_secs
+                            ),
+                        });
+                        daemon_cache.active_comparison = Some(cmp);
+                    } else {
+                        // Restore original profile & stop profiling completely
+                        runtime.runtime.set_profile(cmp.original_profile);
+                        let ext_perf = ipc_commands::load_extended_performance_settings(&library);
+                        let restore_scale = ipc_commands::effective_scene_render_scale(
+                            cmp.original_profile,
+                            ext_perf.scene_render_scale,
+                            ext_perf.quality,
+                        );
+                        manager.apply_scene_performance(ext_perf.target_fps, restore_scale);
+                        daemon_cache.last_comparison = Some(wallpaper_protocol::ProfileComparisonResult {
+                            wallpaper_id: cmp.wallpaper_id,
+                            monitor: cmp.device.clone(),
+                            profile_a: cmp.sample_a.clone(),
+                            profile_b: Some(finished),
+                            in_progress: false,
+                            status_text: "Comparison complete (profiling stopped).".into(),
+                        });
+                        // active_comparison intentionally stays None
+                    }
+                } else {
+                    daemon_cache.active_comparison = Some(cmp);
+                }
+            }
+
+            // Adaptive resource mode & global RAM budget enforcement (1s cadence)
+            if daemon_cache.active_comparison.is_none()
+                && now.saturating_duration_since(last_adaptive_tick) >= Duration::from_secs(1)
+            {
+                last_adaptive_tick = now;
+                let ext_perf = ipc_commands::load_extended_performance_settings(&library);
+                let profile = runtime.runtime.policy().profile;
+                let base_scale = ipc_commands::effective_scene_render_scale(
+                    profile,
+                    ext_perf.scene_render_scale,
+                    ext_perf.quality,
+                );
+                let base_fps = if profile == PerformanceProfile::Eco && ext_perf.target_fps.is_none() {
+                    Some(30)
+                } else {
+                    ext_perf.target_fps
+                };
+                let total_player_ram_mb: u64 = known_monitors
+                    .iter()
+                    .map(|dev| manager.get_player_memory(dev) / (1024 * 1024))
+                    .sum();
+                let ram_over_budget = ext_perf
+                    .total_ram_budget_mb
+                    .is_some_and(|budget| budget > 0 && total_player_ram_mb > budget as u64);
+
+                if ram_over_budget {
+                    wallpaper_windows::trim_process_working_set();
+                }
+
+                let adaptive_enabled = runtime.runtime.playback_settings().adaptive_resource_mode;
+                if adaptive_enabled {
+                    let on_battery = wallpaper_windows::query_power_status()
+                        .map(|(b, _)| b)
+                        .unwrap_or(false);
+                    let fg_busy = tracker.probe().observations.iter().any(|o| {
+                        matches!(
+                            o.kind,
+                            wallpaper_core::ForegroundKind::Maximized
+                                | wallpaper_core::ForegroundKind::BorderlessFullscreen
+                                | wallpaper_core::ForegroundKind::ExclusiveFullscreen
+                        )
+                    });
+                    let min_measured_fps = known_monitors
+                        .iter()
+                        .filter_map(|dev| manager.get_player_fps(dev))
+                        .reduce(f32::min);
+                    let decision = adaptive_ctrl.evaluate(
+                        wallpaper_core::AdaptiveInput {
+                            on_battery,
+                            foreground_busy: fg_busy,
+                            measured_fps: min_measured_fps,
+                            base_fps_cap: base_fps,
+                            base_render_scale: base_scale,
+                            ram_over_budget,
+                        },
+                        now,
+                    );
+                    if decision.throttled != daemon_cache.adaptive_status.active
+                        || decision.effective_fps_cap != daemon_cache.adaptive_status.effective_fps_cap
+                        || (decision.effective_render_scale - daemon_cache.adaptive_status.effective_render_scale).abs() > 0.01
+                    {
+                        manager.apply_scene_performance(
+                            decision.effective_fps_cap,
+                            decision.effective_render_scale,
+                        );
+                    }
+                    daemon_cache.adaptive_status = ipc_commands::AdaptiveStatusSnapshot {
+                        active: decision.throttled,
+                        reason: decision.reason,
+                        effective_fps_cap: decision.effective_fps_cap,
+                        effective_render_scale: decision.effective_render_scale,
+                    };
+                } else {
+                    if daemon_cache.adaptive_status.active {
+                        adaptive_ctrl.reset();
+                        manager.apply_scene_performance(base_fps, base_scale);
+                    }
+                    daemon_cache.adaptive_status = ipc_commands::AdaptiveStatusSnapshot {
+                        active: false,
+                        reason: None,
+                        effective_fps_cap: base_fps,
+                        effective_render_scale: base_scale,
+                    };
                 }
             }
 

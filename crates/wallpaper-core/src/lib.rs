@@ -1,5 +1,6 @@
 //! Platform-independent domain types for the wallpaper engine.
 
+pub mod adaptive;
 pub mod filter;
 pub mod health;
 pub mod icon_packs;
@@ -16,6 +17,7 @@ pub mod widgets;
 pub mod workshop;
 pub mod zip_wallpaper;
 
+pub use adaptive::{AdaptiveDecision, AdaptiveInput, AdaptiveResourceController};
 pub use filter::{
     AspectRatioFilter, CodecFilter, LibraryQuery, ResolutionFilter, SortDirection, SortKey,
     StatusFilter,
@@ -705,6 +707,8 @@ pub enum PerformanceProfile {
     /// Maximizes uptime: keeps playing behind maximized and borderless apps and only
     /// pauses for exclusive fullscreen (or the session/power events every profile honours).
     Performance,
+    /// User-customized FPS, cache budgets, and scene render scale.
+    Custom,
 }
 
 impl PerformanceProfile {
@@ -714,6 +718,7 @@ impl PerformanceProfile {
             "eco" => Some(Self::Eco),
             "balanced" | "default" => Some(Self::Balanced),
             "performance" | "perf" => Some(Self::Performance),
+            "custom" | "manual" => Some(Self::Custom),
             _ => None,
         }
     }
@@ -737,6 +742,9 @@ pub struct PlaybackPolicy {
     pub pause_on_system_suspend: bool,
     /// Whether to pause playback when running on laptop battery.
     pub pause_on_battery: bool,
+    /// Whether to adaptively lower FPS and scene render scale under battery/load/RAM pressure.
+    #[serde(default)]
+    pub adaptive_resource_mode: bool,
     /// How long a foreground condition must hold before playback is paused.
     pub pause_debounce_millis: u64,
     /// How long the condition must stay cleared before playback resumes.
@@ -756,7 +764,9 @@ impl PlaybackPolicy {
     pub fn for_profile(profile: PerformanceProfile) -> Self {
         let (threshold, pause_ms, resume_ms, poll_ms) = match profile {
             PerformanceProfile::Eco => (ForegroundKind::Maximized, 1000, 2000, 500),
-            PerformanceProfile::Balanced => (ForegroundKind::BorderlessFullscreen, 500, 1500, 250),
+            PerformanceProfile::Balanced | PerformanceProfile::Custom => {
+                (ForegroundKind::BorderlessFullscreen, 500, 1500, 250)
+            }
             PerformanceProfile::Performance => (ForegroundKind::ExclusiveFullscreen, 300, 750, 200),
         };
         Self {
@@ -766,6 +776,7 @@ impl PlaybackPolicy {
             pause_on_display_power_off: true,
             pause_on_system_suspend: true,
             pause_on_battery: matches!(profile, PerformanceProfile::Eco),
+            adaptive_resource_mode: false,
             pause_debounce_millis: pause_ms,
             resume_debounce_millis: resume_ms,
             poll_interval_millis: poll_ms,
@@ -854,6 +865,8 @@ pub struct PlaybackSettings {
     pub pause_on_suspend: bool,
     #[serde(default)]
     pub pause_on_battery: bool,
+    #[serde(default)]
+    pub adaptive_resource_mode: bool,
 }
 
 impl Default for PlaybackSettings {
@@ -864,6 +877,7 @@ impl Default for PlaybackSettings {
             pause_on_display_off: true,
             pause_on_suspend: true,
             pause_on_battery: false,
+            adaptive_resource_mode: false,
         }
     }
 }
@@ -884,6 +898,7 @@ impl PlaybackSettings {
             pause_on_display_off: policy.pause_on_display_power_off,
             pause_on_suspend: policy.pause_on_system_suspend,
             pause_on_battery: policy.pause_on_battery,
+            adaptive_resource_mode: policy.adaptive_resource_mode,
         }
     }
 
@@ -894,6 +909,57 @@ impl PlaybackSettings {
         policy.pause_on_display_power_off = self.pause_on_display_off;
         policy.pause_on_system_suspend = self.pause_on_suspend;
         policy.pause_on_battery = self.pause_on_battery;
+        policy.adaptive_resource_mode = self.adaptive_resource_mode;
+    }
+}
+
+/// Computes the per-player MPV demuxer video cache budget (MB) when a global shared
+/// wallpaper RAM budget (`total_ram_budget_mb`) and/or a per-player `video_cache_mb` cap
+/// is configured across `active_players`.
+pub fn effective_per_player_cache_mb(
+    video_cache_mb: Option<u32>,
+    total_ram_budget_mb: Option<u32>,
+    active_players: usize,
+) -> Option<u32> {
+    let global_share = total_ram_budget_mb.filter(|&v| v > 0).map(|total| {
+        let count = active_players.max(1) as u32;
+        let per_player_total = total / count;
+        // Reserve ~32 MB per player for decoder/process overhead; floor cache at 16 MB.
+        per_player_total.saturating_sub(32).max(16)
+    });
+    match (video_cache_mb.filter(|&v| v > 0), global_share) {
+        (Some(cache), Some(share)) => Some(cache.min(share)),
+        (Some(cache), None) => Some(cache),
+        (None, Some(share)) => Some(share),
+        (None, None) => None,
+    }
+}
+
+/// Estimates GPU framebuffer/swapchain memory (in bytes) for a display surface.
+pub fn estimate_framebuffer_bytes(
+    width: u32,
+    height: u32,
+    render_scale: f32,
+    is_scene: bool,
+) -> u64 {
+    let base_pixels = (width as u64).saturating_mul(height as u64);
+    if base_pixels == 0 {
+        return 0;
+    }
+    if is_scene {
+        // Double-buffered RGBA8 swapchain + optional scaled offscreen FBO.
+        let swapchain = base_pixels.saturating_mul(4).saturating_mul(2);
+        let scale = render_scale.clamp(0.5, 1.0) as f64;
+        if scale < 0.999 {
+            let scaled_w = ((width as f64) * scale).round().max(1.0) as u64;
+            let scaled_h = ((height as f64) * scale).round().max(1.0) as u64;
+            swapchain.saturating_add(scaled_w.saturating_mul(scaled_h).saturating_mul(4))
+        } else {
+            swapchain
+        }
+    } else {
+        // Triple-buffered RGBA8/NV12 presentation surfaces for hardware video decode.
+        base_pixels.saturating_mul(4).saturating_mul(3)
     }
 }
 
@@ -1049,7 +1115,36 @@ mod tests {
             PerformanceProfile::parse("balanced"),
             Some(PerformanceProfile::Balanced)
         );
+        assert_eq!(
+            PerformanceProfile::parse("custom"),
+            Some(PerformanceProfile::Custom)
+        );
         assert_eq!(PerformanceProfile::parse("turbo"), Option::None);
+    }
+
+    #[test]
+    fn global_ram_budget_splits_per_player_cache_and_estimates_framebuffers() {
+        assert_eq!(effective_per_player_cache_mb(Some(128), None, 2), Some(128));
+        // 512 MB across 2 players -> 256 - 32 = 224 MB, capped by 128 MB video cache -> 128 MB
+        assert_eq!(
+            effective_per_player_cache_mb(Some(128), Some(512), 2),
+            Some(128)
+        );
+        // 256 MB across 3 players -> 85 - 32 = 53 MB < 128 MB
+        assert_eq!(
+            effective_per_player_cache_mb(Some(128), Some(256), 3),
+            Some(53)
+        );
+        // Very tight budget floors at 16 MB
+        assert_eq!(effective_per_player_cache_mb(None, Some(64), 4), Some(16));
+
+        let fb_full = estimate_framebuffer_bytes(1920, 1080, 1.0, true);
+        let fb_scaled = estimate_framebuffer_bytes(1920, 1080, 0.75, true);
+        assert!(fb_scaled > fb_full);
+        assert_eq!(
+            estimate_framebuffer_bytes(1920, 1080, 1.0, false),
+            1920 * 1080 * 4 * 3
+        );
     }
 
     #[test]

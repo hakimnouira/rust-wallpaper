@@ -1380,6 +1380,40 @@ impl WallpaperManager {
             .unwrap_or(0.0)
     }
 
+    /// Returns measured FPS for a native scene player on `device`, if available.
+    pub fn get_player_fps(&self, device: &str) -> Option<f32> {
+        self.scene_players
+            .get(device)
+            .and_then(|s| s.measured_fps())
+    }
+
+    /// Returns effective render scale (`0.50..=1.00`) for a native scene player on `device`.
+    pub fn get_player_render_scale(&self, device: &str) -> Option<f32> {
+        self.scene_players
+            .get(device)
+            .map(|s| s.effective_render_scale())
+    }
+
+    /// Returns estimated GPU texture memory (bytes) uploaded by the scene player on `device`.
+    pub fn get_player_estimated_texture_bytes(&self, device: &str) -> u64 {
+        self.scene_players
+            .get(device)
+            .map(|s| s.estimated_texture_bytes())
+            .unwrap_or(0)
+    }
+
+    /// Returns the surface `(width, height)` for `device` if a host window exists.
+    pub fn get_player_surface_size(&self, device: &str) -> Option<(u32, u32)> {
+        self.windows
+            .get(device)
+            .map(|w| (w.width, w.height))
+    }
+
+    /// Returns `true` if `device` is currently running a native OpenGL scene player.
+    pub fn is_scene_player(&self, device: &str) -> bool {
+        self.scene_players.contains_key(device)
+    }
+
     /// Dynamically changes the video rotation (0, 90, 180, 270) of a running player.
     pub fn set_player_rotation(
         &mut self,

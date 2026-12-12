@@ -59,6 +59,13 @@ mod desktop {
         desktop_icons_auto_hide: bool,
         desktop_icons_restore_on_exit: bool,
         daemon_ram_bytes: u64,
+        total_ram_budget_mb: Option<u32>,
+        scene_render_scale: Option<f32>,
+        adaptive_active: bool,
+        adaptive_reason: Option<String>,
+        effective_fps_cap: Option<u32>,
+        effective_render_scale: f32,
+        profile_comparison: Option<wallpaper_protocol::ProfileComparisonResult>,
         last_cleanup_notice: Option<String>,
         last_updated: Option<Instant>,
     }
@@ -314,6 +321,10 @@ mod desktop {
         pub(crate) hotkey_icons_char: String,
         pub(crate) browse_category: browse::BrowseCategory,
         pub(crate) browse_use_isolated: bool,
+        pub(crate) compare_wallpaper_id: Option<WallpaperId>,
+        pub(crate) compare_profile_a: PerformanceProfile,
+        pub(crate) compare_profile_b: PerformanceProfile,
+        pub(crate) compare_duration_secs: u64,
         screenshot_runner: Option<ScreenshotRunner>,
     }
 
@@ -481,6 +492,10 @@ mod desktop {
                 hotkey_icons_char: prefs.hotkey_icons_char,
                 browse_category: browse::BrowseCategory::All,
                 browse_use_isolated: false,
+                compare_wallpaper_id: None,
+                compare_profile_a: PerformanceProfile::Eco,
+                compare_profile_b: PerformanceProfile::Performance,
+                compare_duration_secs: 5,
                 screenshot_runner: capture_screenshots.map(ScreenshotRunner::new),
             }
         }
@@ -1978,6 +1993,13 @@ mod desktop {
                                             desktop_icons_restore_on_exit: dash
                                                 .desktop_icons_restore_on_exit,
                                             daemon_ram_bytes: dash.daemon_ram_bytes,
+                                            total_ram_budget_mb: dash.total_ram_budget_mb,
+                                            scene_render_scale: dash.scene_render_scale,
+                                            adaptive_active: dash.adaptive_active,
+                                            adaptive_reason: dash.adaptive_reason,
+                                            effective_fps_cap: dash.effective_fps_cap,
+                                            effective_render_scale: dash.effective_render_scale,
+                                            profile_comparison: dash.profile_comparison,
                                             last_cleanup_notice: snapshot
                                                 .lock()
                                                 .ok()

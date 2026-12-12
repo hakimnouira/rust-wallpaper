@@ -8,6 +8,9 @@ const PAUSE_ON_LOCK_KEY: &str = "pause_on_lock";
 const PAUSE_ON_DISPLAY_OFF_KEY: &str = "pause_on_display_off";
 const PAUSE_ON_SUSPEND_KEY: &str = "pause_on_suspend";
 const PAUSE_ON_BATTERY_KEY: &str = "playback.pause_on_battery";
+const ADAPTIVE_RESOURCE_MODE_KEY: &str = "playback.adaptive_resource_mode";
+const TOTAL_RAM_BUDGET_KEY: &str = "total_ram_budget_mb";
+const SCENE_RENDER_SCALE_KEY: &str = "scene_render_scale";
 const ROTATION_PLAYLIST_KEY: &str = "rotation.active_playlist_id";
 const ROTATION_AUTO_ENABLED_KEY: &str = "rotation.auto_cycle_enabled";
 const ROTATION_AUTO_INTERVAL_KEY: &str = "rotation.auto_cycle_interval_secs";
@@ -42,6 +45,11 @@ pub(super) fn load_playback_settings(library: &WallpaperLibrary) -> PlaybackSett
         ),
         pause_on_suspend: load_bool(library, PAUSE_ON_SUSPEND_KEY, default.pause_on_suspend),
         pause_on_battery: load_bool(library, PAUSE_ON_BATTERY_KEY, default.pause_on_battery),
+        adaptive_resource_mode: load_bool(
+            library,
+            ADAPTIVE_RESOURCE_MODE_KEY,
+            default.adaptive_resource_mode,
+        ),
     }
 }
 
@@ -52,9 +60,160 @@ fn persist_playback_settings(library: &WallpaperLibrary, settings: PlaybackSetti
         (PAUSE_ON_DISPLAY_OFF_KEY, settings.pause_on_display_off),
         (PAUSE_ON_SUSPEND_KEY, settings.pause_on_suspend),
         (PAUSE_ON_BATTERY_KEY, settings.pause_on_battery),
+        (ADAPTIVE_RESOURCE_MODE_KEY, settings.adaptive_resource_mode),
     ] {
         let _ = library.set_setting(key, if value { "1" } else { "0" });
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ExtendedPerformanceSettings {
+    pub target_fps: Option<u32>,
+    pub ram_budget_mb: Option<u32>,
+    pub total_ram_budget_mb: Option<u32>,
+    pub quality: wallpaper_core::VideoQuality,
+    pub scene_render_scale: Option<f32>,
+}
+
+pub(super) fn load_extended_performance_settings(
+    library: &WallpaperLibrary,
+) -> ExtendedPerformanceSettings {
+    let (target_fps, ram_budget_mb, quality) = load_performance_settings(library);
+    let total_ram_budget_mb = match library.get_setting(TOTAL_RAM_BUDGET_KEY) {
+        Ok(Some(value)) if value.trim().is_empty() => None,
+        Ok(Some(value)) => value.trim().parse::<u32>().ok().filter(|&v| v > 0),
+        _ => None,
+    };
+    let scene_render_scale = match library.get_setting(SCENE_RENDER_SCALE_KEY) {
+        Ok(Some(value)) if value.trim().is_empty() => None,
+        Ok(Some(value)) => value
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .map(|v| v.clamp(0.5, 1.0)),
+        _ => None,
+    };
+    ExtendedPerformanceSettings {
+        target_fps,
+        ram_budget_mb,
+        total_ram_budget_mb,
+        quality,
+        scene_render_scale,
+    }
+}
+
+pub(super) fn effective_scene_render_scale(
+    profile: PerformanceProfile,
+    custom_scale: Option<f32>,
+    quality: wallpaper_core::VideoQuality,
+) -> f32 {
+    if profile == PerformanceProfile::Eco && custom_scale.is_none() {
+        0.75
+    } else {
+        custom_scale
+            .unwrap_or_else(|| WallpaperManager::scale_for_quality(quality))
+            .clamp(0.5, 1.0)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct AdaptiveStatusSnapshot {
+    pub active: bool,
+    pub reason: Option<String>,
+    pub effective_fps_cap: Option<u32>,
+    pub effective_render_scale: f32,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ProfileSampleAccumulator {
+    pub profile: PerformanceProfile,
+    pub started_at: Instant,
+    pub last_sample: Instant,
+    pub startup_ms: u64,
+    pub fps_sum: f64,
+    pub fps_count: u32,
+    pub cpu_sum: f64,
+    pub cpu_count: u32,
+    pub peak_cpu_percent: f32,
+    pub ram_sum_mb: u64,
+    pub ram_count: u32,
+    pub peak_ram_mb: u32,
+}
+
+impl ProfileSampleAccumulator {
+    pub fn new(profile: PerformanceProfile, startup_ms: u64, now: Instant) -> Self {
+        Self {
+            profile,
+            started_at: now,
+            last_sample: now - Duration::from_millis(250),
+            startup_ms,
+            fps_sum: 0.0,
+            fps_count: 0,
+            cpu_sum: 0.0,
+            cpu_count: 0,
+            peak_cpu_percent: 0.0,
+            ram_sum_mb: 0,
+            ram_count: 0,
+            peak_ram_mb: 0,
+        }
+    }
+
+    pub fn record(&mut self, fps: Option<f32>, cpu_percent: f32, ram_bytes: u64, now: Instant) {
+        self.last_sample = now;
+        if let Some(f) = fps.filter(|&v| v > 0.0) {
+            self.fps_sum += f as f64;
+            self.fps_count = self.fps_count.saturating_add(1);
+        }
+        let cpu = cpu_percent.max(0.0);
+        self.cpu_sum += cpu as f64;
+        self.cpu_count = self.cpu_count.saturating_add(1);
+        if cpu > self.peak_cpu_percent {
+            self.peak_cpu_percent = cpu;
+        }
+        let ram_mb = (ram_bytes as f64 / (1024.0 * 1024.0)).round() as u32;
+        self.ram_sum_mb = self.ram_sum_mb.saturating_add(ram_mb as u64);
+        self.ram_count = self.ram_count.saturating_add(1);
+        if ram_mb > self.peak_ram_mb {
+            self.peak_ram_mb = ram_mb;
+        }
+    }
+
+    pub fn finish(&self, duration_secs: u64) -> wallpaper_protocol::ProfileBenchmarkSample {
+        wallpaper_protocol::ProfileBenchmarkSample {
+            profile: self.profile,
+            avg_fps: if self.fps_count > 0 {
+                Some(((self.fps_sum / self.fps_count as f64) * 10.0).round() as f32 / 10.0)
+            } else {
+                None
+            },
+            avg_cpu_percent: if self.cpu_count > 0 {
+                ((self.cpu_sum / self.cpu_count as f64) * 10.0).round() as f32 / 10.0
+            } else {
+                0.0
+            },
+            peak_cpu_percent: (self.peak_cpu_percent * 10.0).round() / 10.0,
+            avg_ram_mb: if self.ram_count > 0 {
+                (self.ram_sum_mb / self.ram_count as u64) as u32
+            } else {
+                0
+            },
+            peak_ram_mb: self.peak_ram_mb,
+            startup_ms: self.startup_ms,
+            duration_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ActiveProfileComparison {
+    pub wallpaper_id: wallpaper_core::WallpaperId,
+    pub device: String,
+    pub profile_b: PerformanceProfile,
+    pub duration_secs: u64,
+    pub original_profile: PerformanceProfile,
+    pub phase: u8, // 0 = running A, 1 = running B
+    pub current: ProfileSampleAccumulator,
+    pub sample_a: Option<wallpaper_protocol::ProfileBenchmarkSample>,
 }
 
 /// Shared reader for the persisted global FPS/RAM/quality settings.
@@ -105,6 +264,9 @@ pub(super) struct DaemonCache {
     pub auto_cycle_index: usize,
     pub auto_cycle_last_time: Instant,
     pub rotation_counter: u64,
+    pub adaptive_status: AdaptiveStatusSnapshot,
+    pub active_comparison: Option<ActiveProfileComparison>,
+    pub last_comparison: Option<wallpaper_protocol::ProfileComparisonResult>,
 }
 
 impl DaemonCache {
@@ -139,6 +301,14 @@ impl DaemonCache {
             auto_cycle_index: 0,
             auto_cycle_last_time: now,
             rotation_counter: 0,
+            adaptive_status: AdaptiveStatusSnapshot {
+                active: false,
+                reason: None,
+                effective_fps_cap: None,
+                effective_render_scale: 1.0,
+            },
+            active_comparison: None,
+            last_comparison: None,
         }
     }
 
@@ -242,6 +412,22 @@ fn build_player_status_items(
         } else {
             decoder.clone()
         };
+        let cpu_percent = manager.sample_player_cpu(&device) as f32;
+        let measured_fps = manager.get_player_fps(&device);
+        let is_scene = manager.is_scene_player(&device);
+        let effective_render_scale = manager.get_player_render_scale(&device);
+        let estimated_gpu_texture_bytes = manager.get_player_estimated_texture_bytes(&device);
+        let estimated_gpu_framebuffer_bytes = manager
+            .get_player_surface_size(&device)
+            .map(|(w, h)| {
+                wallpaper_core::estimate_framebuffer_bytes(
+                    w,
+                    h,
+                    effective_render_scale.unwrap_or(1.0),
+                    is_scene,
+                )
+            })
+            .unwrap_or(0);
         items.push(wallpaper_protocol::PlayerStatusInfo {
             monitor: device.clone(),
             state,
@@ -258,6 +444,11 @@ fn build_player_status_items(
                 .unwrap_or_default(),
             source: manager.active_source_string(&device),
             renderer,
+            cpu_percent,
+            measured_fps,
+            effective_render_scale,
+            estimated_gpu_texture_bytes,
+            estimated_gpu_framebuffer_bytes,
         });
     }
     items
@@ -334,14 +525,19 @@ fn apply_wallpaper_by_id(
     // runtime.assign_user so RuntimeSupervisor::lifecycle tracks the assignment and
     // reconcile() will not overwrite active web/stream playback.
     let mut play_config = wallpaper.config.clone();
-    let (default_fps, default_ram, global_quality) = load_performance_settings(library);
+    let ext_perf = load_extended_performance_settings(library);
+    let effective_cache = wallpaper_core::effective_per_player_cache_mb(
+        ext_perf.ram_budget_mb,
+        ext_perf.total_ram_budget_mb,
+        known.len(),
+    );
     if play_config.target_fps.is_none() {
-        play_config.target_fps = default_fps;
+        play_config.target_fps = ext_perf.target_fps;
     }
     if play_config.ram_budget_mb.is_none() {
-        play_config.ram_budget_mb = default_ram;
+        play_config.ram_budget_mb = effective_cache;
     }
-    play_config.quality = global_quality;
+    play_config.quality = ext_perf.quality;
     let assignment = Assignment {
         video_path: PathBuf::from(&wallpaper.metadata.source),
         config: play_config,
@@ -873,20 +1069,24 @@ pub(super) fn dispatch_ipc(
                 PerformanceProfile::Eco => "eco",
                 PerformanceProfile::Balanced => "balanced",
                 PerformanceProfile::Performance => "performance",
+                PerformanceProfile::Custom => "custom",
             };
             if let Err(error) = library.set_setting("performance_profile", profile_name) {
                 return failure(ErrorCode::Internal, error.to_string());
             }
             runtime.runtime.set_profile(profile);
-            let (target_fps, _, quality) = load_performance_settings(library);
-            if profile == PerformanceProfile::Eco {
-                manager.apply_scene_performance(Some(30), 0.75);
+            let ext_perf = load_extended_performance_settings(library);
+            let scale = effective_scene_render_scale(
+                profile,
+                ext_perf.scene_render_scale,
+                ext_perf.quality,
+            );
+            let fps = if profile == PerformanceProfile::Eco && ext_perf.target_fps.is_none() {
+                Some(30)
             } else {
-                manager.apply_scene_performance(
-                    target_fps,
-                    WallpaperManager::scale_for_quality(quality),
-                );
-            }
+                ext_perf.target_fps
+            };
+            manager.apply_scene_performance(fps, scale);
             Response::Accepted
         }
         Command::GetProfile => Response::Profile(runtime.runtime.policy().profile),
@@ -921,6 +1121,8 @@ pub(super) fn dispatch_ipc(
             target_fps,
             ram_budget_mb,
             quality,
+            total_ram_budget_mb,
+            scene_render_scale,
         } => {
             let _ = library.set_setting(
                 "target_fps",
@@ -930,40 +1132,54 @@ pub(super) fn dispatch_ipc(
                 "ram_budget_mb",
                 &ram_budget_mb.map(|v| v.to_string()).unwrap_or_default(),
             );
+            let _ = library.set_setting(
+                TOTAL_RAM_BUDGET_KEY,
+                &total_ram_budget_mb
+                    .filter(|&v| v > 0)
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            );
             let _ = library.set_setting("quality", quality.as_str());
+            let clamped_scale = scene_render_scale.map(|s| s.clamp(0.5, 1.0));
+            let _ = library.set_setting(
+                SCENE_RENDER_SCALE_KEY,
+                &clamped_scale.map(|s| format!("{s:.2}")).unwrap_or_default(),
+            );
 
+            let effective_cache = wallpaper_core::effective_per_player_cache_mb(
+                ram_budget_mb,
+                total_ram_budget_mb,
+                known.len(),
+            );
             for device in known {
                 if let Some(desc) = runtime.lifecycle.registry().descriptor_for_device(device) {
                     if let Some((assignment, _)) = runtime.lifecycle.registry().desired(&desc.id) {
                         let mut updated = assignment.clone();
                         updated.config.target_fps = target_fps;
-                        updated.config.ram_budget_mb = ram_budget_mb;
+                        updated.config.ram_budget_mb = effective_cache;
                         updated.config.quality = quality;
                         let _ = runtime.assign_user(device, updated, manager, now);
                     }
                 }
             }
-            if runtime.runtime.policy().profile == PerformanceProfile::Eco {
-                manager.apply_scene_performance(Some(30), 0.75);
-            } else {
-                manager.apply_scene_performance(
-                    target_fps,
-                    WallpaperManager::scale_for_quality(quality),
-                );
-            }
+            let profile = runtime.runtime.policy().profile;
+            let scale = effective_scene_render_scale(profile, clamped_scale, quality);
+            manager.apply_scene_performance(target_fps, scale);
             runtime.lifecycle.registry_mut().apply_playback_defaults(
                 target_fps,
-                ram_budget_mb,
+                effective_cache,
                 quality,
             );
             Response::Accepted
         }
         Command::GetPerformanceSettings => {
-            let (target_fps, ram_budget_mb, quality) = load_performance_settings(library);
+            let ext_perf = load_extended_performance_settings(library);
             Response::PerformanceSettings {
-                target_fps,
-                ram_budget_mb,
-                quality,
+                target_fps: ext_perf.target_fps,
+                ram_budget_mb: ext_perf.ram_budget_mb,
+                quality: ext_perf.quality,
+                total_ram_budget_mb: ext_perf.total_ram_budget_mb,
+                scene_render_scale: ext_perf.scene_render_scale,
             }
         }
         Command::SetWallpaperRotation {
@@ -1047,6 +1263,75 @@ pub(super) fn dispatch_ipc(
             }
             Response::Accepted
         }
+        Command::CompareProfiles {
+            wallpaper_id,
+            monitor,
+            profile_a,
+            profile_b,
+            duration_secs,
+        } => {
+            let target_dev = match monitor {
+                Some(name) => resolve_device(&name, known)
+                    .unwrap_or_else(|| known.first().cloned().unwrap_or_default()),
+                None => known.first().cloned().unwrap_or_default(),
+            };
+            if target_dev.is_empty() {
+                return failure(
+                    ErrorCode::NotFound,
+                    "no connected monitors are available for comparison".into(),
+                );
+            }
+            let secs = duration_secs.unwrap_or(5).clamp(3, 10);
+            let original_profile = runtime.runtime.policy().profile;
+            runtime.runtime.set_profile(profile_a);
+            let ext_perf = load_extended_performance_settings(library);
+            let scale_a = effective_scene_render_scale(
+                profile_a,
+                ext_perf.scene_render_scale,
+                ext_perf.quality,
+            );
+            let fps_a = if profile_a == PerformanceProfile::Eco && ext_perf.target_fps.is_none() {
+                Some(30)
+            } else {
+                ext_perf.target_fps
+            };
+            manager.apply_scene_performance(fps_a, scale_a);
+            let start_t = Instant::now();
+            if let Err((code, msg)) = apply_wallpaper_by_id(
+                wallpaper_id,
+                Some(target_dev.clone()),
+                library,
+                runtime,
+                manager,
+                known,
+                now,
+                &mut None,
+            ) {
+                runtime.runtime.set_profile(original_profile);
+                return failure(code, msg);
+            }
+            let startup_ms = start_t.elapsed().as_millis() as u64;
+            cache.active_comparison = Some(ActiveProfileComparison {
+                wallpaper_id,
+                device: target_dev.clone(),
+                profile_b,
+                duration_secs: secs,
+                original_profile,
+                phase: 0,
+                current: ProfileSampleAccumulator::new(profile_a, startup_ms, now),
+                sample_a: None,
+            });
+            cache.last_comparison = Some(wallpaper_protocol::ProfileComparisonResult {
+                wallpaper_id,
+                monitor: target_dev,
+                profile_a: None,
+                profile_b: None,
+                in_progress: true,
+                status_text: format!("Measuring {profile_a:?} (1/2) for {secs}s…"),
+            });
+            Response::Accepted
+        }
+        Command::GetProfileComparison => Response::ProfileComparison(cache.last_comparison.clone()),
         Command::SavePlaylist { playlist } => {
             cache.invalidate_library();
             match library.save_playlist(&playlist) {
@@ -1119,7 +1404,7 @@ pub(super) fn dispatch_ipc(
                 Err(error) => return failure(ErrorCode::Internal, error.to_string()),
             };
             let players = build_player_status_items(runtime, manager, known, None);
-            let (target_fps, ram_budget_mb, quality) = load_performance_settings(library);
+            let ext_perf = load_extended_performance_settings(library);
             let profile = runtime.runtime.policy().profile;
             let playback_settings = runtime.runtime.playback_settings();
             let active_playlist_id = cache.active_playlist_id.clone();
@@ -1136,9 +1421,9 @@ pub(super) fn dispatch_ipc(
                 players,
                 profile,
                 playback_settings,
-                target_fps,
-                ram_budget_mb,
-                quality,
+                target_fps: ext_perf.target_fps,
+                ram_budget_mb: ext_perf.ram_budget_mb,
+                quality: ext_perf.quality,
                 extension_registered: ext.registered,
                 extension_crx_available: ext.crx_available,
                 extension_crx_path: ext.crx_path.clone(),
@@ -1164,6 +1449,21 @@ pub(super) fn dispatch_ipc(
                 desktop_icons_auto_hide: icon_policy.auto_hide_when_active,
                 desktop_icons_restore_on_exit: icon_policy.restore_on_exit,
                 daemon_ram_bytes: wallpaper_windows::get_current_process_ram_bytes(),
+                total_ram_budget_mb: ext_perf.total_ram_budget_mb,
+                scene_render_scale: ext_perf.scene_render_scale,
+                adaptive_active: cache.adaptive_status.active,
+                adaptive_reason: cache.adaptive_status.reason.clone(),
+                effective_fps_cap: cache.adaptive_status.effective_fps_cap,
+                effective_render_scale: if cache.adaptive_status.active {
+                    cache.adaptive_status.effective_render_scale
+                } else {
+                    effective_scene_render_scale(
+                        profile,
+                        ext_perf.scene_render_scale,
+                        ext_perf.quality,
+                    )
+                },
+                profile_comparison: cache.last_comparison.clone(),
             }))
         }
         Command::SetFavorite {
@@ -1546,6 +1846,7 @@ mod tests {
             pause_on_display_off: true,
             pause_on_suspend: false,
             pause_on_battery: true,
+            adaptive_resource_mode: true,
         };
         persist_playback_settings(&library, settings);
         let reloaded = load_playback_settings(&library);
@@ -1553,9 +1854,37 @@ mod tests {
 
         let disabled = PlaybackSettings {
             pause_on_battery: false,
+            adaptive_resource_mode: false,
             ..settings
         };
         persist_playback_settings(&library, disabled);
         assert_eq!(load_playback_settings(&library), disabled);
+    }
+
+    #[test]
+    fn extended_performance_settings_persist_global_ram_and_scale() {
+        let library = WallpaperLibrary::in_memory().unwrap();
+        let _ = library.set_setting(TOTAL_RAM_BUDGET_KEY, "512");
+        let _ = library.set_setting(SCENE_RENDER_SCALE_KEY, "0.78");
+        let ext = load_extended_performance_settings(&library);
+        assert_eq!(ext.total_ram_budget_mb, Some(512));
+        assert!((ext.scene_render_scale.unwrap() - 0.78).abs() < 1e-3);
+    }
+
+    #[test]
+    fn profile_sample_accumulator_computes_avg_and_peak_metrics() {
+        let t0 = Instant::now();
+        let mut acc = ProfileSampleAccumulator::new(PerformanceProfile::Balanced, 145, t0);
+        acc.record(Some(58.0), 4.0, 100 * 1024 * 1024, t0 + Duration::from_millis(250));
+        acc.record(Some(60.0), 6.0, 140 * 1024 * 1024, t0 + Duration::from_millis(500));
+        let summary = acc.finish(5);
+        assert_eq!(summary.profile, PerformanceProfile::Balanced);
+        assert_eq!(summary.startup_ms, 145);
+        assert!((summary.avg_fps.unwrap() - 59.0).abs() < 0.2);
+        assert!((summary.avg_cpu_percent - 5.0).abs() < 0.2);
+        assert!((summary.peak_cpu_percent - 6.0).abs() < 0.2);
+        assert_eq!(summary.avg_ram_mb, 120);
+        assert_eq!(summary.peak_ram_mb, 140);
+        assert_eq!(summary.duration_secs, 5);
     }
 }

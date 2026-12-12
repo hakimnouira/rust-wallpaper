@@ -100,6 +100,10 @@ pub enum Command {
         target_fps: Option<u32>,
         ram_budget_mb: Option<u32>,
         quality: VideoQuality,
+        #[serde(default)]
+        total_ram_budget_mb: Option<u32>,
+        #[serde(default)]
+        scene_render_scale: Option<f32>,
     },
     GetPerformanceSettings,
     SetWallpaperRotation {
@@ -118,6 +122,17 @@ pub enum Command {
         wallpaper_id: WallpaperId,
         monitor: Option<String>,
     },
+    /// Run a bounded side-by-side comparison of one wallpaper under two profiles.
+    CompareProfiles {
+        wallpaper_id: WallpaperId,
+        monitor: Option<String>,
+        profile_a: PerformanceProfile,
+        profile_b: PerformanceProfile,
+        #[serde(default)]
+        duration_secs: Option<u64>,
+    },
+    /// Query the active or most recent profile comparison result.
+    GetProfileComparison,
     SavePlaylist {
         playlist: wallpaper_core::WallpaperPlaylist,
     },
@@ -239,6 +254,40 @@ pub struct PlayerStatusInfo {
     pub source: Option<String>,
     #[serde(default)]
     pub renderer: String,
+    #[serde(default)]
+    pub cpu_percent: f32,
+    #[serde(default)]
+    pub measured_fps: Option<f32>,
+    #[serde(default)]
+    pub effective_render_scale: Option<f32>,
+    #[serde(default)]
+    pub estimated_gpu_texture_bytes: u64,
+    #[serde(default)]
+    pub estimated_gpu_framebuffer_bytes: u64,
+}
+
+/// Measured resource summary for one profile in a [`ProfileComparisonResult`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileBenchmarkSample {
+    pub profile: PerformanceProfile,
+    pub avg_fps: Option<f32>,
+    pub avg_cpu_percent: f32,
+    pub peak_cpu_percent: f32,
+    pub avg_ram_mb: u32,
+    pub peak_ram_mb: u32,
+    pub startup_ms: u64,
+    pub duration_secs: u64,
+}
+
+/// Result (or in-progress status) of a finite two-profile comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileComparisonResult {
+    pub wallpaper_id: WallpaperId,
+    pub monitor: String,
+    pub profile_a: Option<ProfileBenchmarkSample>,
+    pub profile_b: Option<ProfileBenchmarkSample>,
+    pub in_progress: bool,
+    pub status_text: String,
 }
 
 /// Complete batched snapshot returned by `Command::GetDashboardSnapshot`.
@@ -280,6 +329,20 @@ pub struct DashboardSnapshot {
     pub desktop_icons_restore_on_exit: bool,
     #[serde(default)]
     pub daemon_ram_bytes: u64,
+    #[serde(default)]
+    pub total_ram_budget_mb: Option<u32>,
+    #[serde(default)]
+    pub scene_render_scale: Option<f32>,
+    #[serde(default)]
+    pub adaptive_active: bool,
+    #[serde(default)]
+    pub adaptive_reason: Option<String>,
+    #[serde(default)]
+    pub effective_fps_cap: Option<u32>,
+    #[serde(default)]
+    pub effective_render_scale: f32,
+    #[serde(default)]
+    pub profile_comparison: Option<ProfileComparisonResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,7 +412,12 @@ pub enum Response {
         target_fps: Option<u32>,
         ram_budget_mb: Option<u32>,
         quality: VideoQuality,
+        #[serde(default)]
+        total_ram_budget_mb: Option<u32>,
+        #[serde(default)]
+        scene_render_scale: Option<f32>,
     },
+    ProfileComparison(Option<ProfileComparisonResult>),
     PlaylistList(Vec<wallpaper_core::WallpaperPlaylist>),
     /// Browser companion extension status — serialized from wallpaper_windows::ExtensionStatus.
     ExtensionStatus {
@@ -513,6 +581,7 @@ mod tests {
             pause_on_display_off: true,
             pause_on_suspend: false,
             pause_on_battery: false,
+            adaptive_resource_mode: true,
         };
         let request = RequestEnvelope::new(Command::SetPlaybackSettings(settings));
         let encoded = serde_json::to_vec(&request).unwrap();
@@ -603,6 +672,11 @@ mod tests {
                 suspension_reasons: Vec::new(),
                 source: Some("video.mp4".into()),
                 renderer: "d3d11va".into(),
+                cpu_percent: 1.5,
+                measured_fps: Some(60.0),
+                effective_render_scale: Some(1.0),
+                estimated_gpu_texture_bytes: 0,
+                estimated_gpu_framebuffer_bytes: 1920 * 1080 * 12,
             }],
             profile: PerformanceProfile::Balanced,
             playback_settings: PlaybackSettings::default(),
@@ -626,6 +700,13 @@ mod tests {
             desktop_icons_auto_hide: false,
             desktop_icons_restore_on_exit: true,
             daemon_ram_bytes: 0,
+            total_ram_budget_mb: Some(512),
+            scene_render_scale: Some(0.85),
+            adaptive_active: true,
+            adaptive_reason: Some("Battery power".into()),
+            effective_fps_cap: Some(15),
+            effective_render_scale: 0.70,
+            profile_comparison: None,
         };
         let resp =
             ResponseEnvelope::new(Uuid::new_v4(), Response::DashboardSnapshot(Box::new(snap)));
@@ -644,5 +725,16 @@ mod tests {
         let s_enc = serde_json::to_vec(&scene_req).unwrap();
         let s_dec: RequestEnvelope = serde_json::from_slice(&s_enc).unwrap();
         assert_eq!(s_dec, scene_req);
+
+        let cmp_req = RequestEnvelope::new(Command::CompareProfiles {
+            wallpaper_id: WallpaperId::new(),
+            monitor: None,
+            profile_a: PerformanceProfile::Eco,
+            profile_b: PerformanceProfile::Performance,
+            duration_secs: Some(5),
+        });
+        let c_enc = serde_json::to_vec(&cmp_req).unwrap();
+        let c_dec: RequestEnvelope = serde_json::from_slice(&c_enc).unwrap();
+        assert_eq!(c_dec, cmp_req);
     }
 }

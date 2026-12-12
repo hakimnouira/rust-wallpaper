@@ -81,7 +81,15 @@ impl DesktopApp {
         let stat_items = [
             ("Displays", snapshot.monitors.len().to_string(), "connected"),
             ("Playing", playing.to_string(), "active players"),
-            ("Engine RAM", format!("{total_mem_mb} MB"), "working set"),
+            (
+                "Engine RAM (Meas.)",
+                format!("{total_mem_mb} MB"),
+                if snapshot.total_ram_budget_mb.is_some() {
+                    "of shared budget"
+                } else {
+                    "working set"
+                },
+            ),
             (
                 "Library",
                 snapshot.wallpapers.len().to_string(),
@@ -110,6 +118,17 @@ impl DesktopApp {
                 ui.strong("Playback policy");
                 ui.add_space(4.0);
                 ui.label(format!("Profile: {:?}", snapshot.profile));
+                if snapshot.adaptive_active {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(245, 158, 11),
+                        format!(
+                            "Adaptive: {} ({} FPS · {:.0}% scale)",
+                            snapshot.adaptive_reason.as_deref().unwrap_or("Throttled"),
+                            snapshot.effective_fps_cap.unwrap_or(60),
+                            snapshot.effective_render_scale * 100.0
+                        ),
+                    );
+                }
                 ui.label(format!(
                     "Fullscreen: {}",
                     fullscreen_text(snapshot.playback_settings.fullscreen_pause)

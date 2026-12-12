@@ -90,6 +90,8 @@ pub struct SceneRuntimeState {
 pub struct SceneRuntimeControl {
     pub state: Mutex<SceneRuntimeState>,
     pub wake: Condvar,
+    pub measured_fps_x100: std::sync::atomic::AtomicU32,
+    pub estimated_texture_bytes: std::sync::atomic::AtomicU64,
 }
 
 impl SceneRuntimeControl {
@@ -112,7 +114,30 @@ impl SceneRuntimeControl {
                 stop: false,
             }),
             wake: Condvar::new(),
+            measured_fps_x100: std::sync::atomic::AtomicU32::new(0),
+            estimated_texture_bytes: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    pub fn measured_fps(&self) -> Option<f32> {
+        let raw = self.measured_fps_x100.load(std::sync::atomic::Ordering::Relaxed);
+        if raw == 0 {
+            None
+        } else {
+            Some(raw as f32 / 100.0)
+        }
+    }
+
+    pub fn estimated_texture_bytes(&self) -> u64 {
+        self.estimated_texture_bytes
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn effective_render_scale(&self) -> f32 {
+        self.state
+            .lock()
+            .map(|g| (g.render_scale * g.settings.render_scale).clamp(0.5, 1.0))
+            .unwrap_or(1.0)
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -366,6 +391,18 @@ impl NativeScenePlayer {
 
     pub fn update_scene_settings(&self, settings: SceneUserSettings) {
         self.control.set_scene_settings(settings);
+    }
+
+    pub fn measured_fps(&self) -> Option<f32> {
+        self.control.measured_fps()
+    }
+
+    pub fn estimated_texture_bytes(&self) -> u64 {
+        self.control.estimated_texture_bytes()
+    }
+
+    pub fn effective_render_scale(&self) -> f32 {
+        self.control.effective_render_scale()
     }
 
     pub fn memory_bytes(&self) -> u64 {
@@ -932,10 +969,16 @@ unsafe fn upload_rgba_texture(
     Ok(tex)
 }
 
-fn load_image_texture(gl: &glow::Context, path: &Path, wrap_repeat: bool) -> Option<glow::Texture> {
+fn load_image_texture(
+    gl: &glow::Context,
+    path: &Path,
+    wrap_repeat: bool,
+    total_tex_bytes: &mut u64,
+) -> Option<glow::Texture> {
     let img = image::open(path).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     let tex = unsafe { upload_rgba_texture(gl, w, h, img.as_raw(), wrap_repeat) }.ok()?;
+    *total_tex_bytes = total_tex_bytes.saturating_add((w as u64) * (h as u64) * 4);
     drop(img); // Immediately release CPU RAM after GPU upload
     Some(tex)
 }
@@ -1409,10 +1452,13 @@ fn run_gl_render_loop(
 
         // Preload textures onto GPU (CPU buffers dropped immediately inside load_image_texture)
         let mut tex_map: HashMap<String, glow::Texture> = HashMap::new();
+        let mut total_tex_bytes: u64 = 0;
         for obj in &bundle.objects {
             if let Some(rel) = &obj.texture {
                 if !tex_map.contains_key(rel) {
-                    if let Some(t) = load_image_texture(&gl, &scene_dir.join(rel), false) {
+                    if let Some(t) =
+                        load_image_texture(&gl, &scene_dir.join(rel), false, &mut total_tex_bytes)
+                    {
                         tex_map.insert(rel.clone(), t);
                     }
                 }
@@ -1421,7 +1467,12 @@ fn run_gl_render_loop(
                 let repeat = eff.kind == "waterripple" || eff.kind == "scroll";
                 for rel in eff.textures.iter().flatten() {
                     if !tex_map.contains_key(rel) {
-                        if let Some(t) = load_image_texture(&gl, &scene_dir.join(rel), repeat) {
+                        if let Some(t) = load_image_texture(
+                            &gl,
+                            &scene_dir.join(rel),
+                            repeat,
+                            &mut total_tex_bytes,
+                        ) {
                             tex_map.insert(rel.clone(), t);
                         }
                     }
@@ -1431,12 +1482,17 @@ fn run_gl_render_loop(
         for p in &bundle.particles {
             if let Some(rel) = &p.texture {
                 if !tex_map.contains_key(rel) {
-                    if let Some(t) = load_image_texture(&gl, &scene_dir.join(rel), false) {
+                    if let Some(t) =
+                        load_image_texture(&gl, &scene_dir.join(rel), false, &mut total_tex_bytes)
+                    {
                         tex_map.insert(rel.clone(), t);
                     }
                 }
             }
         }
+        control
+            .estimated_texture_bytes
+            .store(total_tex_bytes, std::sync::atomic::Ordering::Relaxed);
 
         let font_bytes = load_font_bytes_map(scene_dir, &bundle);
         let mut text_cache: HashMap<i64, (String, glow::Texture)> = HashMap::new();
@@ -1460,6 +1516,8 @@ fn run_gl_render_loop(
         let mut scale_fbo: Option<ScaleFbo> = None;
         let mut elapsed = 0.0f32;
         let mut last_tick = Instant::now();
+        let mut fps_window_start = Instant::now();
+        let mut fps_window_frames: u32 = 0;
         let mut px_smooth = [0.0f32, 0.0f32];
 
         loop {
@@ -2068,6 +2126,17 @@ fn run_gl_render_loop(
             }
 
             let _ = SwapBuffers(hdc);
+            fps_window_frames = fps_window_frames.saturating_add(1);
+            let fps_elapsed = fps_window_start.elapsed();
+            if fps_elapsed >= Duration::from_secs(1) {
+                let measured = (fps_window_frames as f64 / fps_elapsed.as_secs_f64()) as f32;
+                control.measured_fps_x100.store(
+                    (measured * 100.0).round().max(1.0) as u32,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                fps_window_frames = 0;
+                fps_window_start = Instant::now();
+            }
 
             // Frame rate cap (defaults to 60 fps when uncapped so desktop stays cool)
             let eff_fps = settings.fps_cap.or(fps_cap).unwrap_or(60).clamp(15, 144);
