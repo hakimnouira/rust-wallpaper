@@ -968,9 +968,9 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    fn build_custom_zip(
-        entries: &[(&str, &[u8], bool, Option<u32>, u16, u32)],
-    ) -> Vec<u8> {
+    type CustomZipEntry<'a> = (&'a str, &'a [u8], bool, Option<u32>, u16, u32);
+
+    fn build_custom_zip(entries: &[CustomZipEntry<'_>]) -> Vec<u8> {
         let mut archive = Vec::new();
         let mut central = Vec::new();
 

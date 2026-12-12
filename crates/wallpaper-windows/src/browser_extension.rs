@@ -245,9 +245,7 @@ fn remove_from_extension_settings(
         .ok()?
         .as_object()
         .cloned()?;
-    if root.remove(extension_id).is_none() {
-        return None;
-    }
+    root.remove(extension_id)?;
     if root.is_empty() {
         Some(None)
     } else {

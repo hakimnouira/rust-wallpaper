@@ -2058,38 +2058,42 @@ where
     download_online_file_with_policy(url, destination, cancelled, max_bytes, progress, false)
 }
 
-fn download_via_curl<F>(
-    target_url: &str,
-    referer_url: &str,
-    temp_path: &Path,
-    destination: &Path,
-    cancelled: &AtomicBool,
+struct CurlDownloadOptions<'a> {
+    target_url: &'a str,
+    referer_url: &'a str,
+    temp_path: &'a Path,
+    destination: &'a Path,
+    cancelled: &'a AtomicBool,
     max_bytes: u64,
-    mut progress: F,
     allow_local: bool,
+}
+
+fn download_via_curl<F>(
+    opts: &CurlDownloadOptions<'_>,
+    mut progress: F,
 ) -> Result<u64, OnlineError>
 where
     F: FnMut(u64, Option<u64>),
 {
     let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let hdr_temp_path = temp_path.with_extension("part.hdr");
-    let mut current_url = target_url.to_string();
+    let hdr_temp_path = opts.temp_path.with_extension("part.hdr");
+    let mut current_url = opts.target_url.to_string();
     let started = Instant::now();
 
     for _ in 0..=MAX_REDIRECT_HOPS {
-        if cancelled.load(Ordering::Relaxed) {
+        if opts.cancelled.load(Ordering::Relaxed) {
             let _ = fs::remove_file(&hdr_temp_path);
             return Err(OnlineError::Cancelled);
         }
-        let target = validate_and_resolve_url(&current_url, allow_local)?;
-        let _ = fs::remove_file(temp_path);
+        let target = validate_and_resolve_url(&current_url, opts.allow_local)?;
+        let _ = fs::remove_file(opts.temp_path);
         let _ = fs::remove_file(&hdr_temp_path);
 
         let mut cmd = std::process::Command::new(curl_bin);
         cmd.args([
             "-s",
             "--max-filesize",
-            &max_bytes.to_string(),
+            &opts.max_bytes.to_string(),
             "--max-time",
             "600",
             "--connect-timeout",
@@ -2102,12 +2106,12 @@ where
         if let Some(resolve_arg) = format_curl_resolve_arg(&target) {
             cmd.args(["--resolve", &resolve_arg]);
         }
-        let referer_header = format!("Referer: {referer_url}");
+        let referer_header = format!("Referer: {}", opts.referer_url);
         cmd.args(["-H", &referer_header]);
         cmd.arg("-D");
         cmd.arg(&hdr_temp_path);
         cmd.arg("-o");
-        cmd.arg(temp_path);
+        cmd.arg(opts.temp_path);
         cmd.arg(target.url.as_str());
 
         #[cfg(windows)]
@@ -2122,7 +2126,7 @@ where
             .map_err(|e| OnlineError::Network(format!("Failed to spawn curl fallback: {e}")))?;
 
         loop {
-            if cancelled.load(Ordering::Relaxed) {
+            if opts.cancelled.load(Ordering::Relaxed) {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = fs::remove_file(&hdr_temp_path);
@@ -2134,12 +2138,12 @@ where
                 let _ = fs::remove_file(&hdr_temp_path);
                 return Err(OnlineError::Network("Download timed out".into()));
             }
-            if let Ok(meta) = fs::metadata(temp_path) {
-                if meta.len() > max_bytes {
+            if let Ok(meta) = fs::metadata(opts.temp_path) {
+                if meta.len() > opts.max_bytes {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = fs::remove_file(&hdr_temp_path);
-                    return Err(OnlineError::TooLarge(max_bytes));
+                    return Err(OnlineError::TooLarge(opts.max_bytes));
                 }
                 progress(meta.len(), None);
             }
@@ -2163,7 +2167,7 @@ where
                         .url
                         .join(&location)
                         .map_err(|e| OnlineError::Network(e.to_string()))?;
-                    validate_and_resolve_url(next_url.as_str(), allow_local)?;
+                    validate_and_resolve_url(next_url.as_str(), opts.allow_local)?;
                     current_url = next_url.to_string();
                     break;
                 }
@@ -2172,14 +2176,14 @@ where
                         "Download failed: HTTP {http_status}"
                     )));
                 }
-                let metadata = fs::metadata(temp_path)?;
+                let metadata = fs::metadata(opts.temp_path)?;
                 let size = metadata.len();
-                if size > max_bytes {
-                    return Err(OnlineError::TooLarge(max_bytes));
+                if size > opts.max_bytes {
+                    return Err(OnlineError::TooLarge(opts.max_bytes));
                 }
-                validate_downloaded_media(temp_path)?;
+                validate_downloaded_media(opts.temp_path)?;
                 progress(size, Some(size));
-                publish_download(temp_path, destination)?;
+                publish_download(opts.temp_path, opts.destination)?;
                 return Ok(size);
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -2269,14 +2273,16 @@ where
                 // Clean up partial temp file and fallback seamlessly to system curl!
                 let _ = fs::remove_file(&temp_path);
                 download_via_curl(
-                    &target_url,
-                    url,
-                    &temp_path,
-                    destination,
-                    cancelled,
-                    max_bytes,
+                    &CurlDownloadOptions {
+                        target_url: &target_url,
+                        referer_url: url,
+                        temp_path: &temp_path,
+                        destination,
+                        cancelled,
+                        max_bytes,
+                        allow_local,
+                    },
                     &mut progress,
-                    allow_local,
                 )
             }
         }
@@ -2630,14 +2636,16 @@ mod tests {
         let temp_file = temp_dir.join("curl_dest.mp4.part");
         let mut reports = Vec::new();
         let result = download_via_curl(
-            &format!("http://{address}/video.mp4"),
-            "http://example.com",
-            &temp_file,
-            &destination,
-            &AtomicBool::new(false),
-            1024,
+            &CurlDownloadOptions {
+                target_url: &format!("http://{address}/video.mp4"),
+                referer_url: "http://example.com",
+                temp_path: &temp_file,
+                destination: &destination,
+                cancelled: &AtomicBool::new(false),
+                max_bytes: 1024,
+                allow_local: true,
+            },
             |received, total| reports.push((received, total)),
-            true,
         );
         server.join().unwrap();
         assert_eq!(result.unwrap(), 10);
@@ -3141,14 +3149,16 @@ mod tests {
         let destination = temp_dir.join("redir.mp4");
         let temp_file = temp_dir.join("redir.mp4.part");
         let result = download_via_curl(
-            &format!("http://{address}/start"),
-            "http://example.com",
-            &temp_file,
-            &destination,
-            &AtomicBool::new(false),
-            1024,
+            &CurlDownloadOptions {
+                target_url: &format!("http://{address}/start"),
+                referer_url: "http://example.com",
+                temp_path: &temp_file,
+                destination: &destination,
+                cancelled: &AtomicBool::new(false),
+                max_bytes: 1024,
+                allow_local: true,
+            },
             |_, _| {},
-            true,
         );
         server.join().unwrap();
         assert_eq!(result.unwrap(), 10);

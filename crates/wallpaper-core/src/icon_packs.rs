@@ -166,10 +166,8 @@ fn is_unsafe_zip_attrs(version_made_by: u16, external_attrs: u32) -> bool {
             return true;
         }
     }
-    if creator == 0 || creator == 10 || creator == 14 {
-        if (external_attrs & 0x0400) != 0 {
-            return true;
-        }
+    if (creator == 0 || creator == 10 || creator == 14) && (external_attrs & 0x0400) != 0 {
+        return true;
     }
     false
 }
@@ -1148,9 +1146,9 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_base);
     }
 
-    fn build_custom_zip(
-        entries: &[(&str, &[u8], bool, Option<u32>, u16, u32)],
-    ) -> Vec<u8> {
+    type CustomZipEntry<'a> = (&'a str, &'a [u8], bool, Option<u32>, u16, u32);
+
+    fn build_custom_zip(entries: &[CustomZipEntry<'_>]) -> Vec<u8> {
         use flate2::write::DeflateEncoder;
         use flate2::Compression;
 
