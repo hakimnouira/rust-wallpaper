@@ -51,32 +51,73 @@ async function updateBadge(online) {
   } catch (_) {}
 }
 
-async function getAuthToken(forceRefresh = false) {
-  if (!forceRefresh) {
-    const { authToken = null } = await getSessionState(["authToken"]);
-    if (authToken) return authToken;
+async function getAuthToken() {
+  try {
+    const local = await chrome.storage.local.get(["authToken"]);
+    if (local && local.authToken) return local.authToken;
+  } catch (_) {}
+  const session = await getSessionState(["authToken"]);
+  if (session && session.authToken) {
+    try {
+      await chrome.storage.local.set({ authToken: session.authToken });
+    } catch (_) {}
+    return session.authToken;
+  }
+  return null;
+}
+
+async function setAuthToken(token) {
+  try {
+    await chrome.storage.local.set({ authToken: token });
+  } catch (_) {}
+  await setSessionState({ authToken: token });
+}
+
+async function clearAuthToken() {
+  try {
+    await chrome.storage.local.remove(["authToken"]);
+  } catch (_) {}
+  await setSessionState({ authToken: null });
+}
+
+async function pairWithDaemon(code) {
+  const trimmed = typeof code === "string" ? code.trim() : "";
+  if (!trimmed) {
+    return { success: false, error: "Please enter a pairing code." };
   }
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   try {
-    const res = await fetch(`${API_BASE}/api/auth/token`, {
+    const res = await fetch(`${API_BASE}/api/auth/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: trimmed }),
       cache: "no-store",
       signal: controller.signal,
     });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.token) {
-        await setSessionState({ authToken: data.token });
-        return data.token;
-      }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data && data.token) {
+      await setAuthToken(data.token);
+      return { success: true };
     }
-  } catch (_) {
-    // Daemon offline
+    return {
+      success: false,
+      error: (data && (data.message || data.error)) || `Pairing failed (HTTP ${res.status})`,
+    };
+  } catch (err) {
+    const isOffline =
+      err && (err.name === "AbortError" || (err.message && err.message.includes("Failed to fetch")));
+    return {
+      success: false,
+      error: isOffline
+        ? "RustWallpaper daemon is offline. Start the desktop app first."
+        : (err && err.message) || "Pairing request failed.",
+      daemonOffline: isOffline,
+    };
   } finally {
     clearTimeout(timeoutId);
   }
-  return null;
 }
 
 // --- IDM-Style Network Media Sniffing ---
@@ -506,14 +547,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "PAIR_EXTENSION") {
+    void (async () => {
+      const result = await pairWithDaemon(message.code);
+      sendResponse(result);
+    })();
+    return true;
+  }
+
+  if (message.action === "UNPAIR_EXTENSION") {
+    void (async () => {
+      await clearAuthToken();
+      sendResponse({ success: true });
+    })();
+    return true;
+  }
+
   if (message.action === "CHECK_STATUS") {
     void (async () => {
+      const paired = Boolean(await getAuthToken());
       const online = await checkDaemonHealth();
       if (!online) {
         sendResponse({
           success: false,
           error: "RustWallpaper daemon is not running on 127.0.0.1:24242",
           daemonOnline: false,
+          paired,
         });
         return;
       }
@@ -527,9 +586,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
-        sendResponse({ success: true, data, daemonOnline: true });
+        sendResponse({ success: true, data, daemonOnline: true, paired });
       } catch (err) {
-        sendResponse({ success: false, error: err.message, daemonOnline: false });
+        sendResponse({ success: false, error: err.message, daemonOnline: false, paired });
       } finally {
         clearTimeout(timeoutId);
       }
@@ -605,39 +664,48 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === "SEND_ACTION") {
     void (async () => {
+      const token = await getAuthToken();
+      if (!token) {
+        sendResponse({
+          success: false,
+          needsPairing: true,
+          error: "Extension is not paired. Open the popup and enter a pairing code from RustWallpaper.",
+        });
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
       try {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-          try {
-            const token = await getAuthToken(attempt > 0);
-            const headers = { "Content-Type": "application/json" };
-            if (token) headers["Authorization"] = `Bearer ${token}`;
+        const headers = {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        };
 
-            const payload = { ...(message.payload || {}) };
-            if (typeof payload.monitor === "string" && payload.monitor.startsWith("hw:")) {
-              payload.monitor = null;
-            }
-
-            const resp = await fetch(`${API_BASE}/api/action`, {
-              method: "POST",
-              headers,
-              body: JSON.stringify(payload),
-              signal: controller.signal,
-            });
-
-            if (resp.status === 401 && attempt === 0) {
-              await setSessionState({ authToken: null });
-              continue;
-            }
-
-            const data = await resp.json().catch(() => ({}));
-            sendResponse({ success: resp.ok, data });
-            return;
-          } finally {
-            clearTimeout(timeoutId);
-          }
+        const payload = { ...(message.payload || {}) };
+        if (typeof payload.monitor === "string" && payload.monitor.startsWith("hw:")) {
+          payload.monitor = null;
         }
+
+        const resp = await fetch(`${API_BASE}/api/action`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        if (resp.status === 401) {
+          await clearAuthToken();
+          sendResponse({
+            success: false,
+            needsPairing: true,
+            error: "Extension pairing expired or rejected. Please re-pair in the popup.",
+          });
+          return;
+        }
+
+        const data = await resp.json().catch(() => ({}));
+        sendResponse({ success: resp.ok, data });
       } catch (err) {
         const isOffline =
           err.name === "AbortError" || (err.message && err.message.includes("Failed to fetch"));
@@ -648,6 +716,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             : err.message,
           daemonOffline: isOffline,
         });
+      } finally {
+        clearTimeout(timeoutId);
       }
     })();
     return true;
@@ -861,40 +931,42 @@ function deriveTitleFromDownload(item, fallback = "Web Wallpaper") {
 }
 
 async function postLocalJsonWithRetry(endpoint, payload, timeoutMs = 120000) {
-  let lastError = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const token = await getAuthToken(attempt > 0);
-      const headers = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
-
-      const resp = await fetch(`${API_BASE}${endpoint}`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (resp.status === 401 && attempt === 0) {
-        await setSessionState({ authToken: null });
-        continue;
-      }
-
-      const data = await resp.json().catch(() => ({}));
-      return { ok: resp.ok, status: resp.status, data };
-    } catch (err) {
-      lastError = err;
-      if (err && err.name === "AbortError") {
-        throw err;
-      }
-    } finally {
-      clearTimeout(timeoutId);
-    }
+  const token = await getAuthToken();
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      needsPairing: true,
+      data: { message: "Extension is not paired with RustWallpaper." },
+    };
   }
-  if (lastError) throw lastError;
-  return { ok: false, status: 0, data: {} };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    };
+
+    const resp = await fetch(`${API_BASE}${endpoint}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (resp.status === 401) {
+      await clearAuthToken();
+      const data = await resp.json().catch(() => ({}));
+      return { ok: false, status: 401, needsPairing: true, data };
+    }
+
+    const data = await resp.json().catch(() => ({}));
+    return { ok: resp.ok, status: resp.status, data };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 async function cleanupCompletedDownload(downloadId, shouldDelete) {
@@ -1260,9 +1332,27 @@ async function sendWallpaperWithRetry(
       const controller = new AbortController();
       requestTimeoutId = setTimeout(() => controller.abort(), 180000);
 
-      const token = await getAuthToken(attempt > 0);
-      const headers = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const token = await getAuthToken();
+      if (!token) {
+        clearTimeout(requestTimeoutId);
+        if (showToast) {
+          await sendToastToTab(tabId, "Pair extension in popup first.", "error");
+        }
+        notifyUser(
+          "Pairing Required",
+          "Open the RustWallpaper extension popup and enter a pairing code from the desktop app."
+        );
+        return {
+          success: false,
+          needsPairing: true,
+          error: "Extension is not paired. Open the popup and enter a pairing code.",
+        };
+      }
+
+      const headers = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      };
 
       const response = await fetch(`${API_BASE}/api/wallpaper`, {
         method: "POST",
@@ -1274,9 +1364,20 @@ async function sendWallpaperWithRetry(
       clearTimeout(requestTimeoutId);
       requestTimeoutId = undefined;
 
-      if (response.status === 401 && attempt === 0) {
-        await setSessionState({ authToken: null });
-        continue;
+      if (response.status === 401) {
+        await clearAuthToken();
+        if (showToast) {
+          await sendToastToTab(tabId, "Extension pairing required (401).", "error");
+        }
+        notifyUser(
+          "Pairing Required",
+          "Your extension token was rejected. Open the extension popup to re-pair."
+        );
+        return {
+          success: false,
+          needsPairing: true,
+          error: "Extension is not paired (401). Enter a new pairing code in the popup.",
+        };
       }
 
       if (!response.ok) {

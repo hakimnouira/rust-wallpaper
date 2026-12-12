@@ -240,6 +240,37 @@
       background: linear-gradient(135deg, #12141c, #161b2a);
     }
 
+    .card.pairing-card {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: linear-gradient(135deg, #16141c, #1d1812);
+    }
+
+    .pairing-desc {
+      font-size: 11px;
+      color: #d1d5db;
+      line-height: 1.45;
+      margin-bottom: 8px;
+    }
+
+    .pairing-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .pairing-row input[type="text"] {
+      flex: 1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .pairing-row .btn {
+      width: auto;
+      white-space: nowrap;
+      padding: 7px 12px;
+    }
+
     .btn-cyan {
       background: linear-gradient(135deg, #7c7cff, #06b6d4);
       color: #0a0b0e;
@@ -471,6 +502,20 @@
         </svg>
       </button>
     </div>
+  </div>
+
+  <div id="pairingCard" class="card pairing-card" style="display: none;">
+    <div class="card-header">
+      <span class="section-title" style="color: #fbbf24;">Pairing Required</span>
+    </div>
+    <p class="pairing-desc">
+      Enter the one-time pairing code from <strong>RustWallpaper Desktop &rarr; Browser Extension</strong>.
+    </p>
+    <div class="pairing-row">
+      <input type="text" id="pairingCodeInput" placeholder="XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+      <button id="pairBtn" class="btn btn-primary" type="button">Pair</button>
+    </div>
+    <div id="pairingFeedback" class="msg-feedback"></div>
   </div>
 
   <div class="card">

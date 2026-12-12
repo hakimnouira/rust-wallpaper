@@ -31,6 +31,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   const siteHostLabel = document.getElementById("siteHostLabel");
   const historyList = document.getElementById("historyList");
   const clearHistoryBtn = document.getElementById("clearHistoryBtn");
+  const pairingCard = document.getElementById("pairingCard");
+  const pairingCodeInput = document.getElementById("pairingCodeInput");
+  const pairBtn = document.getElementById("pairBtn");
+  const pairingFeedback = document.getElementById("pairingFeedback");
 
   let activeHostname = "";
   let activeIconPackInfo = null;
@@ -42,6 +46,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     autoImportIconPacks: true,
     deleteZipAfterImport: false,
   };
+
+  function setPairingVisible(needsPairing, message = "") {
+    if (!pairingCard) return;
+    pairingCard.style.display = needsPairing ? "block" : "none";
+    if (pairingFeedback) {
+      pairingFeedback.textContent = message;
+      pairingFeedback.className = message ? "msg-feedback error" : "msg-feedback";
+    }
+  }
 
   function setFeedback(text, type = "") {
     feedback.textContent = text;
@@ -211,6 +224,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   async function checkStatus() {
     try {
       const res = await chrome.runtime.sendMessage({ action: "CHECK_STATUS" });
+      if (res && typeof res.paired === "boolean") {
+        setPairingVisible(!res.paired);
+      }
       if (res && res.success && res.data) {
         setDaemonStatus(true);
         if (Array.isArray(res.data.monitors) && res.data.monitors.length > 0) {
@@ -270,6 +286,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       });
       if (res && res.success) {
         setFeedback(successText, "success");
+      } else if (res && res.needsPairing) {
+        setPairingVisible(true, res.error || "Please pair the extension first.");
+        setFeedback(res.error || "Pairing required.", "error");
       } else if (res && res.daemonOffline) {
         setDaemonStatus(false);
         setFeedback("Desktop engine is offline.", "error");
@@ -341,6 +360,9 @@ document.addEventListener("DOMContentLoaded", async () => {
           "error"
         );
         await loadHistory();
+      } else if (res && res.needsPairing) {
+        setPairingVisible(true, res.error || "Please pair the extension first.");
+        setFeedback(res.error || "Pairing required.", "error");
       } else if (res && res.daemonOffline) {
         setDaemonStatus(false);
         setFeedback("RustWallpaper desktop app is offline.", "error");
@@ -638,6 +660,54 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
       } finally {
         importIconPackBtn.disabled = false;
+      }
+    });
+  }
+
+  if (pairBtn && pairingCodeInput) {
+    const submitPair = async () => {
+      const code = pairingCodeInput.value.trim();
+      if (!code) {
+        if (pairingFeedback) {
+          pairingFeedback.textContent = "Enter the pairing code from the desktop app.";
+          pairingFeedback.className = "msg-feedback error";
+        }
+        return;
+      }
+      pairBtn.disabled = true;
+      if (pairingFeedback) {
+        pairingFeedback.textContent = "Pairing...";
+        pairingFeedback.className = "msg-feedback";
+      }
+      try {
+        const res = await chrome.runtime.sendMessage({ action: "PAIR_EXTENSION", code });
+        if (res && res.success) {
+          pairingCodeInput.value = "";
+          setPairingVisible(false);
+          setFeedback("Extension paired successfully!", "success");
+          await checkStatus();
+        } else {
+          if (pairingFeedback) {
+            pairingFeedback.textContent = (res && res.error) || "Invalid or expired pairing code.";
+            pairingFeedback.className = "msg-feedback error";
+          }
+        }
+      } catch (_) {
+        if (pairingFeedback) {
+          pairingFeedback.textContent = "Failed to contact extension background worker.";
+          pairingFeedback.className = "msg-feedback error";
+        }
+      } finally {
+        pairBtn.disabled = false;
+      }
+    };
+
+    pairBtn.addEventListener("click", () => {
+      void submitPair();
+    });
+    pairingCodeInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        void submitPair();
       }
     });
   }
