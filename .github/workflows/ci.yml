@@ -44,8 +44,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run portable tests
-        run: cargo test -p wallpaper-core -p wallpaper-protocol
+      - name: Run workspace unit & integration tests
+        run: cargo test -p wallpaper-core -p wallpaper-protocol -p wallpaper-daemon -p wallpaper-installer
+      - name: Run Windows crate unit tests
+        run: cargo test -p wallpaper-windows --lib
       - name: Check all Windows targets
         run: cargo check --workspace --all-targets
       - name: Build release binaries

@@ -7,12 +7,171 @@
 
 use crate::WallpaperLibrary;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 const RECENT_FILE_GRACE: Duration = Duration::from_secs(60);
 const OLD_LOG_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Thread-safe, reference-counted registry of active paths (in-flight downloads,
+/// ZIP extractions, imports, and active playback inputs) that must never be
+/// deleted by storage cleanup regardless of the 60-second grace period.
+#[derive(Debug, Clone, Default)]
+pub struct ActivePathRegistry {
+    inner: Arc<Mutex<HashMap<String, (PathBuf, usize)>>>,
+}
+
+/// RAII guard keeping a path protected in [`ActivePathRegistry`] until dropped.
+#[derive(Debug)]
+pub struct ActivePathGuard {
+    inner: Arc<Mutex<HashMap<String, (PathBuf, usize)>>>,
+    key: String,
+}
+
+impl Drop for ActivePathGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.inner.lock() {
+            if let Some((_, count)) = map.get_mut(&self.key) {
+                if *count <= 1 {
+                    map.remove(&self.key);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+}
+
+impl ActivePathGuard {
+    /// Registers `path` in the process-wide [`ActivePathRegistry`] until this guard is dropped.
+    pub fn global(path: impl AsRef<Path>) -> Self {
+        ActivePathRegistry::global().acquire(path)
+    }
+}
+
+impl ActivePathRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the process-wide shared registry consulted by [`inspect_and_clean_storage`].
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<ActivePathRegistry> = OnceLock::new();
+        GLOBAL.get_or_init(ActivePathRegistry::new)
+    }
+
+    /// Protects `path` (and its parent `downloads/zip_*` or `scenes/scene_*` folder,
+    /// or its children if `path` is a staging directory) until the returned guard is dropped.
+    pub fn acquire(&self, path: impl AsRef<Path>) -> ActivePathGuard {
+        let path_buf = path.as_ref().to_path_buf();
+        let key = normalize_path_key(&path_buf);
+        if let Ok(mut map) = self.inner.lock() {
+            map.entry(key.clone())
+                .and_modify(|(_, count)| *count += 1)
+                .or_insert((path_buf, 1));
+        }
+        ActivePathGuard {
+            inner: Arc::clone(&self.inner),
+            key,
+        }
+    }
+
+    /// Returns a point-in-time snapshot of all currently protected paths.
+    pub fn snapshot(&self) -> Vec<PathBuf> {
+        self.inner
+            .lock()
+            .map(|map| map.values().map(|(p, _)| p.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Returns `true` if `path` (or an ancestor/descendant folder) is currently protected.
+    pub fn is_protected(&self, path: &Path, downloads_dir: &Path, scenes_dir: &Path) -> bool {
+        let Ok(map) = self.inner.lock() else {
+            // Fail closed if the lock is poisoned so we never delete an active file.
+            return true;
+        };
+        is_path_protected_locked(&map, path, downloads_dir, scenes_dir)
+    }
+
+    fn try_remove_file(
+        &self,
+        path: &Path,
+        downloads_dir: &Path,
+        scenes_dir: &Path,
+        dry_run: bool,
+    ) -> bool {
+        let Ok(map) = self.inner.lock() else {
+            return false;
+        };
+        if is_path_protected_locked(&map, path, downloads_dir, scenes_dir) {
+            return false;
+        }
+        dry_run || std::fs::remove_file(path).is_ok()
+    }
+
+    fn try_remove_dir_all(
+        &self,
+        path: &Path,
+        downloads_dir: &Path,
+        scenes_dir: &Path,
+        dry_run: bool,
+    ) -> bool {
+        let Ok(map) = self.inner.lock() else {
+            return false;
+        };
+        if is_path_protected_locked(&map, path, downloads_dir, scenes_dir) {
+            return false;
+        }
+        dry_run || std::fs::remove_dir_all(path).is_ok()
+    }
+}
+
+fn is_path_protected_locked(
+    map: &HashMap<String, (PathBuf, usize)>,
+    candidate: &Path,
+    downloads_dir: &Path,
+    scenes_dir: &Path,
+) -> bool {
+    if map.is_empty() {
+        return false;
+    }
+    let cand_norm = normalize_path_key(candidate);
+    if map.contains_key(&cand_norm) {
+        return true;
+    }
+    let cand_prefix = format!("{cand_norm}\\");
+    let downloads_norm = normalize_path_key(downloads_dir);
+    let scenes_norm = normalize_path_key(scenes_dir);
+
+    for (reg_norm, (reg_path, _)) in map {
+        // Registered staging directory is an ancestor of `candidate`
+        let reg_prefix = format!("{reg_norm}\\");
+        if cand_norm.starts_with(&reg_prefix) {
+            return true;
+        }
+        // `candidate` is a directory containing a registered file/subdir
+        if reg_norm.starts_with(&cand_prefix) {
+            return true;
+        }
+        // Check if `candidate` is the `downloads/zip_*` or `scenes/scene_*` parent of `reg_path`
+        let mut pfiles = HashSet::new();
+        let mut pdirs = HashSet::new();
+        protect_path_and_subfolders(
+            &mut pfiles,
+            &mut pdirs,
+            &reg_path.to_string_lossy(),
+            downloads_dir,
+            scenes_dir,
+        );
+        if pfiles.contains(&cand_norm) || pdirs.contains(&cand_norm) {
+            return true;
+        }
+        let _ = (&downloads_norm, &scenes_norm);
+    }
+    false
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageCleanupReport {
@@ -22,8 +181,18 @@ pub struct StorageCleanupReport {
 }
 
 fn normalize_path_key(path: &Path) -> String {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut s = canonical.to_string_lossy().to_ascii_lowercase();
+    let resolved = if let Ok(c) = std::fs::canonicalize(path) {
+        c
+    } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(cp) = std::fs::canonicalize(parent) {
+            cp.join(name)
+        } else {
+            path.to_path_buf()
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let mut s = resolved.to_string_lossy().to_ascii_lowercase();
     if let Some(stripped) = s.strip_prefix(r"\\?\") {
         s = stripped.to_string();
     }
@@ -117,21 +286,42 @@ pub fn inspect_and_clean_storage(
     active_sources: &[String],
     dry_run: bool,
 ) -> StorageCleanupReport {
-    inspect_and_clean_storage_with_grace(
+    inspect_and_clean_storage_with_registry(
         library,
         app_data_dir,
         active_sources,
         dry_run,
         RECENT_FILE_GRACE,
+        ActivePathRegistry::global(),
     )
 }
 
+#[cfg(test)]
 fn inspect_and_clean_storage_with_grace(
     library: &WallpaperLibrary,
     app_data_dir: &Path,
     active_sources: &[String],
     dry_run: bool,
     recent_grace: Duration,
+) -> StorageCleanupReport {
+    inspect_and_clean_storage_with_registry(
+        library,
+        app_data_dir,
+        active_sources,
+        dry_run,
+        recent_grace,
+        ActivePathRegistry::global(),
+    )
+}
+
+/// Audits and cleans storage while coordinating with an explicit [`ActivePathRegistry`].
+pub fn inspect_and_clean_storage_with_registry(
+    library: &WallpaperLibrary,
+    app_data_dir: &Path,
+    active_sources: &[String],
+    dry_run: bool,
+    recent_grace: Duration,
+    registry: &ActivePathRegistry,
 ) -> StorageCleanupReport {
     let mut report = StorageCleanupReport::default();
 
@@ -171,6 +361,19 @@ fn inspect_and_clean_storage_with_grace(
         );
     }
 
+    for reg_path in registry.snapshot() {
+        if reg_path.is_dir() {
+            protected_dirs.insert(normalize_path_key(&reg_path));
+        }
+        protect_path_and_subfolders(
+            &mut protected_files,
+            &mut protected_dirs,
+            &reg_path.to_string_lossy(),
+            &downloads_dir,
+            &scenes_dir,
+        );
+    }
+
     // 1. Clean unreferenced files, temp `.download`/`.tmp`/`.part` files, and stale `zip_*` dirs in `downloads/`
     if let Ok(entries) = std::fs::read_dir(&downloads_dir) {
         for entry in entries.flatten() {
@@ -179,7 +382,7 @@ fn inspect_and_clean_storage_with_grace(
             if path.is_dir() {
                 if !protected_dirs.contains(&norm) && !is_modified_recently(&path, recent_grace) {
                     let (bytes, files) = dir_size_and_count(&path);
-                    if dry_run || std::fs::remove_dir_all(&path).is_ok() {
+                    if registry.try_remove_dir_all(&path, &downloads_dir, &scenes_dir, dry_run) {
                         report.dirs_removed += 1;
                         report.files_removed += files;
                         report.bytes_freed += bytes;
@@ -195,7 +398,7 @@ fn inspect_and_clean_storage_with_grace(
                 let unreferenced = !protected_files.contains(&norm);
                 if (is_temp_dl || unreferenced) && !is_modified_recently(&path, recent_grace) {
                     let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                    if dry_run || std::fs::remove_file(&path).is_ok() {
+                    if registry.try_remove_file(&path, &downloads_dir, &scenes_dir, dry_run) {
                         report.files_removed += 1;
                         report.bytes_freed += len;
                     }
@@ -214,7 +417,7 @@ fn inspect_and_clean_storage_with_grace(
                 && !is_modified_recently(&path, recent_grace)
             {
                 let (bytes, files) = dir_size_and_count(&path);
-                if dry_run || std::fs::remove_dir_all(&path).is_ok() {
+                if registry.try_remove_dir_all(&path, &downloads_dir, &scenes_dir, dry_run) {
                     report.dirs_removed += 1;
                     report.files_removed += files;
                     report.bytes_freed += bytes;
@@ -245,7 +448,7 @@ fn inspect_and_clean_storage_with_grace(
             if !is_active_static_cache && !stem_known && !is_modified_recently(&path, recent_grace)
             {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if dry_run || std::fs::remove_file(&path).is_ok() {
+                if registry.try_remove_file(&path, &downloads_dir, &scenes_dir, dry_run) {
                     report.files_removed += 1;
                     report.bytes_freed += len;
                 }
@@ -263,7 +466,7 @@ fn inspect_and_clean_storage_with_grace(
             let norm = normalize_path_key(&path);
             if !protected_files.contains(&norm) && !is_modified_recently(&path, recent_grace) {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if dry_run || std::fs::remove_file(&path).is_ok() {
+                if registry.try_remove_file(&path, &downloads_dir, &scenes_dir, dry_run) {
                     report.files_removed += 1;
                     report.bytes_freed += len;
                 }
@@ -277,7 +480,7 @@ fn inspect_and_clean_storage_with_grace(
             let path = entry.path();
             if path.is_file() && is_older_than(&path, OLD_LOG_AGE) {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if dry_run || std::fs::remove_file(&path).is_ok() {
+                if registry.try_remove_file(&path, &downloads_dir, &scenes_dir, dry_run) {
                     report.files_removed += 1;
                     report.bytes_freed += len;
                 }
@@ -364,6 +567,132 @@ mod tests {
         assert_eq!(report.dirs_removed, 1);
         assert_eq!(report.files_removed, 3);
         assert_eq!(report.bytes_freed, 1024 + 512 + 256);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn active_path_guard_protects_slow_download_and_extraction_concurrently() {
+        use std::sync::Barrier;
+
+        let root = make_temp_root("concurrent-guard");
+        let db_path = root.join("library.db");
+        let downloads = root.join("downloads");
+        let scenes = root.join("scenes");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&scenes).unwrap();
+
+        let library = WallpaperLibrary::open(&db_path).unwrap();
+        let registry = ActivePathRegistry::new();
+
+        // Pre-existing orphan that SHOULD be cleaned
+        let orphan = downloads.join("stale.tmp");
+        std::fs::write(&orphan, b"stale").unwrap();
+
+        // Active slow download (`.download` file) and active staging dir (`zip_slow`)
+        let active_dl = downloads.join("slow_video.mp4.download");
+        let staging_dir = downloads.join("zip_slow");
+        let staging_media = staging_dir.join("scene.mp4");
+
+        let dl_guard = registry.acquire(&active_dl);
+        let dir_guard = registry.acquire(&staging_dir);
+
+        std::fs::write(&active_dl, b"partial").unwrap();
+        std::fs::create_dir_all(&staging_dir).unwrap();
+        std::fs::write(&staging_media, b"extracting").unwrap();
+
+        // Simulate concurrent cleanup running while slow download/extraction is in flight
+        let barrier = Arc::new(Barrier::new(2));
+        let b2 = Arc::clone(&barrier);
+        let reg2 = registry.clone();
+        let root2 = root.clone();
+        let db2 = db_path.clone();
+
+        let cleaner = std::thread::spawn(move || {
+            let lib2 = WallpaperLibrary::open(&db2).unwrap();
+            b2.wait();
+            inspect_and_clean_storage_with_registry(
+                &lib2,
+                &root2,
+                &[],
+                false,
+                Duration::ZERO,
+                &reg2,
+            )
+        });
+
+        barrier.wait();
+        // Keep guards alive while cleanup runs
+        let report = cleaner.join().unwrap();
+
+        assert!(
+            active_dl.is_file(),
+            "in-flight .download file must survive cleanup"
+        );
+        assert!(
+            staging_media.is_file(),
+            "in-flight staging directory must survive cleanup"
+        );
+        assert!(!orphan.exists(), "unprotected orphan should be removed");
+        assert_eq!(report.files_removed, 1);
+
+        // Once guards are dropped, a subsequent cleanup removes the now-abandoned temp files
+        drop(dl_guard);
+        drop(dir_guard);
+        let report_after = inspect_and_clean_storage_with_registry(
+            &library,
+            &root,
+            &[],
+            false,
+            Duration::ZERO,
+            &registry,
+        );
+        assert!(!active_dl.exists());
+        assert!(!staging_dir.exists());
+        assert_eq!(report_after.dirs_removed, 1);
+        assert_eq!(report_after.files_removed, 2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refcounted_guards_keep_path_protected_until_last_drop() {
+        let root = make_temp_root("refcount");
+        let db_path = root.join("library.db");
+        let downloads = root.join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let library = WallpaperLibrary::open(&db_path).unwrap();
+        let registry = ActivePathRegistry::new();
+
+        let target = downloads.join("shared.mp4");
+        std::fs::write(&target, b"video").unwrap();
+
+        let g1 = registry.acquire(&target);
+        let g2 = registry.acquire(&target);
+        drop(g1);
+
+        let r1 = inspect_and_clean_storage_with_registry(
+            &library,
+            &root,
+            &[],
+            false,
+            Duration::ZERO,
+            &registry,
+        );
+        assert!(target.is_file(), "g2 still protects target");
+        assert_eq!(r1.files_removed, 0);
+
+        drop(g2);
+        let r2 = inspect_and_clean_storage_with_registry(
+            &library,
+            &root,
+            &[],
+            false,
+            Duration::ZERO,
+            &registry,
+        );
+        assert!(!target.exists(), "target removed once last guard drops");
+        assert_eq!(r2.files_removed, 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -285,6 +285,8 @@ fn apply_wallpaper_by_id(
                 format!("wallpaper {wallpaper_id} was not found"),
             )
         })?;
+    let _playback_guard =
+        wallpaper_core::storage_cleanup::ActivePathGuard::global(&wallpaper.metadata.source);
 
     let is_span = monitor.as_deref().is_some_and(|m| {
         m.eq_ignore_ascii_case(wallpaper_windows::SPAN_DEVICE_NAME)
@@ -610,6 +612,8 @@ pub(super) fn dispatch_ipc(
         },
         Command::ImportWallpaper { path, title } => {
             cache.invalidate_library();
+            let _import_guard = wallpaper_core::storage_cleanup::ActivePathGuard::global(&path);
+            let mut _extracted_guard = None;
             let mut import_path = path.clone();
             let mut import_title = title.clone();
             if wallpaper_core::is_zip_file(std::path::Path::new(&path)) {
@@ -617,12 +621,18 @@ pub(super) fn dispatch_ipc(
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
                 let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
+                let _staging_guard =
+                    wallpaper_core::storage_cleanup::ActivePathGuard::global(&downloads_dir);
                 match wallpaper_core::extract_wallpaper_from_zip(
                     std::path::Path::new(&path),
                     &downloads_dir,
                     title.as_deref(),
                 ) {
                     Ok(extracted) => {
+                        _extracted_guard =
+                            Some(wallpaper_core::storage_cleanup::ActivePathGuard::global(
+                                &extracted.media_path,
+                            ));
                         import_path = extracted.media_path.to_string_lossy().to_string();
                         if import_title
                             .as_deref()
@@ -764,10 +774,17 @@ pub(super) fn dispatch_ipc(
                 widget_overlay,
                 &stats_snapshot,
             );
-            if icon_policy.auto_hide_when_active
-                && wallpaper_windows::set_desktop_icons_hidden(true).is_ok()
-            {
-                icon_policy.daemon_hid_icons = true;
+            if icon_policy.auto_hide_when_active {
+                if let Some(app_data_dir) = crate::logging::data_dir() {
+                    if let Ok(true) = crate::desktop_recovery::hide_icons_tracked(
+                        &app_data_dir,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    ) {
+                        icon_policy.daemon_hid_icons = true;
+                    }
+                } else if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
+                    icon_policy.daemon_hid_icons = true;
+                }
             }
             Response::Accepted
         }
@@ -1283,10 +1300,34 @@ pub(super) fn dispatch_ipc(
             Response::SceneSettings(settings)
         }
         Command::SetDesktopIconsHidden { hidden } => {
-            if let Err(err) = wallpaper_windows::set_desktop_icons_hidden(hidden) {
-                return failure(ErrorCode::RuntimeFailure, err);
+            if let Some(app_data_dir) = crate::logging::data_dir() {
+                if hidden {
+                    match crate::desktop_recovery::hide_icons_tracked(
+                        &app_data_dir,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    ) {
+                        Ok(hid_by_us) => {
+                            if hid_by_us {
+                                icon_policy.daemon_hid_icons = true;
+                            }
+                        }
+                        Err(err) => return failure(ErrorCode::RuntimeFailure, err),
+                    }
+                } else {
+                    if let Err(err) = crate::desktop_recovery::show_icons_tracked(
+                        &app_data_dir,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    ) {
+                        return failure(ErrorCode::RuntimeFailure, err);
+                    }
+                    icon_policy.daemon_hid_icons = false;
+                }
+            } else {
+                if let Err(err) = wallpaper_windows::set_desktop_icons_hidden(hidden) {
+                    return failure(ErrorCode::RuntimeFailure, err);
+                }
+                icon_policy.daemon_hid_icons = hidden;
             }
-            icon_policy.daemon_hid_icons = hidden;
             Response::DesktopIconsState {
                 hidden: wallpaper_windows::are_desktop_icons_hidden(),
                 auto_hide_when_active: icon_policy.auto_hide_when_active,
@@ -1305,8 +1346,17 @@ pub(super) fn dispatch_ipc(
             icon_policy.auto_hide_when_active = auto_hide_when_active;
             icon_policy.restore_on_exit = restore_on_exit;
             icon_policy.save(library);
-            if auto_hide_when_active && wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
-                icon_policy.daemon_hid_icons = true;
+            if auto_hide_when_active {
+                if let Some(app_data_dir) = crate::logging::data_dir() {
+                    if let Ok(true) = crate::desktop_recovery::hide_icons_tracked(
+                        &app_data_dir,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    ) {
+                        icon_policy.daemon_hid_icons = true;
+                    }
+                } else if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
+                    icon_policy.daemon_hid_icons = true;
+                }
             }
             Response::DesktopIconsState {
                 hidden: wallpaper_windows::are_desktop_icons_hidden(),
@@ -1334,11 +1384,37 @@ pub(super) fn dispatch_ipc(
             if enabled {
                 widgets_config.mac_dock.position = wallpaper_core::MacDockPosition::Top;
                 widgets_config.mac_dock.hide_windows_taskbar = true;
-                let _ = wallpaper_windows::set_desktop_icons_hidden(true);
-                icon_policy.daemon_hid_icons = true;
+                if let Some(app_data_dir) = crate::logging::data_dir() {
+                    crate::desktop_recovery::sync_taskbar_tracked(
+                        &app_data_dir,
+                        true,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    );
+                    if let Ok(true) = crate::desktop_recovery::hide_icons_tracked(
+                        &app_data_dir,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    ) {
+                        icon_policy.daemon_hid_icons = true;
+                    }
+                } else {
+                    let _ = wallpaper_windows::set_desktop_icons_hidden(true);
+                    icon_policy.daemon_hid_icons = true;
+                }
             } else {
                 widgets_config.mac_dock.hide_windows_taskbar = false;
-                let _ = wallpaper_windows::set_desktop_icons_hidden(false);
+                if let Some(app_data_dir) = crate::logging::data_dir() {
+                    crate::desktop_recovery::sync_taskbar_tracked(
+                        &app_data_dir,
+                        false,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    );
+                    let _ = crate::desktop_recovery::show_icons_tracked(
+                        &app_data_dir,
+                        &crate::desktop_recovery::WindowsDesktopStateOps,
+                    );
+                } else {
+                    let _ = wallpaper_windows::set_desktop_icons_hidden(false);
+                }
                 icon_policy.daemon_hid_icons = false;
             }
             let _ = widgets_config.save();
@@ -1386,6 +1462,7 @@ pub(super) fn dispatch_ipc(
             name,
             source_url,
         } => {
+            let _icon_pack_guard = wallpaper_core::storage_cleanup::ActivePathGuard::global(&path);
             match wallpaper_core::import_icon_pack_archive(
                 std::path::Path::new(&path),
                 name.as_deref(),
