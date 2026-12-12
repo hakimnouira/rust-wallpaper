@@ -15,6 +15,7 @@ pub struct AdaptiveInput {
     pub base_fps_cap: Option<u32>,
     pub base_render_scale: f32,
     pub ram_over_budget: bool,
+    pub gpu_over_budget: bool,
 }
 
 /// Output decision produced by [`AdaptiveResourceController::evaluate`].
@@ -81,6 +82,11 @@ impl AdaptiveResourceController {
             pressure_reasons.push("Global RAM budget exceeded");
             target_fps = Some(target_fps.map_or(24, |b| b.min(24)));
             target_scale = target_scale.min(0.75);
+        }
+
+        if input.gpu_over_budget {
+            pressure_reasons.push("Estimated GPU VRAM budget exceeded");
+            target_scale = target_scale.min(0.65);
         }
 
         if input.foreground_busy {
@@ -163,6 +169,7 @@ mod tests {
                 base_fps_cap: Some(60),
                 base_render_scale: 1.0,
                 ram_over_budget: false,
+                gpu_over_budget: false,
             },
             t0,
         );
@@ -179,6 +186,7 @@ mod tests {
                 base_fps_cap: Some(60),
                 base_render_scale: 1.0,
                 ram_over_budget: false,
+                gpu_over_budget: false,
             },
             t0 + Duration::from_secs(1),
         );
@@ -196,6 +204,7 @@ mod tests {
                 base_fps_cap: Some(60),
                 base_render_scale: 1.0,
                 ram_over_budget: false,
+                gpu_over_budget: false,
             },
             t0 + Duration::from_secs(2),
         );
@@ -211,6 +220,7 @@ mod tests {
                 base_fps_cap: Some(60),
                 base_render_scale: 1.0,
                 ram_over_budget: false,
+                gpu_over_budget: false,
             },
             t0 + Duration::from_secs(5),
         );
@@ -232,6 +242,7 @@ mod tests {
                 base_fps_cap: Some(60),
                 base_render_scale: 0.90,
                 ram_over_budget: true,
+                gpu_over_budget: false,
             },
             t0,
         );

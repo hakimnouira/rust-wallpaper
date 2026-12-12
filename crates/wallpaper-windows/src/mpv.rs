@@ -446,6 +446,7 @@ pub struct MpvPlayer {
     audio_disabled: bool,
     launch_config: PlaybackConfig,
     started_at: Instant,
+    cached_fps_x100: std::sync::atomic::AtomicU32,
     #[cfg(windows)]
     last_cpu_time: Arc<AtomicU64>,
     #[cfg(windows)]
@@ -850,6 +851,7 @@ impl MpvPlayer {
             audio_disabled,
             launch_config: launch_cfg.config.clone(),
             started_at: Instant::now(),
+            cached_fps_x100: std::sync::atomic::AtomicU32::new(0),
             #[cfg(windows)]
             last_cpu_time: Arc::new(AtomicU64::new(0)),
             #[cfg(windows)]
@@ -1249,6 +1251,99 @@ impl MpvPlayer {
             }
         }
         0
+    }
+
+    /// Dynamically updates MPV's per-player demuxer video cache budget (MB) on a running player.
+    pub fn set_demuxer_cache_mb(&mut self, cache_mb: u32) -> Result<(), MpvError> {
+        let max_bytes = if cache_mb == 0 {
+            "512K".to_string()
+        } else {
+            format!("{cache_mb}M")
+        };
+        let back_bytes = if cache_mb == 0 {
+            "256K".to_string()
+        } else {
+            format!("{}M", (cache_mb / 2).max(2))
+        };
+        self.send_command(&[
+            serde_json::json!("set_property"),
+            serde_json::json!("demuxer-max-bytes"),
+            serde_json::json!(max_bytes),
+        ])?;
+        self.send_command(&[
+            serde_json::json!("set_property"),
+            serde_json::json!("demuxer-max-back-bytes"),
+            serde_json::json!(back_bytes),
+        ])?;
+        self.launch_config.ram_budget_mb = Some(cache_mb);
+        Ok(())
+    }
+
+    /// Dynamically updates the target FPS cap (`None` = native) on a running MPV player.
+    pub fn set_fps_cap(&mut self, fps_cap: Option<u32>) -> Result<(), MpvError> {
+        let val = fps_cap.unwrap_or(0);
+        self.send_command(&[
+            serde_json::json!("set_property"),
+            serde_json::json!("override-display-fps"),
+            serde_json::json!(val),
+        ])?;
+        self.launch_config.target_fps = fps_cap;
+        Ok(())
+    }
+
+    /// Returns the last cached measured FPS (`0` = not sampled yet) without mutating IPC state.
+    pub fn cached_measured_fps(&self) -> Option<f32> {
+        let raw = self.cached_fps_x100.load(Ordering::Relaxed);
+        if raw == 0 {
+            None
+        } else {
+            Some(raw as f32 / 100.0)
+        }
+    }
+
+    /// Queries the live measured output FPS from MPV (`estimated-vf-fps` / `container-fps`)
+    /// and updates the cached FPS value.
+    pub fn get_measured_fps(&mut self) -> Option<f32> {
+        let resp = self
+            .send_command(&[
+                serde_json::json!("get_property"),
+                serde_json::json!("estimated-vf-fps"),
+            ])
+            .or_else(|_| {
+                self.send_command(&[
+                    serde_json::json!("get_property"),
+                    serde_json::json!("container-fps"),
+                ])
+            })
+            .ok()?;
+        let fps = resp
+            .and_then(|v| v.as_f64())
+            .filter(|&f| f > 0.1)
+            .map(|f| f as f32);
+        if let Some(f) = fps {
+            self.cached_fps_x100
+                .store((f * 100.0).round().max(1.0) as u32, Ordering::Relaxed);
+        }
+        fps
+    }
+
+    /// Returns the active playback configuration for this player.
+    pub fn launch_config(&self) -> &PlaybackConfig {
+        &self.launch_config
+    }
+
+    /// Trims the MPV child process working set on Windows (`K32EmptyWorkingSet`).
+    pub fn trim_working_set(&self) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+            unsafe {
+                let proc_handle = self.child.raw_handle();
+                if !proc_handle.is_invalid() && !proc_handle.0.is_null() {
+                    let _ = K32EmptyWorkingSet(proc_handle);
+                }
+            }
+        }
     }
 
     /// Sets the video rotation angle (0, 90, 180, 270 degrees) dynamically on the running player.

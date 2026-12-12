@@ -1082,6 +1082,68 @@ impl WallpaperManager {
         }
     }
 
+    /// Live-updates FPS cap, scene render scale, and/or MPV demuxer cache on a single monitor.
+    pub fn apply_player_performance(
+        &mut self,
+        device: &str,
+        fps_cap: Option<u32>,
+        render_scale: f32,
+        cache_mb: Option<u32>,
+    ) {
+        let clamped = render_scale.clamp(0.5, 1.0);
+        if let Some(scene) = self.scene_players.get(device) {
+            scene.update_performance(fps_cap, clamped);
+        }
+        if let Some(player) = self.players.get_mut(device) {
+            if player.launch_config().target_fps != fps_cap {
+                let _ = player.set_fps_cap(fps_cap);
+            }
+            if let Some(mb) = cache_mb {
+                if player.launch_config().ram_budget_mb != Some(mb) {
+                    let _ = player.set_demuxer_cache_mb(mb);
+                }
+            }
+        }
+    }
+
+    /// Trims working-set memory on all active MPV child processes and the current daemon process.
+    pub fn trim_all_players_working_set(&self) {
+        for player in self.players.values() {
+            player.trim_working_set();
+        }
+        crate::trim_process_working_set();
+    }
+
+    /// Returns measured RAM usage and player kind for every active monitor player.
+    pub fn player_ram_usages(&self) -> Vec<wallpaper_core::ActivePlayerRamUsage> {
+        let mut out = Vec::new();
+        for (dev, player) in &self.players {
+            let mb = (player.get_memory_bytes() as f64 / (1024.0 * 1024.0)).round() as u32;
+            out.push(wallpaper_core::ActivePlayerRamUsage {
+                device: dev.clone(),
+                is_mpv: true,
+                measured_ram_mb: mb,
+            });
+        }
+        for (dev, scene) in &self.scene_players {
+            let mb = (scene.memory_bytes() as f64 / (1024.0 * 1024.0)).round() as u32;
+            out.push(wallpaper_core::ActivePlayerRamUsage {
+                device: dev.clone(),
+                is_mpv: false,
+                measured_ram_mb: mb,
+            });
+        }
+        for (dev, web) in &self.web_players {
+            let mb = (web.get_memory_bytes() as f64 / (1024.0 * 1024.0)).round() as u32;
+            out.push(wallpaper_core::ActivePlayerRamUsage {
+                device: dev.clone(),
+                is_mpv: false,
+                measured_ram_mb: mb,
+            });
+        }
+        out
+    }
+
     /// Live-updates per-scene settings on any active monitor running `scene_dir`.
     pub fn update_scene_settings_for_dir(
         &mut self,
@@ -1380,11 +1442,22 @@ impl WallpaperManager {
             .unwrap_or(0.0)
     }
 
-    /// Returns measured FPS for a native scene player on `device`, if available.
+    /// Returns cached/measured FPS for a native scene or MPV video player on `device`, if available.
     pub fn get_player_fps(&self, device: &str) -> Option<f32> {
         self.scene_players
             .get(device)
             .and_then(|s| s.measured_fps())
+            .or_else(|| self.players.get(device).and_then(|p| p.cached_measured_fps()))
+    }
+
+    /// Actively samples live FPS for a native scene or MPV video player on `device`.
+    pub fn sample_player_fps(&mut self, device: &str) -> Option<f32> {
+        if let Some(s) = self.scene_players.get(device) {
+            return s.measured_fps();
+        }
+        self.players
+            .get_mut(device)
+            .and_then(|p| p.get_measured_fps())
     }
 
     /// Returns effective render scale (`0.50..=1.00`) for a native scene player on `device`.

@@ -913,6 +913,66 @@ impl PlaybackSettings {
     }
 }
 
+/// Measured memory usage of one active player for shared RAM budget allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivePlayerRamUsage {
+    pub device: String,
+    pub is_mpv: bool,
+    pub measured_ram_mb: u32,
+}
+
+/// Allocates per-player MPV demuxer video cache budgets (in MB) across active players
+/// while accounting for measured non-MPV player RAM (scenes/web) and MPV process overhead.
+///
+/// This is a best-effort budget: when `total_ram_budget_mb` is tight, MPV cache shrinks
+/// down to 4 MB (or 0 MB if overhead alone exhausts the budget) rather than forcing a 16 MB floor.
+pub fn allocate_mpv_cache_budgets_mb(
+    video_cache_cap_mb: Option<u32>,
+    total_ram_budget_mb: Option<u32>,
+    players: &[ActivePlayerRamUsage],
+) -> Vec<(String, Option<u32>)> {
+    let mpv_count = players.iter().filter(|p| p.is_mpv).count() as u32;
+    let non_mpv_ram_mb: u32 = players
+        .iter()
+        .filter(|p| !p.is_mpv)
+        .map(|p| p.measured_ram_mb)
+        .fold(0u32, u32::saturating_add);
+
+    let per_mpv_share = total_ram_budget_mb.filter(|&v| v > 0).map(|total| {
+        if mpv_count == 0 {
+            return 0;
+        }
+        let remaining_for_mpv = total.saturating_sub(non_mpv_ram_mb);
+        let per_player_total = remaining_for_mpv / mpv_count;
+        // Reserve ~28 MB per MPV child process for decoder/runtime working set.
+        if per_player_total <= 28 {
+            if per_player_total >= 16 {
+                4
+            } else {
+                0
+            }
+        } else {
+            (per_player_total - 28).max(4)
+        }
+    });
+
+    players
+        .iter()
+        .map(|p| {
+            if !p.is_mpv {
+                return (p.device.clone(), None);
+            }
+            let budget = match (video_cache_cap_mb.filter(|&v| v > 0), per_mpv_share) {
+                (Some(cap), Some(share)) => Some(cap.min(share)),
+                (Some(cap), None) => Some(cap),
+                (None, Some(share)) => Some(share),
+                (None, None) => None,
+            };
+            (p.device.clone(), budget)
+        })
+        .collect()
+}
+
 /// Computes the per-player MPV demuxer video cache budget (MB) when a global shared
 /// wallpaper RAM budget (`total_ram_budget_mb`) and/or a per-player `video_cache_mb` cap
 /// is configured across `active_players`.
@@ -921,18 +981,18 @@ pub fn effective_per_player_cache_mb(
     total_ram_budget_mb: Option<u32>,
     active_players: usize,
 ) -> Option<u32> {
-    let global_share = total_ram_budget_mb.filter(|&v| v > 0).map(|total| {
-        let count = active_players.max(1) as u32;
-        let per_player_total = total / count;
-        // Reserve ~32 MB per player for decoder/process overhead; floor cache at 16 MB.
-        per_player_total.saturating_sub(32).max(16)
-    });
-    match (video_cache_mb.filter(|&v| v > 0), global_share) {
-        (Some(cache), Some(share)) => Some(cache.min(share)),
-        (Some(cache), None) => Some(cache),
-        (None, Some(share)) => Some(share),
-        (None, None) => None,
-    }
+    let count = active_players.max(1);
+    let synthetic: Vec<ActivePlayerRamUsage> = (0..count)
+        .map(|i| ActivePlayerRamUsage {
+            device: format!("display-{i}"),
+            is_mpv: true,
+            measured_ram_mb: 0,
+        })
+        .collect();
+    allocate_mpv_cache_budgets_mb(video_cache_mb, total_ram_budget_mb, &synthetic)
+        .into_iter()
+        .next()
+        .and_then(|(_, b)| b)
 }
 
 /// Estimates GPU framebuffer/swapchain memory (in bytes) for a display surface.
@@ -1125,18 +1185,44 @@ mod tests {
     #[test]
     fn global_ram_budget_splits_per_player_cache_and_estimates_framebuffers() {
         assert_eq!(effective_per_player_cache_mb(Some(128), None, 2), Some(128));
-        // 512 MB across 2 players -> 256 - 32 = 224 MB, capped by 128 MB video cache -> 128 MB
+        // 512 MB across 2 players -> 256 - 28 = 228 MB, capped by 128 MB video cache -> 128 MB
         assert_eq!(
             effective_per_player_cache_mb(Some(128), Some(512), 2),
             Some(128)
         );
-        // 256 MB across 3 players -> 85 - 32 = 53 MB < 128 MB
+        // 256 MB across 3 players -> 85 - 28 = 57 MB < 128 MB
         assert_eq!(
             effective_per_player_cache_mb(Some(128), Some(256), 3),
-            Some(53)
+            Some(57)
         );
-        // Very tight budget floors at 16 MB
-        assert_eq!(effective_per_player_cache_mb(None, Some(64), 4), Some(16));
+        // Very tight budget (64 MB across 4 players = 16 MB each) shrinks to 4 MB instead of 16 MB floor
+        assert_eq!(effective_per_player_cache_mb(None, Some(64), 4), Some(4));
+        // Extremely tight budget (32 MB across 4 players = 8 MB each) drops cache to 0 MB
+        assert_eq!(effective_per_player_cache_mb(None, Some(32), 4), Some(0));
+
+        // Mixed video + scene players: scene RAM is subtracted before dividing remaining budget among MPV players
+        let mixed = vec![
+            ActivePlayerRamUsage {
+                device: "DISPLAY1".into(),
+                is_mpv: false,
+                measured_ram_mb: 180,
+            },
+            ActivePlayerRamUsage {
+                device: "DISPLAY2".into(),
+                is_mpv: true,
+                measured_ram_mb: 60,
+            },
+            ActivePlayerRamUsage {
+                device: "DISPLAY3".into(),
+                is_mpv: true,
+                measured_ram_mb: 60,
+            },
+        ];
+        // 300 - 180 = 120 MB for 2 MPV -> 60 MB each - 28 MB overhead = 32 MB cache
+        let allocs = allocate_mpv_cache_budgets_mb(Some(128), Some(300), &mixed);
+        assert_eq!(allocs[0], ("DISPLAY1".into(), None));
+        assert_eq!(allocs[1], ("DISPLAY2".into(), Some(32)));
+        assert_eq!(allocs[2], ("DISPLAY3".into(), Some(32)));
 
         let fb_full = estimate_framebuffer_bytes(1920, 1080, 1.0, true);
         let fb_scaled = estimate_framebuffer_bytes(1920, 1080, 0.75, true);

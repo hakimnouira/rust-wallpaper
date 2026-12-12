@@ -104,6 +104,8 @@ pub enum Command {
         total_ram_budget_mb: Option<u32>,
         #[serde(default)]
         scene_render_scale: Option<f32>,
+        #[serde(default)]
+        gpu_vram_budget_mb: Option<u32>,
     },
     GetPerformanceSettings,
     SetWallpaperRotation {
@@ -130,6 +132,12 @@ pub enum Command {
         profile_b: PerformanceProfile,
         #[serde(default)]
         duration_secs: Option<u64>,
+        #[serde(default)]
+        mode: ComparisonMode,
+        #[serde(default)]
+        warmup_secs: Option<u64>,
+        #[serde(default)]
+        repeats: Option<u32>,
     },
     /// Query the active or most recent profile comparison result.
     GetProfileComparison,
@@ -264,6 +272,21 @@ pub struct PlayerStatusInfo {
     pub estimated_gpu_texture_bytes: u64,
     #[serde(default)]
     pub estimated_gpu_framebuffer_bytes: u64,
+    #[serde(default)]
+    pub adaptive_throttled: bool,
+    #[serde(default)]
+    pub adaptive_reason: Option<String>,
+    #[serde(default)]
+    pub effective_fps_cap: Option<u32>,
+}
+
+/// Whether a profile comparison tests render quality/resource presets or playback pause policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparisonMode {
+    #[default]
+    RenderQuality,
+    PlaybackPolicy,
 }
 
 /// Measured resource summary for one profile in a [`ProfileComparisonResult`].
@@ -277,6 +300,18 @@ pub struct ProfileBenchmarkSample {
     pub peak_ram_mb: u32,
     pub startup_ms: u64,
     pub duration_secs: u64,
+    #[serde(default)]
+    pub median_fps: Option<f32>,
+    #[serde(default)]
+    pub p95_cpu_percent: f32,
+    #[serde(default)]
+    pub median_ram_mb: u32,
+    #[serde(default)]
+    pub median_startup_ms: u64,
+    #[serde(default)]
+    pub repeats: u32,
+    #[serde(default)]
+    pub warmup_secs: u64,
 }
 
 /// Result (or in-progress status) of a finite two-profile comparison.
@@ -288,6 +323,8 @@ pub struct ProfileComparisonResult {
     pub profile_b: Option<ProfileBenchmarkSample>,
     pub in_progress: bool,
     pub status_text: String,
+    #[serde(default)]
+    pub mode: ComparisonMode,
 }
 
 /// Complete batched snapshot returned by `Command::GetDashboardSnapshot`.
@@ -341,6 +378,8 @@ pub struct DashboardSnapshot {
     pub effective_fps_cap: Option<u32>,
     #[serde(default)]
     pub effective_render_scale: f32,
+    #[serde(default)]
+    pub gpu_vram_budget_mb: Option<u32>,
     #[serde(default)]
     pub profile_comparison: Option<ProfileComparisonResult>,
 }
@@ -416,6 +455,8 @@ pub enum Response {
         total_ram_budget_mb: Option<u32>,
         #[serde(default)]
         scene_render_scale: Option<f32>,
+        #[serde(default)]
+        gpu_vram_budget_mb: Option<u32>,
     },
     ProfileComparison(Option<ProfileComparisonResult>),
     PlaylistList(Vec<wallpaper_core::WallpaperPlaylist>),
@@ -677,6 +718,9 @@ mod tests {
                 effective_render_scale: Some(1.0),
                 estimated_gpu_texture_bytes: 0,
                 estimated_gpu_framebuffer_bytes: 1920 * 1080 * 12,
+                adaptive_throttled: false,
+                adaptive_reason: None,
+                effective_fps_cap: Some(60),
             }],
             profile: PerformanceProfile::Balanced,
             playback_settings: PlaybackSettings::default(),
@@ -706,6 +750,7 @@ mod tests {
             adaptive_reason: Some("Battery power".into()),
             effective_fps_cap: Some(15),
             effective_render_scale: 0.70,
+            gpu_vram_budget_mb: Some(1024),
             profile_comparison: None,
         };
         let resp =
@@ -732,6 +777,9 @@ mod tests {
             profile_a: PerformanceProfile::Eco,
             profile_b: PerformanceProfile::Performance,
             duration_secs: Some(5),
+            mode: ComparisonMode::RenderQuality,
+            warmup_secs: Some(1),
+            repeats: Some(2),
         });
         let c_enc = serde_json::to_vec(&cmp_req).unwrap();
         let c_dec: RequestEnvelope = serde_json::from_slice(&c_enc).unwrap();

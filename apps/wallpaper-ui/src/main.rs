@@ -65,6 +65,7 @@ mod desktop {
         adaptive_reason: Option<String>,
         effective_fps_cap: Option<u32>,
         effective_render_scale: f32,
+        gpu_vram_budget_mb: Option<u32>,
         profile_comparison: Option<wallpaper_protocol::ProfileComparisonResult>,
         last_cleanup_notice: Option<String>,
         last_updated: Option<Instant>,
@@ -325,6 +326,9 @@ mod desktop {
         pub(crate) compare_profile_a: PerformanceProfile,
         pub(crate) compare_profile_b: PerformanceProfile,
         pub(crate) compare_duration_secs: u64,
+        pub(crate) compare_mode: wallpaper_protocol::ComparisonMode,
+        pub(crate) compare_warmup_secs: u64,
+        pub(crate) compare_repeats: u32,
         screenshot_runner: Option<ScreenshotRunner>,
     }
 
@@ -496,6 +500,9 @@ mod desktop {
                 compare_profile_a: PerformanceProfile::Eco,
                 compare_profile_b: PerformanceProfile::Performance,
                 compare_duration_secs: 5,
+                compare_mode: wallpaper_protocol::ComparisonMode::RenderQuality,
+                compare_warmup_secs: 1,
+                compare_repeats: 2,
                 screenshot_runner: capture_screenshots.map(ScreenshotRunner::new),
             }
         }
@@ -1999,6 +2006,7 @@ mod desktop {
                                             adaptive_reason: dash.adaptive_reason,
                                             effective_fps_cap: dash.effective_fps_cap,
                                             effective_render_scale: dash.effective_render_scale,
+                                            gpu_vram_budget_mb: dash.gpu_vram_budget_mb,
                                             profile_comparison: dash.profile_comparison,
                                             last_cleanup_notice: snapshot
                                                 .lock()
