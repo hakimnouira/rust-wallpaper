@@ -316,13 +316,20 @@ pub fn run_daemon_with_options(
                 .get(wallpaper_core::DesktopWidgetKind::AudioVisualizer)
                 .is_some_and(|w| w.enabled),
         );
+        desktop_recovery::recover_on_startup(
+            &app_data_dir,
+            &desktop_recovery::WindowsDesktopStateOps,
+        );
         let mut icon_policy = ipc_commands::DesktopIconPolicy::load(&library);
         if icon_policy.auto_hide_when_active && !manager.player_statuses().is_empty() {
-            if wallpaper_windows::set_desktop_icons_hidden(true).is_ok() {
-                icon_policy.daemon_hid_icons = true;
+            if let Ok(hid_by_us) = desktop_recovery::hide_icons_tracked(
+                &app_data_dir,
+                &desktop_recovery::WindowsDesktopStateOps,
+            ) {
+                if hid_by_us {
+                    icon_policy.daemon_hid_icons = true;
+                }
             }
-        } else if icon_policy.restore_on_exit && wallpaper_windows::are_desktop_icons_hidden() {
-            icon_policy.daemon_hid_icons = true;
         }
         let mut telemetry_sampler = wallpaper_core::TelemetrySampler::new();
         let initial_city = widgets_config
@@ -355,6 +362,11 @@ pub fn run_daemon_with_options(
             manager.active_scene_has_clock(),
             &mut widget_overlay,
             &initial_stats,
+        );
+        desktop_recovery::sync_taskbar_tracked(
+            &app_data_dir,
+            widgets_config.mac_dock.enabled && widgets_config.mac_dock.hide_windows_taskbar,
+            &desktop_recovery::WindowsDesktopStateOps,
         );
         desktop_shell.sync(&widgets_config, &initial_stats, false);
 
@@ -479,8 +491,20 @@ pub fn run_daemon_with_options(
                     }
                     wallpaper_windows::ShellAction::ToggleDesktopIcons => {
                         let cur = wallpaper_windows::are_desktop_icons_hidden();
-                        if wallpaper_windows::set_desktop_icons_hidden(!cur).is_ok() {
-                            icon_policy.daemon_hid_icons = !cur;
+                        if cur {
+                            if desktop_recovery::show_icons_tracked(
+                                &app_data_dir,
+                                &desktop_recovery::WindowsDesktopStateOps,
+                            )
+                            .is_ok()
+                            {
+                                icon_policy.daemon_hid_icons = false;
+                            }
+                        } else if let Ok(hid_by_us) = desktop_recovery::hide_icons_tracked(
+                            &app_data_dir,
+                            &desktop_recovery::WindowsDesktopStateOps,
+                        ) {
+                            icon_policy.daemon_hid_icons = hid_by_us;
                         }
                     }
                     wallpaper_windows::ShellAction::ShowMainWindow => {
@@ -906,9 +930,11 @@ pub fn run_daemon_with_options(
         info!("Shutting down daemon");
         widget_overlay.destroy_all();
         desktop_shell.destroy_all();
-        if icon_policy.restore_on_exit {
-            let _ = wallpaper_windows::set_desktop_icons_hidden(false);
-        }
+        desktop_recovery::restore_on_clean_shutdown(
+            &app_data_dir,
+            icon_policy.restore_on_exit,
+            &desktop_recovery::WindowsDesktopStateOps,
+        );
         drop(listener);
         drop(manager);
         wallpaper_windows::web_player::cleanup_stale_web_profiles();
@@ -1099,6 +1125,368 @@ fn handle_control(
         ControlCommand::Quit => {
             info!("Quit requested");
             RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+pub(crate) mod desktop_recovery {
+    use serde::{Deserialize, Serialize};
+    use std::path::{Path, PathBuf};
+    use tracing::{info, warn};
+
+    pub const RECOVERY_FILE_NAME: &str = "desktop_state_recovery.json";
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DesktopStateRecovery {
+        pub icons_were_visible: bool,
+        pub taskbar_was_visible: bool,
+        #[serde(default)]
+        pub icons_changed: bool,
+        #[serde(default)]
+        pub taskbar_changed: bool,
+        pub pid: u32,
+        pub dirty: bool,
+    }
+
+    pub trait DesktopStateOps {
+        fn are_icons_hidden(&self) -> bool;
+        fn set_icons_hidden(&self, hidden: bool) -> Result<(), String>;
+        fn is_taskbar_hidden(&self) -> bool;
+        fn set_taskbar_hidden(&self, hidden: bool);
+    }
+
+    #[cfg(windows)]
+    pub struct WindowsDesktopStateOps;
+
+    #[cfg(windows)]
+    impl DesktopStateOps for WindowsDesktopStateOps {
+        fn are_icons_hidden(&self) -> bool {
+            wallpaper_windows::are_desktop_icons_hidden()
+        }
+
+        fn set_icons_hidden(&self, hidden: bool) -> Result<(), String> {
+            wallpaper_windows::set_desktop_icons_hidden(hidden)
+        }
+
+        fn is_taskbar_hidden(&self) -> bool {
+            use windows::core::w;
+            use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+            unsafe {
+                if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) {
+                    if !tray.0.is_null() {
+                        return !IsWindowVisible(tray).as_bool();
+                    }
+                }
+            }
+            false
+        }
+
+        fn set_taskbar_hidden(&self, hidden: bool) {
+            wallpaper_windows::set_windows_taskbar_hidden(hidden);
+        }
+    }
+
+    pub fn recovery_path(app_data_dir: &Path) -> PathBuf {
+        app_data_dir.join(RECOVERY_FILE_NAME)
+    }
+
+    pub fn load_state(app_data_dir: &Path) -> Option<DesktopStateRecovery> {
+        let path = recovery_path(app_data_dir);
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save_state(app_data_dir: &Path, state: &DesktopStateRecovery) {
+        let path = recovery_path(app_data_dir);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(state) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, &json).is_ok() {
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::write(&path, &json);
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = std::fs::write(&path, &json);
+            }
+        }
+    }
+
+    pub fn clear_marker(app_data_dir: &Path) {
+        let state = DesktopStateRecovery {
+            icons_were_visible: false,
+            taskbar_was_visible: false,
+            icons_changed: false,
+            taskbar_changed: false,
+            pid: std::process::id(),
+            dirty: false,
+        };
+        save_state(app_data_dir, &state);
+    }
+
+    /// Persists recovery state BEFORE hiding icons. Returns `true` if icons were
+    /// previously visible (so RustWallpaper owns hiding them), `false` if they
+    /// were already hidden by the user.
+    pub fn record_before_hiding_icons(app_data_dir: &Path, ops: &dyn DesktopStateOps) -> bool {
+        if ops.are_icons_hidden() {
+            return false;
+        }
+        let mut state = load_state(app_data_dir).unwrap_or_default();
+        state.icons_were_visible = true;
+        state.icons_changed = true;
+        state.pid = std::process::id();
+        state.dirty = true;
+        save_state(app_data_dir, &state);
+        true
+    }
+
+    pub fn record_icons_restored(app_data_dir: &Path) {
+        if let Some(mut state) = load_state(app_data_dir) {
+            state.icons_changed = false;
+            state.icons_were_visible = false;
+            state.dirty = state.taskbar_changed;
+            state.pid = std::process::id();
+            save_state(app_data_dir, &state);
+        }
+    }
+
+    /// Hides desktop icons while recording recovery state beforehand.
+    /// Returns `Ok(true)` if RustWallpaper hid previously visible icons,
+    /// `Ok(false)` if icons were already hidden by the user.
+    pub fn hide_icons_tracked(
+        app_data_dir: &Path,
+        ops: &dyn DesktopStateOps,
+    ) -> Result<bool, String> {
+        let took_ownership = record_before_hiding_icons(app_data_dir, ops);
+        if !took_ownership {
+            return Ok(false);
+        }
+        if let Err(err) = ops.set_icons_hidden(true) {
+            record_icons_restored(app_data_dir);
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    /// Shows desktop icons and clears icon-hidden state from the recovery marker.
+    pub fn show_icons_tracked(
+        app_data_dir: &Path,
+        ops: &dyn DesktopStateOps,
+    ) -> Result<(), String> {
+        ops.set_icons_hidden(false)?;
+        record_icons_restored(app_data_dir);
+        Ok(())
+    }
+
+    /// Records taskbar recovery state before `DesktopShellManager` hides/restores it.
+    pub fn sync_taskbar_tracked(app_data_dir: &Path, want_hide: bool, ops: &dyn DesktopStateOps) {
+        if want_hide {
+            if !ops.is_taskbar_hidden() {
+                let mut state = load_state(app_data_dir).unwrap_or_default();
+                state.taskbar_was_visible = true;
+                state.taskbar_changed = true;
+                state.pid = std::process::id();
+                state.dirty = true;
+                save_state(app_data_dir, &state);
+            }
+        } else if let Some(mut state) = load_state(app_data_dir) {
+            if state.taskbar_changed {
+                state.taskbar_changed = false;
+                state.taskbar_was_visible = false;
+                state.dirty = state.icons_changed;
+                state.pid = std::process::id();
+                save_state(app_data_dir, &state);
+            }
+        }
+    }
+
+    /// On daemon startup, restores ONLY desktop state that a prior crashed/killed
+    /// RustWallpaper instance had changed, then clears the marker.
+    pub fn recover_on_startup(app_data_dir: &Path, ops: &dyn DesktopStateOps) {
+        let Some(state) = load_state(app_data_dir) else {
+            return;
+        };
+        if !state.dirty {
+            return;
+        }
+        info!(
+            prior_pid = state.pid,
+            icons_changed = state.icons_changed,
+            taskbar_changed = state.taskbar_changed,
+            "Recovering desktop state from dirty marker after prior abrupt termination"
+        );
+        if state.icons_changed && state.icons_were_visible {
+            if let Err(err) = ops.set_icons_hidden(false) {
+                warn!(%err, "Failed to restore desktop icons during crash recovery");
+            }
+        }
+        if state.taskbar_changed && state.taskbar_was_visible {
+            ops.set_taskbar_hidden(false);
+        }
+        clear_marker(app_data_dir);
+    }
+
+    /// On clean shutdown, restores any desktop state changed by RustWallpaper
+    /// (respecting `restore_icons_on_exit` for icons) and clears the marker.
+    pub fn restore_on_clean_shutdown(
+        app_data_dir: &Path,
+        restore_icons_on_exit: bool,
+        ops: &dyn DesktopStateOps,
+    ) {
+        if let Some(state) = load_state(app_data_dir) {
+            if state.dirty {
+                if restore_icons_on_exit && state.icons_changed && state.icons_were_visible {
+                    let _ = ops.set_icons_hidden(false);
+                }
+                if state.taskbar_changed && state.taskbar_was_visible {
+                    ops.set_taskbar_hidden(false);
+                }
+            }
+        }
+        clear_marker(app_data_dir);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct MockDesktopOps {
+            icons_hidden: Cell<bool>,
+            taskbar_hidden: Cell<bool>,
+            set_icons_calls: Cell<usize>,
+            set_taskbar_calls: Cell<usize>,
+        }
+
+        impl MockDesktopOps {
+            fn new(icons_hidden: bool, taskbar_hidden: bool) -> Self {
+                Self {
+                    icons_hidden: Cell::new(icons_hidden),
+                    taskbar_hidden: Cell::new(taskbar_hidden),
+                    set_icons_calls: Cell::new(0),
+                    set_taskbar_calls: Cell::new(0),
+                }
+            }
+        }
+
+        impl DesktopStateOps for MockDesktopOps {
+            fn are_icons_hidden(&self) -> bool {
+                self.icons_hidden.get()
+            }
+
+            fn set_icons_hidden(&self, hidden: bool) -> Result<(), String> {
+                self.set_icons_calls.set(self.set_icons_calls.get() + 1);
+                self.icons_hidden.set(hidden);
+                Ok(())
+            }
+
+            fn is_taskbar_hidden(&self) -> bool {
+                self.taskbar_hidden.get()
+            }
+
+            fn set_taskbar_hidden(&self, hidden: bool) {
+                self.set_taskbar_calls.set(self.set_taskbar_calls.get() + 1);
+                self.taskbar_hidden.set(hidden);
+            }
+        }
+
+        fn temp_dir(tag: &str) -> PathBuf {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("rw-desktop-recovery-{tag}-{nanos}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        #[test]
+        fn clean_shutdown_restores_icons_and_clears_dirty_marker() {
+            let dir = temp_dir("clean");
+            let ops = MockDesktopOps::new(false, false);
+
+            let hid = hide_icons_tracked(&dir, &ops).unwrap();
+            assert!(hid);
+            assert!(ops.are_icons_hidden());
+
+            let marker = load_state(&dir).unwrap();
+            assert!(marker.dirty);
+            assert!(marker.icons_were_visible);
+            assert!(marker.icons_changed);
+
+            restore_on_clean_shutdown(&dir, true, &ops);
+            assert!(!ops.are_icons_hidden());
+            let marker_after = load_state(&dir).unwrap();
+            assert!(!marker_after.dirty);
+            assert!(!marker_after.icons_changed);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn dirty_crash_recovery_restores_icons_and_taskbar_when_daemon_hid_them() {
+            let dir = temp_dir("crash");
+            let ops = MockDesktopOps::new(false, false);
+
+            // Simulate daemon hiding both icons and taskbar, then crashing (no clean shutdown)
+            assert!(hide_icons_tracked(&dir, &ops).unwrap());
+            sync_taskbar_tracked(&dir, true, &ops);
+            ops.set_taskbar_hidden(true);
+            assert!(ops.are_icons_hidden());
+            assert!(ops.is_taskbar_hidden());
+
+            // Simulate new daemon starting up after crash
+            recover_on_startup(&dir, &ops);
+            assert!(!ops.are_icons_hidden(), "icons should be restored");
+            assert!(!ops.is_taskbar_hidden(), "taskbar should be restored");
+            let marker = load_state(&dir).unwrap();
+            assert!(!marker.dirty);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn noop_when_user_already_had_icons_hidden() {
+            let dir = temp_dir("user-hidden");
+            // User already hid icons & taskbar before daemon started
+            let ops = MockDesktopOps::new(true, true);
+
+            let hid = hide_icons_tracked(&dir, &ops).unwrap();
+            assert!(!hid, "daemon must not claim ownership of user-hidden icons");
+            sync_taskbar_tracked(&dir, true, &ops);
+            assert_eq!(ops.set_icons_calls.get(), 0);
+            assert_eq!(ops.set_taskbar_calls.get(), 0);
+
+            // Clean shutdown and startup recovery must leave user-hidden icons/taskbar alone
+            restore_on_clean_shutdown(&dir, true, &ops);
+            assert!(ops.are_icons_hidden());
+            assert!(ops.is_taskbar_hidden());
+            assert_eq!(ops.set_icons_calls.get(), 0);
+            assert_eq!(ops.set_taskbar_calls.get(), 0);
+
+            // Even if a dirty marker exists with icons_were_visible=false, recovery is a no-op
+            save_state(
+                &dir,
+                &DesktopStateRecovery {
+                    icons_were_visible: false,
+                    taskbar_was_visible: false,
+                    icons_changed: false,
+                    taskbar_changed: false,
+                    pid: 9999,
+                    dirty: true,
+                },
+            );
+            recover_on_startup(&dir, &ops);
+            assert!(ops.are_icons_hidden());
+            assert!(ops.is_taskbar_hidden());
+            assert_eq!(ops.set_icons_calls.get(), 0);
+            assert_eq!(ops.set_taskbar_calls.get(), 0);
+            assert!(!load_state(&dir).unwrap().dirty);
+
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
