@@ -8,7 +8,7 @@ use flate2::read::DeflateDecoder;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
@@ -16,6 +16,9 @@ use uuid::Uuid;
 const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
+const MAX_PATH_DEPTH: usize = 32;
+const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 32 * 1024 * 1024;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 const EOCD_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
 const CENTRAL_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x01, 0x02];
@@ -148,10 +151,27 @@ fn sanitize_entry_rel_path(raw: &str) -> Result<PathBuf, IconPackImportError> {
         }
         rel.push(part);
     }
-    if rel.as_os_str().is_empty() {
+    if rel.as_os_str().is_empty() || rel.components().count() > MAX_PATH_DEPTH {
         return Err(IconPackImportError::UnsafePath(raw.to_string()));
     }
     Ok(rel)
+}
+
+fn is_unsafe_zip_attrs(version_made_by: u16, external_attrs: u32) -> bool {
+    let creator = version_made_by >> 8;
+    if creator == 3 || creator == 19 {
+        let mode = (external_attrs >> 16) as u16;
+        let file_type = mode & 0o170000;
+        if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
+            return true;
+        }
+    }
+    if creator == 0 || creator == 10 || creator == 14 {
+        if (external_attrs & 0x0400) != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +179,7 @@ struct ZipEntryMeta {
     name: String,
     method: u16,
     compressed_size: u64,
+    #[allow(dead_code)]
     uncompressed_size: u64,
     local_header_offset: u64,
 }
@@ -191,6 +212,9 @@ fn parse_zip_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, Ico
         ));
     }
     let cd_size = read_u32_le(&tail, eocd_pos + 12) as u64;
+    if cd_size > MAX_CENTRAL_DIRECTORY_BYTES {
+        return Err(IconPackImportError::ArchiveTooLarge(cd_size));
+    }
     let cd_offset = read_u32_le(&tail, eocd_pos + 16) as u64;
 
     if cd_offset + cd_size > file_len {
@@ -204,6 +228,7 @@ fn parse_zip_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, Ico
     file.read_exact(&mut cd_buf)?;
 
     let mut entries = Vec::with_capacity(total_entries.min(1024));
+    let mut entry_count = 0usize;
     let mut pos = 0usize;
     while pos + 46 <= cd_buf.len() {
         if cd_buf[pos..pos + 4] != CENTRAL_SIGNATURE {
@@ -212,12 +237,14 @@ fn parse_zip_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, Ico
             ));
         }
 
+        let version_made_by = read_u16_le(&cd_buf, pos + 4);
         let method = read_u16_le(&cd_buf, pos + 10);
         let compressed_size = read_u32_le(&cd_buf, pos + 20) as u64;
         let uncompressed_size = read_u32_le(&cd_buf, pos + 24) as u64;
         let name_len = read_u16_le(&cd_buf, pos + 28) as usize;
         let extra_len = read_u16_le(&cd_buf, pos + 30) as usize;
         let comment_len = read_u16_le(&cd_buf, pos + 32) as usize;
+        let external_attrs = read_u32_le(&cd_buf, pos + 38);
         let local_header_offset = read_u32_le(&cd_buf, pos + 42) as u64;
 
         let name_start = pos + 46;
@@ -229,8 +256,25 @@ fn parse_zip_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, Ico
             ));
         }
 
+        entry_count += 1;
+        if entry_count > MAX_ENTRIES {
+            return Err(IconPackImportError::InvalidArchive(
+                "ZIP contains too many entries".into(),
+            ));
+        }
+
         let name = String::from_utf8_lossy(&cd_buf[name_start..name_end]).to_string();
-        if !name.ends_with('/') && !name.ends_with('\\') {
+        if is_unsafe_zip_attrs(version_made_by, external_attrs) {
+            return Err(IconPackImportError::UnsafePath(name));
+        }
+
+        if name.ends_with('/') || name.ends_with('\\') {
+            let trimmed = name.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() {
+                sanitize_entry_rel_path(trimmed)?;
+            }
+        } else {
+            sanitize_entry_rel_path(&name)?;
             entries.push(ZipEntryMeta {
                 name,
                 method,
@@ -238,11 +282,6 @@ fn parse_zip_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, Ico
                 uncompressed_size,
                 local_header_offset,
             });
-            if entries.len() > MAX_ENTRIES {
-                return Err(IconPackImportError::InvalidArchive(
-                    "ZIP contains too many entries".into(),
-                ));
-            }
         }
 
         pos = next_pos;
@@ -251,14 +290,14 @@ fn parse_zip_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, Ico
     Ok(entries)
 }
 
-fn read_zip_entry_bytes(
+fn stream_zip_entry_to_disk(
     file: &mut File,
     entry: &ZipEntryMeta,
-) -> Result<Vec<u8>, IconPackImportError> {
-    if entry.uncompressed_size > MAX_ENTRY_BYTES || entry.compressed_size > MAX_ENTRY_BYTES {
-        return Err(IconPackImportError::ArchiveTooLarge(
-            entry.uncompressed_size.max(entry.compressed_size),
-        ));
+    dest_path: &Path,
+    max_entry_bytes: u64,
+) -> Result<u64, IconPackImportError> {
+    if entry.compressed_size > MAX_ENTRY_BYTES {
+        return Err(IconPackImportError::ArchiveTooLarge(entry.compressed_size));
     }
 
     file.seek(SeekFrom::Start(entry.local_header_offset))?;
@@ -275,21 +314,53 @@ fn read_zip_entry_bytes(
     let extra_len = read_u16_le(&local_hdr, 28) as u64;
     file.seek(SeekFrom::Current((name_len + extra_len) as i64))?;
 
-    let mut compressed = vec![0u8; entry.compressed_size as usize];
-    file.read_exact(&mut compressed)?;
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut out_file = File::create(dest_path)?;
+    let mut limited = file.take(entry.compressed_size);
+    let mut buf = [0u8; STREAM_CHUNK_BYTES];
+    let mut written: u64 = 0;
 
-    match entry.method {
-        0 => Ok(compressed),
-        8 => {
-            let decoder = DeflateDecoder::new(compressed.as_slice());
-            let mut out = Vec::with_capacity(entry.uncompressed_size.min(1024 * 1024) as usize);
-            decoder.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut out)?;
-            if out.len() as u64 > MAX_ENTRY_BYTES {
-                return Err(IconPackImportError::ArchiveTooLarge(out.len() as u64));
+    let res: Result<u64, IconPackImportError> = match entry.method {
+        0 => loop {
+            let n = limited.read(&mut buf)?;
+            if n == 0 {
+                break Ok(written);
             }
-            Ok(out)
+            written = written.saturating_add(n as u64);
+            if written > max_entry_bytes {
+                break Err(IconPackImportError::ArchiveTooLarge(written));
+            }
+            out_file.write_all(&buf[..n])?;
+        },
+        8 => {
+            let mut decoder = DeflateDecoder::new(limited);
+            loop {
+                let n = decoder.read(&mut buf)?;
+                if n == 0 {
+                    break Ok(written);
+                }
+                written = written.saturating_add(n as u64);
+                if written > max_entry_bytes {
+                    break Err(IconPackImportError::ArchiveTooLarge(written));
+                }
+                out_file.write_all(&buf[..n])?;
+            }
         }
         other => Err(IconPackImportError::UnsupportedCompression(other)),
+    };
+
+    match res {
+        Ok(total) => {
+            out_file.flush()?;
+            Ok(total)
+        }
+        Err(e) => {
+            drop(out_file);
+            let _ = fs::remove_file(dest_path);
+            Err(e)
+        }
     }
 }
 
@@ -306,17 +377,130 @@ fn extract_zip_to_staging(
         if has_macosx_component(&rel) || is_supported_icon_ext(&rel).is_none() {
             continue;
         }
-        let bytes = read_zip_entry_bytes(&mut file, entry)?;
-        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-        if total_bytes > MAX_TOTAL_BYTES {
+        let remaining = MAX_TOTAL_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
             return Err(IconPackImportError::ArchiveTooLarge(total_bytes));
         }
         let dest = staging_dir.join(&rel);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&dest, &bytes)?;
+        let written = stream_zip_entry_to_disk(
+            &mut file,
+            entry,
+            &dest,
+            remaining.min(MAX_ENTRY_BYTES),
+        )?;
+        total_bytes = total_bytes.saturating_add(written);
     }
+    Ok(())
+}
+
+fn validate_tar_listing_output(listing: &str) -> Result<(), IconPackImportError> {
+    let mut entry_count = 0usize;
+    let mut total_bytes: u64 = 0;
+
+    for raw_line in listing.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        entry_count += 1;
+        if entry_count > MAX_ENTRIES {
+            return Err(IconPackImportError::InvalidArchive(
+                "Archive contains too many entries".into(),
+            ));
+        }
+
+        let first_char = line.chars().next().unwrap_or(' ');
+        if !matches!(first_char, '-' | 'd') {
+            return Err(IconPackImportError::UnsafePath(line.to_string()));
+        }
+
+        // Locate date/time boundary to extract size and path reliably even when paths contain spaces.
+        let mut tokens_with_idx: Vec<(usize, &str)> = Vec::new();
+        let mut in_token = false;
+        let mut start = 0usize;
+        for (idx, ch) in line.char_indices() {
+            if ch.is_whitespace() {
+                if in_token {
+                    tokens_with_idx.push((start, &line[start..idx]));
+                    in_token = false;
+                }
+            } else if !in_token {
+                start = idx;
+                in_token = true;
+            }
+        }
+        if in_token {
+            tokens_with_idx.push((start, &line[start..]));
+        }
+
+        let is_month = |t: &str| {
+            matches!(
+                t,
+                "Jan"
+                    | "Feb"
+                    | "Mar"
+                    | "Apr"
+                    | "May"
+                    | "Jun"
+                    | "Jul"
+                    | "Aug"
+                    | "Sep"
+                    | "Oct"
+                    | "Nov"
+                    | "Dec"
+            )
+        };
+        let is_iso_date = |t: &str| {
+            t.len() == 10
+                && t.as_bytes()[4] == b'-'
+                && t.as_bytes()[7] == b'-'
+                && t.bytes().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+        };
+
+        let (size_opt, path_start_opt) = if let Some(m) = tokens_with_idx
+            .iter()
+            .position(|(_, t)| is_month(t))
+            .filter(|&m| m >= 1 && m + 3 < tokens_with_idx.len())
+        {
+            (
+                tokens_with_idx[m - 1].1.parse::<u64>().ok(),
+                Some(tokens_with_idx[m + 3].0),
+            )
+        } else if let Some(m) = tokens_with_idx
+            .iter()
+            .position(|(_, t)| is_iso_date(t))
+            .filter(|&m| m >= 1 && m + 2 < tokens_with_idx.len())
+        {
+            (
+                tokens_with_idx[m - 1].1.parse::<u64>().ok(),
+                Some(tokens_with_idx[m + 2].0),
+            )
+        } else {
+            (None, tokens_with_idx.last().map(|(idx, _)| *idx))
+        };
+
+        let size = size_opt.ok_or_else(|| {
+            IconPackImportError::InvalidArchive(format!(
+                "Unrecognized archive listing line: {line}"
+            ))
+        })?;
+        if size > MAX_ENTRY_BYTES {
+            return Err(IconPackImportError::ArchiveTooLarge(size));
+        }
+        total_bytes = total_bytes.saturating_add(size);
+        if total_bytes > MAX_TOTAL_BYTES {
+            return Err(IconPackImportError::ArchiveTooLarge(total_bytes));
+        }
+
+        let path_raw = path_start_opt
+            .map(|idx| line[idx..].trim())
+            .unwrap_or("");
+        let trimmed = path_raw.trim_end_matches(['/', '\\']);
+        if !trimmed.is_empty() {
+            sanitize_entry_rel_path(trimmed)?;
+        }
+    }
+
     Ok(())
 }
 
@@ -324,47 +508,63 @@ fn extract_with_tar_to_staging(
     archive_path: &Path,
     staging_dir: &Path,
 ) -> Result<(), IconPackImportError> {
+    let tar_bin = if cfg!(windows) { "tar.exe" } else { "tar" };
+    let mut list_cmd = std::process::Command::new(tar_bin);
+    list_cmd.arg("-tvf").arg(archive_path);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        let out = std::process::Command::new("tar.exe")
-            .arg("-xf")
-            .arg(archive_path)
-            .arg("-C")
-            .arg(staging_dir)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(IconPackImportError::ExtractorFailed(if stderr.is_empty() {
-                format!("tar.exe exited with {}", out.status)
-            } else {
-                stderr
-            }));
-        }
+        list_cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
+    let list_out = list_cmd
+        .output()
+        .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
+    if !list_out.status.success() {
+        let stderr = String::from_utf8_lossy(&list_out.stderr).trim().to_string();
+        return Err(IconPackImportError::ExtractorFailed(if stderr.is_empty() {
+            format!("{tar_bin} -tvf exited with {}", list_out.status)
+        } else {
+            stderr
+        }));
+    }
+    let listing = String::from_utf8_lossy(&list_out.stdout);
+    validate_tar_listing_output(&listing)?;
+
+    let mut extract_cmd = std::process::Command::new(tar_bin);
+    extract_cmd
+        .arg("-xf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(staging_dir);
+    #[cfg(windows)]
     {
-        let out = std::process::Command::new("tar")
-            .arg("-xf")
-            .arg(archive_path)
-            .arg("-C")
-            .arg(staging_dir)
-            .output()
-            .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(IconPackImportError::ExtractorFailed(stderr));
-        }
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        extract_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = extract_cmd
+        .output()
+        .map_err(|e| IconPackImportError::ExtractorFailed(e.to_string()))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(IconPackImportError::ExtractorFailed(if stderr.is_empty() {
+            format!("{tar_bin} exited with {}", out.status)
+        } else {
+            stderr
+        }));
     }
 
-    // Validate extracted tree: reject symlinks and path traversal
+    // Validate extracted tree: reject symlinks, special files, path traversal, and excessive size/entries
     let canonical_root = fs::canonicalize(staging_dir)?;
     let mut total_bytes: u64 = 0;
-    validate_staging_tree(&canonical_root, &canonical_root, &mut total_bytes)?;
+    let mut entry_count: usize = 0;
+    validate_staging_tree(
+        &canonical_root,
+        &canonical_root,
+        &mut total_bytes,
+        &mut entry_count,
+    )?;
     Ok(())
 }
 
@@ -372,10 +572,17 @@ fn validate_staging_tree(
     root: &Path,
     dir: &Path,
     total_bytes: &mut u64,
+    entry_count: &mut usize,
 ) -> Result<(), IconPackImportError> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
+        *entry_count += 1;
+        if *entry_count > MAX_ENTRIES {
+            return Err(IconPackImportError::InvalidArchive(
+                "Archive contains too many entries".into(),
+            ));
+        }
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
             return Err(IconPackImportError::UnsafePath(
@@ -389,12 +596,19 @@ fn validate_staging_tree(
             ));
         }
         if meta.is_dir() {
-            validate_staging_tree(root, &path, total_bytes)?;
+            validate_staging_tree(root, &path, total_bytes, entry_count)?;
         } else if meta.is_file() {
+            if meta.len() > MAX_ENTRY_BYTES {
+                return Err(IconPackImportError::ArchiveTooLarge(meta.len()));
+            }
             *total_bytes = total_bytes.saturating_add(meta.len());
             if *total_bytes > MAX_TOTAL_BYTES {
                 return Err(IconPackImportError::ArchiveTooLarge(*total_bytes));
             }
+        } else {
+            return Err(IconPackImportError::UnsafePath(
+                path.to_string_lossy().to_string(),
+            ));
         }
     }
     Ok(())
@@ -932,5 +1146,195 @@ mod tests {
         assert!(matches!(err, IconPackImportError::UnsafePath(_)));
 
         let _ = fs::remove_dir_all(&temp_base);
+    }
+
+    fn build_custom_zip(
+        entries: &[(&str, &[u8], bool, Option<u32>, u16, u32)],
+    ) -> Vec<u8> {
+        use flate2::write::DeflateEncoder;
+        use flate2::Compression;
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+
+        for (name, data, deflate, spoofed_uncomp, version_made_by, ext_attrs) in entries {
+            let local_offset = out.len() as u32;
+            let (method, compressed): (u16, Vec<u8>) = if *deflate {
+                let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(data).unwrap();
+                (8, enc.finish().unwrap())
+            } else {
+                (0, data.to_vec())
+            };
+
+            let name_bytes = name.as_bytes();
+            let comp_len = compressed.len() as u32;
+            let uncomp_len = spoofed_uncomp.unwrap_or(data.len() as u32);
+
+            out.extend_from_slice(&LOCAL_SIGNATURE);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&comp_len.to_le_bytes());
+            out.extend_from_slice(&uncomp_len.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(&compressed);
+
+            central.extend_from_slice(&CENTRAL_SIGNATURE);
+            central.extend_from_slice(&version_made_by.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&method.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&comp_len.to_le_bytes());
+            central.extend_from_slice(&uncomp_len.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&ext_attrs.to_le_bytes());
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+
+        out.extend_from_slice(&EOCD_SIGNATURE);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn rejects_zip_symlinks_deep_paths_and_excessive_entries() {
+        let temp_base = std::env::temp_dir().join(format!("rw_zip_sec_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_base).unwrap();
+        let root_dir = temp_base.join("imported");
+
+        // Symlink entry
+        let symlink_zip = temp_base.join("symlink.zip");
+        fs::write(
+            &symlink_zip,
+            build_custom_zip(&[(
+                "link.ico",
+                b"/etc/passwd",
+                false,
+                None,
+                (3u16 << 8) | 20,
+                0o120777u32 << 16,
+            )]),
+        )
+        .unwrap();
+        let err = import_icon_pack_archive_in_dir(&root_dir, &symlink_zip, None, None, false)
+            .expect_err("symlink must fail");
+        assert!(matches!(err, IconPackImportError::UnsafePath(_)));
+
+        // Excessive nesting depth (> 32)
+        let deep_name = format!("{}/icon.ico", vec!["sub"; 35].join("/"));
+        let deep_zip = temp_base.join("deep.zip");
+        fs::write(&deep_zip, build_test_zip(&[(&deep_name, b"ico")])).unwrap();
+        let err_deep = import_icon_pack_archive_in_dir(&root_dir, &deep_zip, None, None, false)
+            .expect_err("deep path must fail");
+        assert!(matches!(err_deep, IconPackImportError::UnsafePath(_)));
+
+        // Excessive entry count (> 10_000)
+        let names: Vec<String> = (0..10_005).map(|i| format!("i{i}.ico")).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), b"x" as &[u8])).collect();
+        let many_zip = temp_base.join("many.zip");
+        fs::write(&many_zip, build_test_zip(&entries)).unwrap();
+        let err_many = import_icon_pack_archive_in_dir(&root_dir, &many_zip, None, None, false)
+            .expect_err("too many entries must fail");
+        assert!(matches!(err_many, IconPackImportError::InvalidArchive(_)));
+
+        let _ = fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn rejects_misleading_zip_central_directory_size() {
+        let temp_base = std::env::temp_dir().join(format!("rw_zip_bomb_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_base).unwrap();
+        let zip_path = temp_base.join("bomb.zip");
+        let dest_path = temp_base.join("out.ico");
+
+        let payload = vec![b'Z'; 4096];
+        fs::write(
+            &zip_path,
+            build_custom_zip(&[("bomb.ico", &payload, true, Some(8), 20, 0)]),
+        )
+        .unwrap();
+
+        let mut file = File::open(&zip_path).unwrap();
+        let entries = parse_zip_central_directory(&mut file).unwrap();
+        assert_eq!(entries[0].uncompressed_size, 8);
+
+        let err = stream_zip_entry_to_disk(&mut file, &entries[0], &dest_path, 1024)
+            .expect_err("oversized expansion must fail");
+        assert!(matches!(err, IconPackImportError::ArchiveTooLarge(_)));
+        assert!(!dest_path.exists());
+
+        let _ = fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn tar_listing_inspector_rejects_symlinks_hardlinks_traversal_and_bombs() {
+        // Valid listing with spaces
+        let valid = "\
+drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
+-rw-r--r--  0 0      0        2048 Dec 12 09:00 icons/Visual Studio Code.ico
+";
+        assert!(validate_tar_listing_output(valid).is_ok());
+
+        // Symlink
+        let symlink = "lrwxr-xr-x  0 0      0           0 Dec 12 09:00 evil.ico -> /etc/passwd\n";
+        assert!(matches!(
+            validate_tar_listing_output(symlink),
+            Err(IconPackImportError::UnsafePath(_))
+        ));
+
+        // Hardlink
+        let hardlink = "hrw-r--r--  0 0      0           0 Dec 12 09:00 evil.ico link to target\n";
+        assert!(matches!(
+            validate_tar_listing_output(hardlink),
+            Err(IconPackImportError::UnsafePath(_))
+        ));
+
+        // Path traversal
+        let traversal = "-rw-r--r--  0 0      0         128 Dec 12 09:00 ../../evil.ico\n";
+        assert!(matches!(
+            validate_tar_listing_output(traversal),
+            Err(IconPackImportError::UnsafePath(_))
+        ));
+
+        // Oversized entry (> 32 MiB)
+        let oversized = "-rw-r--r--  0 0      0    67108864 Dec 12 09:00 huge.ico\n";
+        assert!(matches!(
+            validate_tar_listing_output(oversized),
+            Err(IconPackImportError::ArchiveTooLarge(_))
+        ));
+
+        // Excessive entry count (> 10_000)
+        let mut many = String::new();
+        for i in 0..10_002 {
+            many.push_str(&format!("-rw-r--r--  0 0      0          10 Dec 12 09:00 f{i}.ico\n"));
+        }
+        assert!(matches!(
+            validate_tar_listing_output(&many),
+            Err(IconPackImportError::InvalidArchive(_))
+        ));
     }
 }

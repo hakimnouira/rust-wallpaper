@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::net::ToSocketAddrs;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -85,16 +85,7 @@ pub fn search_wallhaven(
     };
     url.push_str(&format!("&categories={cat_code}"));
 
-    let agent = ureq::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .redirects(5)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-        .build();
-
-    let response = agent
-        .get(&url)
-        .call()
-        .map_err(|e| OnlineError::Network(e.to_string()))?;
+    let response = safe_get(&url, None)?;
 
     let parsed: WallhavenResponse = response
         .into_json()
@@ -390,7 +381,48 @@ fn validate_remote_url(input: &str) -> Result<Url, OnlineError> {
     validate_remote_url_with_policy(input, false)
 }
 
-fn validate_remote_url_with_policy(input: &str, allow_local: bool) -> Result<Url, OnlineError> {
+const MAX_REDIRECT_HOPS: usize = 5;
+
+#[derive(Debug, Clone)]
+struct ValidatedTarget {
+    url: Url,
+    host: String,
+    port: u16,
+    pinned_ip: IpAddr,
+    is_domain: bool,
+}
+
+fn system_dns_resolve(host: &str, port: u16) -> Result<Vec<IpAddr>, OnlineError> {
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| OnlineError::Network(format!("Could not resolve host: {e}")))?;
+    Ok(addrs.map(|a| a.ip()).collect())
+}
+
+fn validate_resolved_ips(ips: &[IpAddr], allow_local: bool) -> Result<IpAddr, OnlineError> {
+    if ips.is_empty() {
+        return Err(OnlineError::Network("Could not resolve host".into()));
+    }
+    if !allow_local && ips.iter().any(|ip| !is_public_ip(*ip)) {
+        return Err(OnlineError::Network(
+            "Host resolves to a local or reserved IP address".into(),
+        ));
+    }
+    Ok(ips
+        .iter()
+        .copied()
+        .find(|ip| ip.is_ipv4())
+        .unwrap_or(ips[0]))
+}
+
+fn validate_remote_url_with_resolver<F>(
+    input: &str,
+    allow_local: bool,
+    mut resolver: F,
+) -> Result<ValidatedTarget, OnlineError>
+where
+    F: FnMut(&str, u16) -> Result<Vec<IpAddr>, OnlineError>,
+{
     let url = Url::parse(input).map_err(|_| OnlineError::Network("Invalid URL".into()))?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
@@ -401,66 +433,167 @@ fn validate_remote_url_with_policy(input: &str, allow_local: bool) -> Result<Url
             "Only credential-free HTTP(S) URLs are allowed".into(),
         ));
     }
-    if allow_local {
-        return Ok(url);
-    }
-    let host = url.host_str().unwrap_or_default();
-    if host.eq_ignore_ascii_case("localhost")
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-    {
-        return Err(OnlineError::Network(
-            "Local network URLs are not allowed".into(),
-        ));
-    }
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err(OnlineError::Network(
-                "Local or reserved IP addresses are not allowed".into(),
-            ));
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| OnlineError::Network("Invalid URL port".into()))?;
+
+    let (host, pinned_ip, is_domain) = match url.host().expect("checked host is Some") {
+        url::Host::Ipv4(v4) => {
+            let ip = IpAddr::V4(v4);
+            if !allow_local && !is_public_ip(ip) {
+                return Err(OnlineError::Network(
+                    "Local or reserved IP addresses are not allowed".into(),
+                ));
+            }
+            (v4.to_string(), ip, false)
         }
-    } else {
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| OnlineError::Network("Invalid URL port".into()))?;
-        let addresses = (host, port)
-            .to_socket_addrs()
-            .map_err(|e| OnlineError::Network(format!("Could not resolve host: {e}")))?;
-        if addresses
-            .into_iter()
-            .any(|address| !is_public_ip(address.ip()))
-        {
-            return Err(OnlineError::Network(
-                "Host resolves to a local or reserved IP address".into(),
-            ));
+        url::Host::Ipv6(v6) => {
+            let ip = IpAddr::V6(v6);
+            if !allow_local && !is_public_ip(ip) {
+                return Err(OnlineError::Network(
+                    "Local or reserved IP addresses are not allowed".into(),
+                ));
+            }
+            (format!("[{v6}]"), ip, false)
         }
-    }
-    Ok(url)
+        url::Host::Domain(domain) => {
+            if !allow_local
+                && (domain.eq_ignore_ascii_case("localhost")
+                    || domain.ends_with(".localhost")
+                    || domain.ends_with(".local"))
+            {
+                return Err(OnlineError::Network(
+                    "Local network URLs are not allowed".into(),
+                ));
+            }
+            let ips = resolver(domain, port)?;
+            let pinned = validate_resolved_ips(&ips, allow_local)?;
+            (domain.to_string(), pinned, true)
+        }
+    };
+
+    Ok(ValidatedTarget {
+        url,
+        host,
+        port,
+        pinned_ip,
+        is_domain,
+    })
 }
 
-fn is_public_ip(ip: std::net::IpAddr) -> bool {
+fn validate_and_resolve_url(input: &str, allow_local: bool) -> Result<ValidatedTarget, OnlineError> {
+    validate_remote_url_with_resolver(input, allow_local, system_dns_resolve)
+}
+
+fn validate_remote_url_with_policy(input: &str, allow_local: bool) -> Result<Url, OnlineError> {
+    if allow_local {
+        let url = Url::parse(input).map_err(|_| OnlineError::Network("Invalid URL".into()))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(OnlineError::Network(
+                "Only credential-free HTTP(S) URLs are allowed".into(),
+            ));
+        }
+        return Ok(url);
+    }
+    validate_and_resolve_url(input, false).map(|t| t.url)
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
-        std::net::IpAddr::V4(ip) => {
+        IpAddr::V4(ip) => {
+            let o = ip.octets();
             !(ip.is_private()
                 || ip.is_loopback()
                 || ip.is_link_local()
                 || ip.is_broadcast()
                 || ip.is_unspecified()
-                || ip.octets()[0] == 0
-                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 0b0100_0000)
-                || (ip.octets()[0] == 192 && ip.octets()[1] == 0)
-                || (ip.octets()[0] == 198 && (ip.octets()[1] == 18 || ip.octets()[1] == 19)))
+                || ip.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 0b0100_0000)
+                || (o[0] == 192 && o[1] == 0)
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+                || o[0] >= 240)
         }
-        std::net::IpAddr::V6(ip) => {
+        IpAddr::V6(ip) => {
+            let segs = ip.segments();
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+            let is_ipv4_compatible = segs[0..6] == [0; 6] && !ip.is_loopback() && !ip.is_unspecified();
+            let v4_compat_blocked = is_ipv4_compatible
+                && !is_public_ip(IpAddr::V4(Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                )));
             !(ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_unique_local()
                 || ip.is_unicast_link_local()
+                || ip.is_multicast()
+                || is_site_local
+                || v4_compat_blocked
                 || ip
                     .to_ipv4_mapped()
-                    .is_some_and(|v4| !is_public_ip(std::net::IpAddr::V4(v4))))
+                    .is_some_and(|v4| !is_public_ip(IpAddr::V4(v4))))
         }
     }
+}
+
+struct PinnedResolver {
+    expected_host: String,
+    expected_port: u16,
+    pinned_addr: SocketAddr,
+    allow_local: bool,
+}
+
+impl ureq::Resolver for PinnedResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        let expected_netloc = format!("{}:{}", self.expected_host, self.expected_port);
+        if netloc.eq_ignore_ascii_case(&expected_netloc) {
+            return Ok(vec![self.pinned_addr]);
+        }
+        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+        if addrs.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Could not resolve host",
+            ));
+        }
+        if !self.allow_local && addrs.iter().any(|a| !is_public_ip(a.ip())) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Host resolves to a local or reserved IP address",
+            ));
+        }
+        Ok(addrs)
+    }
+}
+
+fn build_pinned_agent(
+    target: &ValidatedTarget,
+    allow_local: bool,
+    connect_secs: u64,
+    read_secs: u64,
+) -> ureq::Agent {
+    ureq::builder()
+        .timeout_connect(Duration::from_secs(connect_secs))
+        .timeout_read(Duration::from_secs(read_secs))
+        .timeout_write(Duration::from_secs(30))
+        .redirects(0)
+        .resolver(PinnedResolver {
+            expected_host: target.host.clone(),
+            expected_port: target.port,
+            pinned_addr: SocketAddr::new(target.pinned_ip, target.port),
+            allow_local,
+        })
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        .build()
 }
 
 fn safe_get(input: &str, referer: Option<&str>) -> Result<ureq::Response, OnlineError> {
@@ -472,16 +605,11 @@ fn safe_get_with_policy(
     referer: Option<&str>,
     allow_local: bool,
 ) -> Result<ureq::Response, OnlineError> {
-    let agent = ureq::builder()
-        .timeout_connect(Duration::from_secs(30))
-        .timeout_read(Duration::from_secs(60))
-        .timeout_write(Duration::from_secs(30))
-        .redirects(0)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-        .build();
-    let mut current = validate_remote_url_with_policy(input, allow_local)?;
-    for _ in 0..=5 {
-        let mut request = agent.get(current.as_str());
+    let mut current = input.to_string();
+    for _ in 0..=MAX_REDIRECT_HOPS {
+        let target = validate_and_resolve_url(&current, allow_local)?;
+        let agent = build_pinned_agent(&target, allow_local, 30, 60);
+        let mut request = agent.get(target.url.as_str());
         if let Some(referer) = referer {
             request = request.set("Referer", referer);
         }
@@ -494,15 +622,90 @@ fn safe_get_with_policy(
         let location = response
             .header("Location")
             .ok_or_else(|| OnlineError::Network("Redirect missing Location".into()))?;
-        current = validate_remote_url_with_policy(
-            current
-                .join(location)
-                .map_err(|e| OnlineError::Network(e.to_string()))?
-                .as_str(),
-            allow_local,
-        )?;
+        let next_url = target
+            .url
+            .join(location)
+            .map_err(|e| OnlineError::Network(e.to_string()))?;
+        // Validate immediately so redirect-to-local is rejected before the next iteration.
+        validate_and_resolve_url(next_url.as_str(), allow_local)?;
+        current = next_url.to_string();
     }
     Err(OnlineError::Network("Too many redirects".into()))
+}
+
+fn format_curl_resolve_arg(target: &ValidatedTarget) -> Option<String> {
+    if !target.is_domain {
+        return None;
+    }
+    let ip_str = match target.pinned_ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    Some(format!("{}:{}:{}", target.host, target.port, ip_str))
+}
+
+fn parse_http_status_and_location(raw_headers: &[u8]) -> Option<(u16, Option<String>)> {
+    let text = String::from_utf8_lossy(raw_headers);
+    let mut last_status: Option<u16> = None;
+    let mut last_location: Option<String> = None;
+
+    for block in text.split("\r\n\r\n").flat_map(|b| b.split("\n\n")) {
+        let trimmed = block.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut lines = trimmed.lines();
+        let Some(status_line) = lines.next() else {
+            continue;
+        };
+        let Some(status_code) = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+        else {
+            continue;
+        };
+        let mut loc = None;
+        for line in lines {
+            if let Some((name, val)) = line.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("location") {
+                    let v = val.trim();
+                    if !v.is_empty() {
+                        loc = Some(v.to_string());
+                    }
+                }
+            }
+        }
+        last_status = Some(status_code);
+        last_location = loc;
+    }
+
+    last_status.map(|code| (code, last_location))
+}
+
+fn split_curl_headers_and_body(stdout: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut offset = 0usize;
+    loop {
+        let rest = &stdout[offset..];
+        let (sep_pos, sep_len) = if let Some(p) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
+            (p, 4)
+        } else if let Some(p) = rest.windows(2).position(|w| w == b"\n\n") {
+            (p, 2)
+        } else {
+            return None;
+        };
+        let hdr_end = offset + sep_pos;
+        let body_start = hdr_end + sep_len;
+        let header_slice = &stdout[offset..hdr_end];
+        if let Some((status, _)) = parse_http_status_and_location(header_slice) {
+            // Skip 1xx interim responses (e.g. 100 Continue)
+            if (100..200).contains(&status) {
+                offset = body_start;
+                continue;
+            }
+        }
+        return Some((&stdout[..hdr_end], &stdout[body_start..]));
+    }
 }
 
 #[allow(dead_code)]
@@ -519,7 +722,7 @@ fn fetch_html_content_with_policy(
         return None;
     }
     validate_remote_url_with_policy(url, allow_local).ok()?;
-    // Fetch HTML only through the bounded HTTP client; external curl output is not bounded.
+    // Fetch HTML only through the bounded HTTP client; external curl output is bounded via --max-filesize.
     const MAX_HTML_BYTES: u64 = 2 * 1024 * 1024;
     let ureq_attempt = safe_get_with_policy(url, None, allow_local);
 
@@ -548,40 +751,58 @@ fn fetch_html_content_with_policy(
         }
     }
 
-    // Fallback to system curl if ureq encountered 403 or TLS JA3 fingerprinting
+    // Fallback to system curl if ureq encountered 403 or TLS JA3 fingerprinting.
+    // Never pass -L; hop redirects manually with URL + DNS validation and --resolve pinning.
     let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let mut cmd = std::process::Command::new(curl_bin);
-    cmd.args([
-        "-s",
-        "-L",
-        "--max-time",
-        "15",
-        "--max-filesize",
-        "2097152",
-        "-H",
-        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "-H",
-        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        url,
-    ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    if let Ok(output) = cmd.output() {
-        if output.status.success()
-            && !output.stdout.is_empty()
-            && (output.stdout.len() as u64) <= MAX_HTML_BYTES
-        {
-            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                return None;
-            }
-            if let Ok(s) = String::from_utf8(output.stdout) {
-                return Some(s);
-            }
+    let mut current_url = url.to_string();
+    for _ in 0..=MAX_REDIRECT_HOPS {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return None;
         }
+        let target = validate_and_resolve_url(&current_url, allow_local).ok()?;
+        let mut cmd = std::process::Command::new(curl_bin);
+        cmd.args([
+            "-s",
+            "-i",
+            "--max-time",
+            "15",
+            "--max-filesize",
+            "2097152",
+            "-H",
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "-H",
+            "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        ]);
+        if let Some(resolve_arg) = format_curl_resolve_arg(&target) {
+            cmd.args(["--resolve", &resolve_arg]);
+        }
+        cmd.arg(target.url.as_str());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = cmd.output().ok()?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return None;
+        }
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let (headers, body) = split_curl_headers_and_body(&output.stdout)?;
+        let (status, location_opt) = parse_http_status_and_location(headers)?;
+        if (300..400).contains(&status) {
+            let location = location_opt?;
+            let next_url = target.url.join(&location).ok()?;
+            validate_and_resolve_url(next_url.as_str(), allow_local).ok()?;
+            current_url = next_url.to_string();
+            continue;
+        }
+        if !(200..300).contains(&status) || (body.len() as u64) > MAX_HTML_BYTES {
+            return None;
+        }
+        return String::from_utf8(body.to_vec()).ok();
     }
 
     None
@@ -819,18 +1040,15 @@ fn extract_pinterest_pin_id(url: &str) -> Option<String> {
 
 fn resolve_pinit_shortlink(url: &str, allow_local: bool) -> Option<String> {
     let mut current = url.to_string();
-    let agent = ureq::builder()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(8))
-        .redirects(0)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-        .build();
     for _ in 0..3 {
-        validate_remote_url_with_policy(&current, allow_local).ok()?;
-        if let Ok(resp) = agent.get(&current).call() {
+        let target = validate_and_resolve_url(&current, allow_local).ok()?;
+        let agent = build_pinned_agent(&target, allow_local, 8, 8);
+        if let Ok(resp) = agent.get(target.url.as_str()).call() {
             if (300..400).contains(&resp.status()) {
                 if let Some(loc) = resp.header("Location") {
-                    current = loc.to_string();
+                    let next = target.url.join(loc).ok()?;
+                    validate_and_resolve_url(next.as_str(), allow_local).ok()?;
+                    current = next.to_string();
                     if current.contains("/pin/") {
                         return Some(current);
                     }
@@ -987,21 +1205,19 @@ fn resolve_pinterest_pin_resource(
     let api_url =
         format!("https://www.pinterest.com/resource/PinResource/get/?data={encoded_query}");
 
-    validate_remote_url_with_policy(&api_url, allow_local).ok()?;
-
-    let agent = ureq::builder()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(15))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-        .build();
+    let target = validate_and_resolve_url(&api_url, allow_local).ok()?;
+    let agent = build_pinned_agent(&target, allow_local, 10, 15);
 
     let response = agent
-        .get(&api_url)
+        .get(target.url.as_str())
         .set("X-Pinterest-PWS-Handler", "www/[username].js")
         .set("X-Requested-With", "XMLHttpRequest")
         .set("Accept", "application/json, text/javascript, */*, q=0.01")
         .call()
         .ok()?;
+    if (300..400).contains(&response.status()) {
+        return None;
+    }
 
     let root: serde_json::Value = response.into_json().ok()?;
     let pin_data = root.get("resource_response")?.get("data")?;
@@ -1850,65 +2066,112 @@ fn download_via_curl<F>(
     cancelled: &AtomicBool,
     max_bytes: u64,
     mut progress: F,
+    allow_local: bool,
 ) -> Result<u64, OnlineError>
 where
     F: FnMut(u64, Option<u64>),
 {
     let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let mut cmd = std::process::Command::new(curl_bin);
-    cmd.args([
-        "-s",
-        "-L",
-        "--fail",
-        "--max-filesize",
-        &max_bytes.to_string(),
-        "--max-time",
-        "600",
-        "--connect-timeout",
-        "30",
-        "-H",
-        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "-H",
-        "Accept: */*",
-    ]);
-    let referer_header = format!("Referer: {referer_url}");
-    cmd.args(["-H", &referer_header]);
-    cmd.args(["-o"]);
-    cmd.arg(temp_path);
-    cmd.arg(target_url);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| OnlineError::Network(format!("Failed to spawn curl fallback: {e}")))?;
+    let hdr_temp_path = temp_path.with_extension("part.hdr");
+    let mut current_url = target_url.to_string();
     let started = Instant::now();
-    loop {
+
+    for _ in 0..=MAX_REDIRECT_HOPS {
         if cancelled.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = fs::remove_file(&hdr_temp_path);
             return Err(OnlineError::Cancelled);
         }
-        if started.elapsed() > Duration::from_secs(600) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(OnlineError::Network("Download timed out".into()));
+        let target = validate_and_resolve_url(&current_url, allow_local)?;
+        let _ = fs::remove_file(temp_path);
+        let _ = fs::remove_file(&hdr_temp_path);
+
+        let mut cmd = std::process::Command::new(curl_bin);
+        cmd.args([
+            "-s",
+            "--max-filesize",
+            &max_bytes.to_string(),
+            "--max-time",
+            "600",
+            "--connect-timeout",
+            "30",
+            "-H",
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "-H",
+            "Accept: */*",
+        ]);
+        if let Some(resolve_arg) = format_curl_resolve_arg(&target) {
+            cmd.args(["--resolve", &resolve_arg]);
         }
-        if let Ok(meta) = fs::metadata(temp_path) {
-            if meta.len() > max_bytes {
+        let referer_header = format!("Referer: {referer_url}");
+        cmd.args(["-H", &referer_header]);
+        cmd.arg("-D");
+        cmd.arg(&hdr_temp_path);
+        cmd.arg("-o");
+        cmd.arg(temp_path);
+        cmd.arg(target.url.as_str());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| OnlineError::Network(format!("Failed to spawn curl fallback: {e}")))?;
+
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(OnlineError::TooLarge(max_bytes));
+                let _ = fs::remove_file(&hdr_temp_path);
+                return Err(OnlineError::Cancelled);
             }
-            progress(meta.len(), None);
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            if status.success() {
+            if started.elapsed() > Duration::from_secs(600) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(&hdr_temp_path);
+                return Err(OnlineError::Network("Download timed out".into()));
+            }
+            if let Ok(meta) = fs::metadata(temp_path) {
+                if meta.len() > max_bytes {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&hdr_temp_path);
+                    return Err(OnlineError::TooLarge(max_bytes));
+                }
+                progress(meta.len(), None);
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                let raw_hdr = fs::read(&hdr_temp_path).unwrap_or_default();
+                let _ = fs::remove_file(&hdr_temp_path);
+                if !status.success() {
+                    return Err(OnlineError::Network(format!(
+                        "Download failed: curl exited with code {status}"
+                    )));
+                }
+                let (http_status, location_opt) = parse_http_status_and_location(&raw_hdr)
+                    .ok_or_else(|| {
+                        OnlineError::Network("Download failed: missing HTTP status".into())
+                    })?;
+                if (300..400).contains(&http_status) {
+                    let location = location_opt.ok_or_else(|| {
+                        OnlineError::Network("Redirect missing Location".into())
+                    })?;
+                    let next_url = target
+                        .url
+                        .join(&location)
+                        .map_err(|e| OnlineError::Network(e.to_string()))?;
+                    validate_and_resolve_url(next_url.as_str(), allow_local)?;
+                    current_url = next_url.to_string();
+                    break;
+                }
+                if http_status >= 400 {
+                    return Err(OnlineError::Network(format!(
+                        "Download failed: HTTP {http_status}"
+                    )));
+                }
                 let metadata = fs::metadata(temp_path)?;
                 let size = metadata.len();
                 if size > max_bytes {
@@ -1918,14 +2181,13 @@ where
                 progress(size, Some(size));
                 publish_download(temp_path, destination)?;
                 return Ok(size);
-            } else {
-                return Err(OnlineError::Network(format!(
-                    "Download failed: curl exited with code {status}"
-                )));
             }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
+
+    let _ = fs::remove_file(&hdr_temp_path);
+    Err(OnlineError::Network("Too many redirects".into()))
 }
 
 fn download_online_file_with_policy<F>(
@@ -2014,6 +2276,7 @@ where
                     cancelled,
                     max_bytes,
                     &mut progress,
+                    allow_local,
                 )
             }
         }
@@ -2374,6 +2637,7 @@ mod tests {
             &AtomicBool::new(false),
             1024,
             |received, total| reports.push((received, total)),
+            true,
         );
         server.join().unwrap();
         assert_eq!(result.unwrap(), 10);
@@ -2752,5 +3016,152 @@ mod tests {
             "https://w.wallhaven.cc/full/8g/wallhaven-8gpr5j.jpg"
         );
         assert_eq!(resolved.title.as_deref(), Some("Autumn Forest Aerial"));
+    }
+
+    #[test]
+    fn ssrf_rejects_loopback_private_ipv4_ipv6_and_ipv4_mapped() {
+        let blocked = [
+            "http://127.0.0.1/secret",
+            "http://10.0.0.1/secret",
+            "http://172.16.0.1/secret",
+            "http://192.168.1.1/secret",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/secret",
+            "http://[fc00::1]/secret",
+            "http://[fd12:3456:789a::1]/secret",
+            "http://[fe80::1]/secret",
+            "http://[::ffff:127.0.0.1]/secret",
+            "http://[::ffff:10.0.0.1]/secret",
+            "http://[::ffff:192.168.1.10]/secret",
+            "http://[::ffff:169.254.169.254]/secret",
+            "http://[::127.0.0.1]/secret",
+            "http://localhost/secret",
+            "http://sub.localhost/secret",
+        ];
+        for url in blocked {
+            assert!(
+                validate_and_resolve_url(url, false).is_err(),
+                "expected SSRF target to be rejected: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn ssrf_rejects_mixed_public_and_private_dns_answers() {
+        use std::net::Ipv6Addr;
+
+        let mixed_v4 = validate_remote_url_with_resolver(
+            "https://rebind.example.test/video.mp4",
+            false,
+            |_host, _port| {
+                Ok(vec![
+                    IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+                ])
+            },
+        );
+        assert!(mixed_v4.is_err(), "mixed public + loopback v4 must fail");
+
+        let mixed_v6_mapped = validate_remote_url_with_resolver(
+            "https://rebind6.example.test/video.mp4",
+            false,
+            |_host, _port| {
+                Ok(vec![
+                    IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                    IpAddr::V6("::ffff:10.0.0.1".parse::<Ipv6Addr>().unwrap()),
+                ])
+            },
+        );
+        assert!(
+            mixed_v6_mapped.is_err(),
+            "mixed public + IPv4-mapped private v6 must fail"
+        );
+
+        let mixed_v6_ula = validate_remote_url_with_resolver(
+            "https://rebind-ula.example.test/video.mp4",
+            false,
+            |_host, _port| {
+                Ok(vec![
+                    IpAddr::V6("2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap()),
+                    IpAddr::V6("fd00::1".parse::<Ipv6Addr>().unwrap()),
+                ])
+            },
+        );
+        assert!(mixed_v6_ula.is_err(), "mixed public + ULA v6 must fail");
+
+        let all_public = validate_remote_url_with_resolver(
+            "https://public.example.test/video.mp4",
+            false,
+            |_host, _port| {
+                Ok(vec![
+                    IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+                    IpAddr::V6("2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap()),
+                ])
+            },
+        )
+        .expect("all-public DNS answer should succeed");
+        assert_eq!(
+            all_public.pinned_ip,
+            IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))
+        );
+    }
+
+    #[test]
+    fn curl_download_follows_manual_redirect_and_enforces_hop_limit() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            // Hop 1: 302 redirect to /final.mp4
+            let (mut s1, _) = listener.accept().unwrap();
+            let mut req1 = [0u8; 1024];
+            let _ = s1.read(&mut req1);
+            write!(
+                s1,
+                "HTTP/1.1 302 Found\r\nLocation: /final.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+
+            // Hop 2: 200 OK body
+            let (mut s2, _) = listener.accept().unwrap();
+            let mut req2 = [0u8; 1024];
+            let _ = s2.read(&mut req2);
+            s2.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n0123456789",
+            )
+            .unwrap();
+        });
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("wallpaper-curl-redir-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let destination = temp_dir.join("redir.mp4");
+        let temp_file = temp_dir.join("redir.mp4.part");
+        let result = download_via_curl(
+            &format!("http://{address}/start"),
+            "http://example.com",
+            &temp_file,
+            &destination,
+            &AtomicBool::new(false),
+            1024,
+            |_, _| {},
+            true,
+        );
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), 10);
+        assert_eq!(fs::read(&destination).unwrap(), b"0123456789");
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn curl_header_parser_detects_redirect_to_loopback_target() {
+        let raw = b"HTTP/1.1 302 Found\r\nLocation: http://[::ffff:127.0.0.1]:8080/admin\r\n\r\n";
+        let (status, loc) = parse_http_status_and_location(raw).unwrap();
+        assert_eq!(status, 302);
+        let loc = loc.unwrap();
+        assert!(validate_and_resolve_url(&loc, false).is_err());
     }
 }

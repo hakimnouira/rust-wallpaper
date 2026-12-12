@@ -7,11 +7,17 @@
 use flate2::read::DeflateDecoder;
 use serde::Deserialize;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_EXTRACT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_IN_MEMORY_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ENTRIES: usize = 10_000;
+const MAX_PATH_DEPTH: usize = 32;
+const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 32 * 1024 * 1024;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const EOCD_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
 const CENTRAL_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x01, 0x02];
 const LOCAL_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
@@ -154,10 +160,28 @@ fn sanitize_entry_rel_path(raw: &str) -> Result<PathBuf, ZipExtractError> {
         }
         rel.push(part);
     }
-    if rel.as_os_str().is_empty() {
+    if rel.as_os_str().is_empty() || rel.components().count() > MAX_PATH_DEPTH {
         return Err(ZipExtractError::UnsafePath(raw.to_string()));
     }
     Ok(rel)
+}
+
+fn is_unsafe_zip_attrs(version_made_by: u16, external_attrs: u32) -> bool {
+    let creator = version_made_by >> 8;
+    if creator == 3 || creator == 19 {
+        let mode = (external_attrs >> 16) as u16;
+        let file_type = mode & 0o170000;
+        if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
+            return true;
+        }
+    }
+    if creator == 0 || creator == 10 || creator == 14 {
+        // FILE_ATTRIBUTE_REPARSE_POINT (symlink / junction)
+        if (external_attrs & 0x0400) != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 fn parse_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, ZipExtractError> {
@@ -180,7 +204,17 @@ fn parse_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, ZipExtr
         })?;
 
     let total_entries = read_u16_le(&tail, eocd_pos + 10) as usize;
+    if total_entries > MAX_ENTRIES {
+        return Err(ZipExtractError::InvalidArchive(
+            "ZIP contains too many entries".into(),
+        ));
+    }
     let cd_size = read_u32_le(&tail, eocd_pos + 12) as u64;
+    if cd_size > MAX_CENTRAL_DIRECTORY_BYTES {
+        return Err(ZipExtractError::InvalidArchive(
+            "ZIP Central Directory exceeds maximum allowed size".into(),
+        ));
+    }
     let cd_offset = read_u32_le(&tail, eocd_pos + 16) as u64;
 
     if cd_offset + cd_size > file_len {
@@ -193,7 +227,8 @@ fn parse_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, ZipExtr
     let mut cd_buf = vec![0u8; cd_size as usize];
     file.read_exact(&mut cd_buf)?;
 
-    let mut entries = Vec::with_capacity(total_entries);
+    let mut entries = Vec::with_capacity(total_entries.min(1024));
+    let mut entry_count = 0usize;
     let mut pos = 0usize;
     while pos + 46 <= cd_buf.len() {
         if cd_buf[pos..pos + 4] != CENTRAL_SIGNATURE {
@@ -202,12 +237,14 @@ fn parse_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, ZipExtr
             ));
         }
 
+        let version_made_by = read_u16_le(&cd_buf, pos + 4);
         let method = read_u16_le(&cd_buf, pos + 10);
         let compressed_size = read_u32_le(&cd_buf, pos + 20) as u64;
         let uncompressed_size = read_u32_le(&cd_buf, pos + 24) as u64;
         let name_len = read_u16_le(&cd_buf, pos + 28) as usize;
         let extra_len = read_u16_le(&cd_buf, pos + 30) as usize;
         let comment_len = read_u16_le(&cd_buf, pos + 32) as usize;
+        let external_attrs = read_u32_le(&cd_buf, pos + 38);
         let local_header_offset = read_u32_le(&cd_buf, pos + 42) as u64;
 
         let name_start = pos + 46;
@@ -219,8 +256,25 @@ fn parse_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, ZipExtr
             ));
         }
 
+        entry_count += 1;
+        if entry_count > MAX_ENTRIES {
+            return Err(ZipExtractError::InvalidArchive(
+                "ZIP contains too many entries".into(),
+            ));
+        }
+
         let name = String::from_utf8_lossy(&cd_buf[name_start..name_end]).to_string();
-        if !name.ends_with('/') && !name.ends_with('\\') {
+        if is_unsafe_zip_attrs(version_made_by, external_attrs) {
+            return Err(ZipExtractError::UnsafePath(name));
+        }
+
+        if name.ends_with('/') || name.ends_with('\\') {
+            let trimmed = name.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() {
+                sanitize_entry_rel_path(trimmed)?;
+            }
+        } else {
+            sanitize_entry_rel_path(&name)?;
             entries.push(ZipEntryMeta {
                 name,
                 method,
@@ -236,11 +290,14 @@ fn parse_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>, ZipExtr
     Ok(entries)
 }
 
-fn read_entry_bytes(file: &mut File, entry: &ZipEntryMeta) -> Result<Vec<u8>, ZipExtractError> {
-    if entry.uncompressed_size > MAX_EXTRACT_BYTES || entry.compressed_size > MAX_EXTRACT_BYTES {
-        return Err(ZipExtractError::EntryTooLarge(
-            entry.uncompressed_size.max(entry.compressed_size),
-        ));
+fn stream_entry_to_writer<W: Write>(
+    file: &mut File,
+    entry: &ZipEntryMeta,
+    writer: &mut W,
+    max_bytes: u64,
+) -> Result<u64, ZipExtractError> {
+    if entry.compressed_size > MAX_ENTRY_BYTES {
+        return Err(ZipExtractError::EntryTooLarge(entry.compressed_size));
     }
 
     file.seek(SeekFrom::Start(entry.local_header_offset))?;
@@ -258,23 +315,49 @@ fn read_entry_bytes(file: &mut File, entry: &ZipEntryMeta) -> Result<Vec<u8>, Zi
     let data_offset = entry.local_header_offset + 30 + name_len + extra_len;
     file.seek(SeekFrom::Start(data_offset))?;
 
-    let limited = file.take(entry.compressed_size);
-    let mut out = Vec::with_capacity(entry.uncompressed_size.min(64 * 1024 * 1024) as usize);
+    let mut limited = file.take(entry.compressed_size);
+    let mut buf = [0u8; STREAM_CHUNK_BYTES];
+    let mut written: u64 = 0;
 
     match entry.method {
-        0 => {
-            limited.take(MAX_EXTRACT_BYTES + 1).read_to_end(&mut out)?;
-        }
+        0 => loop {
+            let n = limited.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            written = written.saturating_add(n as u64);
+            if written > max_bytes {
+                return Err(ZipExtractError::EntryTooLarge(written));
+            }
+            writer.write_all(&buf[..n])?;
+        },
         8 => {
-            let decoder = DeflateDecoder::new(limited);
-            decoder.take(MAX_EXTRACT_BYTES + 1).read_to_end(&mut out)?;
+            let mut decoder = DeflateDecoder::new(limited);
+            loop {
+                let n = decoder.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                written = written.saturating_add(n as u64);
+                if written > max_bytes {
+                    return Err(ZipExtractError::EntryTooLarge(written));
+                }
+                writer.write_all(&buf[..n])?;
+            }
         }
         other => return Err(ZipExtractError::UnsupportedCompression(other)),
     }
 
-    if out.len() as u64 > MAX_EXTRACT_BYTES {
-        return Err(ZipExtractError::EntryTooLarge(out.len() as u64));
-    }
+    Ok(written)
+}
+
+fn read_entry_bytes_capped(
+    file: &mut File,
+    entry: &ZipEntryMeta,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ZipExtractError> {
+    let mut out = Vec::new();
+    stream_entry_to_writer(file, entry, &mut out, max_bytes)?;
     Ok(out)
 }
 
@@ -282,13 +365,23 @@ fn write_entry_to_disk(
     file: &mut File,
     entry: &ZipEntryMeta,
     dest_path: &Path,
-) -> Result<(), ZipExtractError> {
-    let bytes = read_entry_bytes(file, entry)?;
+    max_bytes: u64,
+) -> Result<u64, ZipExtractError> {
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(dest_path, &bytes)?;
-    Ok(())
+    let mut out_file = File::create(dest_path)?;
+    match stream_entry_to_writer(file, entry, &mut out_file, max_bytes) {
+        Ok(written) => {
+            out_file.flush()?;
+            Ok(written)
+        }
+        Err(e) => {
+            drop(out_file);
+            let _ = fs::remove_file(dest_path);
+            Err(e)
+        }
+    }
 }
 
 fn entry_ext_lower(name: &str) -> String {
@@ -364,15 +457,7 @@ pub fn extract_wallpaper_from_zip(
     title_hint: Option<&str>,
 ) -> Result<ExtractedZipWallpaper, ZipExtractError> {
     let mut file = File::open(zip_path)?;
-    let all_entries = parse_central_directory(&mut file)?;
-
-    // Reject or ignore any unsafe paths; validate every candidate up front.
-    let mut safe_entries = Vec::with_capacity(all_entries.len());
-    for entry in all_entries {
-        if sanitize_entry_rel_path(&entry.name).is_ok() {
-            safe_entries.push(entry);
-        }
-    }
+    let safe_entries = parse_central_directory(&mut file)?;
 
     if safe_entries.is_empty() {
         return Err(ZipExtractError::NoSupportedMedia);
@@ -388,7 +473,7 @@ pub fn extract_wallpaper_from_zip(
             .iter()
             .find(|e| entry_basename_lower(&e.name) == meta_name && e.uncompressed_size <= 512_000)
         {
-            if let Ok(bytes) = read_entry_bytes(&mut file, meta_entry) {
+            if let Ok(bytes) = read_entry_bytes_capped(&mut file, meta_entry, 512 * 1024) {
                 if meta_name == "livelyinfo.json" {
                     if let Ok(parsed) = serde_json::from_slice::<LivelyInfoJson>(&bytes) {
                         if manifest_title.is_none() {
@@ -447,7 +532,7 @@ pub fn extract_wallpaper_from_zip(
         .iter()
         .find(|e| entry_basename_lower(&e.name) == "scene.pkg" && e.uncompressed_size > 0)
     {
-        if let Ok(pkg_bytes) = read_entry_bytes(&mut file, pkg_entry) {
+        if let Ok(pkg_bytes) = read_entry_bytes_capped(&mut file, pkg_entry, MAX_IN_MEMORY_BYTES) {
             let preview_bytes = [
                 "original-preview.jpg",
                 "original-preview.png",
@@ -459,7 +544,7 @@ pub fn extract_wallpaper_from_zip(
                 safe_entries
                     .iter()
                     .find(|e| entry_basename_lower(&e.name) == *name)
-                    .and_then(|e| read_entry_bytes(&mut file, e).ok())
+                    .and_then(|e| read_entry_bytes_capped(&mut file, e, 16 * 1024 * 1024).ok())
             });
             let scenes_root = if output_root
                 .file_name()
@@ -501,7 +586,7 @@ pub fn extract_wallpaper_from_zip(
             {
                 let rel = sanitize_entry_rel_path(&entry.name)?;
                 let out_path = dest_dir.join(rel);
-                write_entry_to_disk(&mut file, entry, &out_path)?;
+                write_entry_to_disk(&mut file, entry, &out_path, MAX_ENTRY_BYTES)?;
                 return Ok(ExtractedZipWallpaper {
                     media_path: out_path,
                     title: resolved_title,
@@ -528,7 +613,7 @@ pub fn extract_wallpaper_from_zip(
         let chosen = video_entries[0];
         let rel = sanitize_entry_rel_path(&chosen.name)?;
         let out_path = dest_dir.join(rel);
-        write_entry_to_disk(&mut file, chosen, &out_path)?;
+        write_entry_to_disk(&mut file, chosen, &out_path, MAX_ENTRY_BYTES)?;
         return Ok(ExtractedZipWallpaper {
             media_path: out_path,
             title: resolved_title,
@@ -577,12 +662,25 @@ pub fn extract_wallpaper_from_zip(
     if let Some(entry_html) = web_entry_name {
         let mut total_written = 0u64;
         for entry in &safe_entries {
-            total_written = total_written.saturating_add(entry.uncompressed_size);
-            if total_written > MAX_EXTRACT_BYTES {
+            let remaining = MAX_EXTRACT_BYTES.saturating_sub(total_written);
+            if remaining == 0 {
+                let _ = fs::remove_dir_all(&dest_dir);
                 return Err(ZipExtractError::EntryTooLarge(total_written));
             }
             let rel = sanitize_entry_rel_path(&entry.name)?;
-            write_entry_to_disk(&mut file, entry, &dest_dir.join(rel))?;
+            let written = match write_entry_to_disk(
+                &mut file,
+                entry,
+                &dest_dir.join(rel),
+                remaining.min(MAX_ENTRY_BYTES),
+            ) {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&dest_dir);
+                    return Err(e);
+                }
+            };
+            total_written = total_written.saturating_add(written);
         }
         let html_rel = sanitize_entry_rel_path(&entry_html)?;
         return Ok(ExtractedZipWallpaper {
@@ -617,7 +715,7 @@ pub fn extract_wallpaper_from_zip(
         let chosen = image_entries[0];
         let rel = sanitize_entry_rel_path(&chosen.name)?;
         let out_path = dest_dir.join(rel);
-        write_entry_to_disk(&mut file, chosen, &out_path)?;
+        write_entry_to_disk(&mut file, chosen, &out_path, MAX_ENTRY_BYTES)?;
         return Ok(ExtractedZipWallpaper {
             media_path: out_path,
             title: resolved_title,
@@ -822,7 +920,6 @@ mod tests {
         let out_root = root.join("out");
 
         let bytes = build_test_zip(&[
-            ("../evil.mp4", b"bad", false),
             ("src/main.rs", b"fn main() {}", true),
             ("README.md", b"# Hello", true),
         ]);
@@ -867,6 +964,183 @@ mod tests {
         assert_eq!(extracted.title, "Porsche On Sunny Beach Live Wallpaper");
         assert!(extracted.media_path.ends_with("index.html"));
         assert!(extracted.media_path.is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn build_custom_zip(
+        entries: &[(&str, &[u8], bool, Option<u32>, u16, u32)],
+    ) -> Vec<u8> {
+        let mut archive = Vec::new();
+        let mut central = Vec::new();
+
+        for (name, data, deflate, spoofed_uncomp, version_made_by, ext_attrs) in entries {
+            let local_offset = archive.len() as u32;
+            let (method, compressed): (u16, Vec<u8>) = if *deflate {
+                let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(data).unwrap();
+                (8, enc.finish().unwrap())
+            } else {
+                (0, data.to_vec())
+            };
+
+            let name_bytes = name.as_bytes();
+            let comp_len = compressed.len() as u32;
+            let uncomp_len = spoofed_uncomp.unwrap_or(data.len() as u32);
+
+            archive.extend_from_slice(&LOCAL_SIGNATURE);
+            archive.extend_from_slice(&20u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&method.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u32.to_le_bytes());
+            archive.extend_from_slice(&comp_len.to_le_bytes());
+            archive.extend_from_slice(&uncomp_len.to_le_bytes());
+            archive.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(name_bytes);
+            archive.extend_from_slice(&compressed);
+
+            central.extend_from_slice(&CENTRAL_SIGNATURE);
+            central.extend_from_slice(&version_made_by.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&method.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&comp_len.to_le_bytes());
+            central.extend_from_slice(&uncomp_len.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&ext_attrs.to_le_bytes());
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = archive.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        archive.extend_from_slice(&central);
+
+        archive.extend_from_slice(&EOCD_SIGNATURE);
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&cd_size.to_le_bytes());
+        archive.extend_from_slice(&cd_offset.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive
+    }
+
+    #[test]
+    fn rejects_path_traversal_before_extraction() {
+        let root = temp_dir("traversal");
+        let zip_path = root.join("evil.zip");
+        let out_root = root.join("out");
+
+        let bytes = build_test_zip(&[
+            ("good.mp4", b"video", false),
+            ("../evil.mp4", b"bad", false),
+        ]);
+        fs::write(&zip_path, bytes).unwrap();
+
+        let res = extract_wallpaper_from_zip(&zip_path, &out_root, None);
+        assert!(matches!(res, Err(ZipExtractError::UnsafePath(_))));
+        assert!(!out_root.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_symlink_and_special_file_entries() {
+        let root = temp_dir("symlink");
+        let zip_path = root.join("symlink.zip");
+        let out_root = root.join("out");
+
+        // Unix symlink: version_made_by = 3 << 8 | 20, external_attrs = (0o120777 << 16)
+        let bytes = build_custom_zip(&[(
+            "evil_link.mp4",
+            b"/etc/passwd",
+            false,
+            None,
+            (3u16 << 8) | 20,
+            0o120777u32 << 16,
+        )]);
+        fs::write(&zip_path, bytes).unwrap();
+
+        let res = extract_wallpaper_from_zip(&zip_path, &out_root, None);
+        assert!(matches!(res, Err(ZipExtractError::UnsafePath(_))));
+
+        // Windows reparse point (0x0400)
+        let bytes_win = build_custom_zip(&[(
+            "win_link.mp4",
+            b"target",
+            false,
+            None,
+            20,
+            0x0400,
+        )]);
+        fs::write(&zip_path, bytes_win).unwrap();
+        let res_win = extract_wallpaper_from_zip(&zip_path, &out_root, None);
+        assert!(matches!(res_win, Err(ZipExtractError::UnsafePath(_))));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_excessive_nesting_depth_and_entry_count() {
+        let root = temp_dir("limits");
+        let out_root = root.join("out");
+
+        // Excessive nesting depth (> MAX_PATH_DEPTH = 32)
+        let deep_path = format!("{}/video.mp4", vec!["d"; 35].join("/"));
+        let zip_deep = root.join("deep.zip");
+        fs::write(&zip_deep, build_test_zip(&[(&deep_path, b"123", false)])).unwrap();
+        let res_deep = extract_wallpaper_from_zip(&zip_deep, &out_root, None);
+        assert!(matches!(res_deep, Err(ZipExtractError::UnsafePath(_))));
+
+        // Excessive entry count (> MAX_ENTRIES = 10_000)
+        let names: Vec<String> = (0..10_005).map(|i| format!("f{i}.txt")).collect();
+        let entries: Vec<(&str, &[u8], bool)> =
+            names.iter().map(|n| (n.as_str(), b"a" as &[u8], false)).collect();
+        let zip_many = root.join("many.zip");
+        fs::write(&zip_many, build_test_zip(&entries)).unwrap();
+        let res_many = extract_wallpaper_from_zip(&zip_many, &out_root, None);
+        assert!(matches!(res_many, Err(ZipExtractError::InvalidArchive(_))));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_misleading_central_directory_size_zip_bomb() {
+        let root = temp_dir("zipbomb");
+        let zip_path = root.join("bomb.zip");
+
+        // Claim uncompressed_size = 10 bytes in Central Directory, actual deflated payload = 4096 bytes
+        let payload = vec![b'A'; 4096];
+        let bytes = build_custom_zip(&[(
+            "bomb.mp4",
+            &payload,
+            true,
+            Some(10),
+            20,
+            0,
+        )]);
+        fs::write(&zip_path, bytes).unwrap();
+
+        let mut file = File::open(&zip_path).unwrap();
+        let entries = parse_central_directory(&mut file).unwrap();
+        assert_eq!(entries[0].uncompressed_size, 10);
+
+        let mut sink = Vec::new();
+        let res = stream_entry_to_writer(&mut file, &entries[0], &mut sink, 1024);
+        assert!(matches!(res, Err(ZipExtractError::EntryTooLarge(_))));
 
         let _ = fs::remove_dir_all(&root);
     }
