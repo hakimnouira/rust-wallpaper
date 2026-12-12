@@ -13,9 +13,9 @@ use std::os::windows::ffi::OsStrExt;
 use windows::core::PCWSTR;
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE,
-    REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 
 pub const EXTENSION_ID: &str = "gemjknbkapmdcopknokbikcneknbpoij";
@@ -99,6 +99,162 @@ fn dirs_fallback() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local"))
 }
 
+fn next_available_policy_index(existing: &[(String, String)], extra_used: &[String]) -> usize {
+    let mut used = std::collections::HashSet::<usize>::new();
+    for (name, _) in existing {
+        if let Ok(idx) = name.trim().parse::<usize>() {
+            if idx > 0 {
+                used.insert(idx);
+            }
+        }
+    }
+    for name in extra_used {
+        if let Ok(idx) = name.trim().parse::<usize>() {
+            if idx > 0 {
+                used.insert(idx);
+            }
+        }
+    }
+    let mut candidate = 1usize;
+    while used.contains(&candidate) {
+        candidate += 1;
+    }
+    candidate
+}
+
+fn is_owned_forcelist_value(value: &str, extension_id: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed == extension_id
+        || trimmed
+            .strip_prefix(extension_id)
+            .is_some_and(|rest| rest.starts_with(';'))
+}
+
+fn merge_forcelist_entries(
+    existing: &[(String, String)],
+    extension_id: &str,
+    update_url: &str,
+) -> (Vec<(String, String)>, Vec<String>) {
+    let desired = format!("{extension_id};{update_url}");
+    let mut to_set = Vec::new();
+    let mut to_delete = Vec::new();
+    let mut kept_name: Option<String> = None;
+
+    for (name, val) in existing {
+        if is_owned_forcelist_value(val, extension_id) {
+            if kept_name.is_none() {
+                kept_name = Some(name.clone());
+                if val != &desired {
+                    to_set.push((name.clone(), desired.clone()));
+                }
+            } else {
+                to_delete.push(name.clone());
+            }
+        }
+    }
+
+    if kept_name.is_none() {
+        let idx = next_available_policy_index(existing, &[]);
+        to_set.push((idx.to_string(), desired));
+    }
+
+    (to_set, to_delete)
+}
+
+fn filter_forcelist_removals(existing: &[(String, String)], extension_id: &str) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|(_, val)| is_owned_forcelist_value(val, extension_id))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+fn scoped_install_sources(policy_update_url: &str) -> Vec<String> {
+    vec![
+        policy_update_url.to_string(),
+        "http://127.0.0.1:24242/*".to_string(),
+    ]
+}
+
+fn merge_install_sources(
+    existing: &[(String, String)],
+    required_sources: &[String],
+) -> Vec<(String, String)> {
+    let mut to_set = Vec::new();
+    let mut extra_used = Vec::new();
+
+    for req in required_sources {
+        let already_present = existing
+            .iter()
+            .any(|(_, val)| val.trim().eq_ignore_ascii_case(req));
+        if !already_present {
+            let idx = next_available_policy_index(existing, &extra_used).to_string();
+            extra_used.push(idx.clone());
+            to_set.push((idx, req.clone()));
+        }
+    }
+
+    to_set
+}
+
+fn is_owned_install_source(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower == "http://127.0.0.1:24242/*"
+        || lower == "http://127.0.0.1:24242/extension/*"
+        || (lower.starts_with("file:///") && lower.ends_with("/rustwallpaper/extension/chrome.crx"))
+}
+
+fn filter_install_source_removals(existing: &[(String, String)]) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|(_, val)| is_owned_install_source(val))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+fn merge_extension_settings(
+    existing_json: Option<&str>,
+    extension_id: &str,
+    update_url: &str,
+) -> String {
+    let mut root = existing_json
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    root.insert(
+        extension_id.to_string(),
+        serde_json::json!({
+            "installation_mode": "normal_installed",
+            "update_url": update_url,
+        }),
+    );
+
+    serde_json::Value::Object(root).to_string()
+}
+
+/// Returns:
+/// - `None` if `extension_id` was not present or JSON could not be parsed
+/// - `Some(None)` if removing `extension_id` left the settings object empty (delete value)
+/// - `Some(Some(new_json))` if other extension settings remain (write back updated JSON)
+fn remove_from_extension_settings(
+    existing_json: &str,
+    extension_id: &str,
+) -> Option<Option<String>> {
+    let mut root = serde_json::from_str::<serde_json::Value>(existing_json)
+        .ok()?
+        .as_object()
+        .cloned()?;
+    if root.remove(extension_id).is_none() {
+        return None;
+    }
+    if root.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(serde_json::Value::Object(root).to_string()))
+    }
+}
+
 /// Registers the RustWallpaper Companion extension in both current user and machine registry.
 pub fn register_browser_extension(custom_crx_path: Option<&Path>) -> Result<(), String> {
     #[cfg(windows)]
@@ -161,32 +317,46 @@ pub fn register_browser_extension(custom_crx_path: Option<&Path>) -> Result<(), 
         // 2. Configure Chromium Enterprise Policies (ExtensionSettings, Forcelist, Sources)
         // CRITICAL: Use file:// URL in policy keys — Chrome/Brave reject localhost update URLs
         // in ExtensionInstallForcelist. file:// points directly to the CRX on disk.
-        let settings_json = format!(
-            r#"{{"{EXTENSION_ID}":{{"installation_mode":"normal_installed","update_url":"{policy_update_url}"}}}}"#
-        );
+        let required_sources = scoped_install_sources(&policy_update_url);
 
         for policy_root in BROWSER_POLICY_ROOTS {
             for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-                // ExtensionSettings JSON — preferred modern policy key
-                let _ = set_reg_values(root, policy_root, &[("ExtensionSettings", &settings_json)]);
-
-                // ExtensionInstallForcelist — legacy key, still works in all Chromium browsers
-                // Format: "1" = "<extension-id>;<update-url>"
-                let forcelist_key = format!(r"{policy_root}\ExtensionInstallForcelist");
-                let forcelist_val = format!("{EXTENSION_ID};{policy_update_url}");
-                let _ = set_reg_values(root, &forcelist_key, &[("1", &forcelist_val)]);
-
-                // ExtensionInstallSources: whitelist file:// and localhost origins
-                let sources_key = format!(r"{policy_root}\ExtensionInstallSources");
-                let _ = set_reg_values(
-                    root,
-                    &sources_key,
-                    &[
-                        ("1", "file:///*"),
-                        ("2", "http://127.0.0.1:24242/*"),
-                        ("3", "<all_urls>"),
-                    ],
+                // ExtensionSettings JSON — merge with any existing extension policies
+                let existing_settings = read_reg_sz(root, policy_root, "ExtensionSettings");
+                let merged_settings = merge_extension_settings(
+                    existing_settings.as_deref(),
+                    EXTENSION_ID,
+                    &policy_update_url,
                 );
+                let _ = set_reg_values(root, policy_root, &[("ExtensionSettings", &merged_settings)]);
+
+                // ExtensionInstallForcelist — preserve unrelated entries & existing indices
+                let forcelist_key = format!(r"{policy_root}\ExtensionInstallForcelist");
+                let existing_forcelist = enum_reg_sz_values(root, &forcelist_key);
+                let (to_set, to_delete) =
+                    merge_forcelist_entries(&existing_forcelist, EXTENSION_ID, &policy_update_url);
+                for name in to_delete {
+                    delete_reg_value(root, &forcelist_key, &name);
+                }
+                if !to_set.is_empty() {
+                    let refs: Vec<(&str, &str)> = to_set
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    let _ = set_reg_values(root, &forcelist_key, &refs);
+                }
+
+                // ExtensionInstallSources: whitelist only RustWallpaper's own CRX / local bridge
+                let sources_key = format!(r"{policy_root}\ExtensionInstallSources");
+                let existing_sources = enum_reg_sz_values(root, &sources_key);
+                let sources_to_set = merge_install_sources(&existing_sources, &required_sources);
+                if !sources_to_set.is_empty() {
+                    let refs: Vec<(&str, &str)> = sources_to_set
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    let _ = set_reg_values(root, &sources_key, &refs);
+                }
             }
         }
 
@@ -232,13 +402,37 @@ $policyRoots = @('Software\Policies\Google\Chrome', 'Software\Policies\Microsoft
 foreach ($pr in $policyRoots) {{
     $fk = "HKLM:\$pr\ExtensionInstallForcelist";
     New-Item -Path $fk -Force | Out-Null;
-    Set-ItemProperty -Path $fk -Name '1' -Value "$extId;$upd";
+    $existingFk = Get-ItemProperty -Path $fk -ErrorAction SilentlyContinue;
+    $nextFk = 1;
+    $foundFk = $false;
+    if ($existingFk) {{
+        foreach ($prop in $existingFk.PSObject.Properties) {{
+            if ($prop.Name -notmatch '^PS') {{
+                if ($prop.Value -like "$extId;*") {{ Set-ItemProperty -Path $fk -Name $prop.Name -Value "$extId;$upd"; $foundFk = $true; }}
+                if ($prop.Name -match '^\d+$' -and [int]$prop.Name -ge $nextFk) {{ $nextFk = [int]$prop.Name + 1; }}
+            }}
+        }}
+    }}
+    if (-not $foundFk) {{ Set-ItemProperty -Path $fk -Name "$nextFk" -Value "$extId;$upd"; }}
     $sk = "HKLM:\$pr\ExtensionInstallSources";
     New-Item -Path $sk -Force | Out-Null;
-    Set-ItemProperty -Path $sk -Name '1' -Value 'http://127.0.0.1:24242/*';
-    Set-ItemProperty -Path $sk -Name '2' -Value '<all_urls>';
+    $existingSk = Get-ItemProperty -Path $sk -ErrorAction SilentlyContinue;
+    $hasLocal = $false; $nextSk = 1;
+    if ($existingSk) {{
+        foreach ($prop in $existingSk.PSObject.Properties) {{
+            if ($prop.Name -notmatch '^PS') {{
+                if ($prop.Value -eq 'http://127.0.0.1:24242/*') {{ $hasLocal = $true; }}
+                if ($prop.Name -match '^\d+$' -and [int]$prop.Name -ge $nextSk) {{ $nextSk = [int]$prop.Name + 1; }}
+            }}
+        }}
+    }}
+    if (-not $hasLocal) {{ Set-ItemProperty -Path $sk -Name "$nextSk" -Value 'http://127.0.0.1:24242/*'; }}
     New-Item -Path "HKLM:\$pr" -Force | Out-Null;
-    Set-ItemProperty -Path "HKLM:\$pr" -Name 'ExtensionSettings' -Value ('{{\"' + $extId + '\":{{\"installation_mode\":\"normal_installed\",\"update_url\":\"' + $upd + '\"}}}}');
+    $es = (Get-ItemProperty -Path "HKLM:\$pr" -Name 'ExtensionSettings' -ErrorAction SilentlyContinue).ExtensionSettings;
+    $obj = @{{}};
+    if ($es) {{ try {{ $parsed = $es | ConvertFrom-Json -AsHashtable; if ($parsed) {{ $obj = $parsed; }} }} catch {{}} }}
+    $obj[$extId] = @{{ installation_mode = 'normal_installed'; update_url = $upd }};
+    Set-ItemProperty -Path "HKLM:\$pr" -Name 'ExtensionSettings' -Value ($obj | ConvertTo-Json -Compress);
 }}
 "#
         );
@@ -344,21 +538,35 @@ pub fn unregister_browser_extension() {
 
         for policy_root in BROWSER_POLICY_ROOTS {
             let forcelist = format!(r"{policy_root}\ExtensionInstallForcelist");
-            let wide_forcelist: Vec<u16> = std::ffi::OsStr::new(&forcelist)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
             let sources = format!(r"{policy_root}\ExtensionInstallSources");
-            let wide_sources: Vec<u16> = std::ffi::OsStr::new(&sources)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
 
-            unsafe {
-                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide_forcelist.as_ptr()));
-                let _ = RegDeleteKeyW(HKEY_LOCAL_MACHINE, PCWSTR(wide_forcelist.as_ptr()));
-                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide_sources.as_ptr()));
-                let _ = RegDeleteKeyW(HKEY_LOCAL_MACHINE, PCWSTR(wide_sources.as_ptr()));
+            for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+                let existing_forcelist = enum_reg_sz_values(root, &forcelist);
+                for name in filter_forcelist_removals(&existing_forcelist, EXTENSION_ID) {
+                    delete_reg_value(root, &forcelist, &name);
+                }
+
+                let existing_sources = enum_reg_sz_values(root, &sources);
+                for name in filter_install_source_removals(&existing_sources) {
+                    delete_reg_value(root, &sources, &name);
+                }
+
+                if let Some(existing_settings) = read_reg_sz(root, policy_root, "ExtensionSettings")
+                {
+                    match remove_from_extension_settings(&existing_settings, EXTENSION_ID) {
+                        Some(None) => {
+                            delete_reg_value(root, policy_root, "ExtensionSettings");
+                        }
+                        Some(Some(updated_json)) => {
+                            let _ = set_reg_values(
+                                root,
+                                policy_root,
+                                &[("ExtensionSettings", &updated_json)],
+                            );
+                        }
+                        None => {}
+                    }
+                }
             }
         }
     }
@@ -485,6 +693,123 @@ fn delete_reg_value(root: HKEY, subkey: &str, value_name: &str) {
             let _ = RegCloseKey(hkey);
         }
     }
+}
+
+#[cfg(windows)]
+fn read_reg_sz(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
+    let wide_subkey: Vec<u16> = std::ffi::OsStr::new(subkey)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let wide_name: Vec<u16> = std::ffi::OsStr::new(value_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut hkey = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(root, PCWSTR(wide_subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let mut reg_type = REG_VALUE_TYPE::default();
+        let mut data_len: u32 = 0;
+        let status = RegQueryValueExW(
+            hkey,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            Some(&mut reg_type),
+            None,
+            Some(&mut data_len),
+        );
+        if status.0 != 0 || data_len == 0 {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u8; data_len as usize];
+        let status = RegQueryValueExW(
+            hkey,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            Some(&mut reg_type),
+            Some(buf.as_mut_ptr()),
+            Some(&mut data_len),
+        );
+        let _ = RegCloseKey(hkey);
+        if status.0 != 0 || reg_type != REG_SZ {
+            return None;
+        }
+        let wide_slice =
+            std::slice::from_raw_parts(buf.as_ptr() as *const u16, (data_len as usize) / 2);
+        let trimmed = wide_slice
+            .iter()
+            .position(|&c| c == 0)
+            .map_or(wide_slice, |end| &wide_slice[..end]);
+        Some(String::from_utf16_lossy(trimmed))
+    }
+}
+
+#[cfg(windows)]
+fn enum_reg_sz_values(root: HKEY, subkey: &str) -> Vec<(String, String)> {
+    let wide_subkey: Vec<u16> = std::ffi::OsStr::new(subkey)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut hkey = HKEY::default();
+    let mut results = Vec::new();
+    unsafe {
+        if RegOpenKeyExW(root, PCWSTR(wide_subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
+            return results;
+        }
+        let mut index: u32 = 0;
+        loop {
+            let mut name_buf = vec![0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let mut reg_type: u32 = 0;
+            let mut data_len: u32 = 0;
+            let status = RegEnumValueW(
+                hkey,
+                index,
+                windows::core::PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                Some(&mut reg_type),
+                None,
+                Some(&mut data_len),
+            );
+            if status.0 != 0 {
+                break;
+            }
+            let mut data_buf = vec![0u8; data_len as usize];
+            name_len = name_buf.len() as u32;
+            let status = RegEnumValueW(
+                hkey,
+                index,
+                windows::core::PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                Some(&mut reg_type),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            );
+            if status.0 == 0 && reg_type == REG_SZ.0 {
+                let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                let wide_slice = std::slice::from_raw_parts(
+                    data_buf.as_ptr() as *const u16,
+                    (data_len as usize) / 2,
+                );
+                let trimmed = wide_slice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .map_or(wide_slice, |end| &wide_slice[..end]);
+                let val = String::from_utf16_lossy(trimmed);
+                results.push((name, val));
+            }
+            index += 1;
+        }
+        let _ = RegCloseKey(hkey);
+    }
+    results
 }
 
 /// Returns the canonical unpacked extension directory (`%LOCALAPPDATA%\RustWallpaper\extension\unpacked`).
@@ -1125,5 +1450,90 @@ mod tests {
         assert!(!dst.join("README.md").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn forcelist_merge_and_removal_preserves_unrelated_entries() {
+        let existing = vec![
+            (
+                "1".to_string(),
+                "otherext123;https://clients2.google.com/service/update2/crx".to_string(),
+            ),
+            ("3".to_string(), "anotherext;https://example.com/u".to_string()),
+        ];
+
+        let (to_set, to_delete) = merge_forcelist_entries(
+            &existing,
+            EXTENSION_ID,
+            "file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx",
+        );
+        assert!(to_delete.is_empty());
+        assert_eq!(
+            to_set,
+            vec![(
+                "2".to_string(),
+                format!(
+                    "{EXTENSION_ID};file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx"
+                )
+            )]
+        );
+
+        let after_register = vec![
+            existing[0].clone(),
+            to_set[0].clone(),
+            existing[1].clone(),
+        ];
+        let removals = filter_forcelist_removals(&after_register, EXTENSION_ID);
+        assert_eq!(removals, vec!["2".to_string()]);
+    }
+
+    #[test]
+    fn install_sources_merge_and_removal_excludes_all_urls_and_preserves_others() {
+        let existing = vec![
+            ("1".to_string(), "https://corp.example.com/*".to_string()),
+            ("2".to_string(), "<all_urls>".to_string()),
+        ];
+        let required = scoped_install_sources(
+            "file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx",
+        );
+        assert!(!required.iter().any(|s| s == "<all_urls>" || s == "file:///*"));
+
+        let to_set = merge_install_sources(&existing, &required);
+        assert_eq!(to_set.len(), 2);
+        assert_eq!(to_set[0].0, "3");
+        assert_eq!(to_set[1].0, "4");
+
+        let mut combined = existing.clone();
+        combined.extend(to_set);
+        let removals = filter_install_source_removals(&combined);
+        assert_eq!(removals, vec!["3".to_string(), "4".to_string()]);
+    }
+
+    #[test]
+    fn extension_settings_merge_and_removal_preserves_other_extensions() {
+        let existing = r#"{"otherext":{"installation_mode":"force_installed"}}"#;
+        let merged = merge_extension_settings(
+            Some(existing),
+            EXTENSION_ID,
+            "file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx",
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert!(parsed.get("otherext").is_some());
+        assert!(parsed.get(EXTENSION_ID).is_some());
+
+        // Removing RustWallpaper leaves otherext intact
+        let after_remove = remove_from_extension_settings(&merged, EXTENSION_ID);
+        let Some(Some(remaining_json)) = after_remove else {
+            panic!("expected remaining ExtensionSettings JSON");
+        };
+        let remaining: serde_json::Value = serde_json::from_str(&remaining_json).unwrap();
+        assert!(remaining.get("otherext").is_some());
+        assert!(remaining.get(EXTENSION_ID).is_none());
+
+        // Removing the last entry returns Some(None) so the value is deleted
+        assert_eq!(
+            remove_from_extension_settings(&remaining_json, "otherext"),
+            Some(None)
+        );
     }
 }
