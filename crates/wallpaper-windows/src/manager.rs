@@ -1777,15 +1777,25 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                     match self.play_scene_on_monitor(device, scene_dir, &assignment.config) {
                         Ok(()) => return Ok(()),
                         Err(err) => {
-                            warn!(
+                            error!(
                                 device = %device,
                                 %err,
-                                "Native OpenGL 3.3 scene renderer failed; falling back to WebPlayer"
+                                "Native OpenGL 3.3 scene renderer failed; refusing automatic browser fallback"
                             );
+                            return Err(wallpaper_core::monitors::StartError::Failed(format!(
+                                "native scene renderer failed: {err}"
+                            )));
                         }
                     }
                 }
+                // Explicit browser mode (`use_browser_fallback == true`)
+                return self
+                    .play_web_on_monitor(device, &source_str)
+                    .map_err(|error| wallpaper_core::monitors::StartError::Failed(error.to_string()));
             }
+            return Err(wallpaper_core::monitors::StartError::Failed(
+                "compiled scene source missing parent directory".to_string(),
+            ));
         }
         if is_web_wallpaper_source(&assignment.video_path) {
             return self
@@ -1934,5 +1944,78 @@ impl WallpaperManager {
 impl Drop for WallpaperManager {
     fn drop(&mut self) {
         self.stop_all();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use wallpaper_core::monitors::{Assignment, WallpaperHost};
+
+    #[test]
+    fn start_wallpaper_does_not_auto_fallback_to_browser_on_scene_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "rw-mgr-no-fallback-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let index_html = root.join("index.html");
+        std::fs::write(&index_html, "<!DOCTYPE html><html></html>").unwrap();
+        std::fs::write(root.join("scene_bundle.json"), "{}").unwrap();
+
+        let host = DesktopHost {
+            hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+            kind: crate::desktop_host::DesktopHostKind::WorkerW,
+            rect: windows::Win32::Foundation::RECT::default(),
+            shell_view_hwnd: None,
+            diagnostics: crate::desktop_host::DesktopHostDiagnostics {
+                progman_hwnd: 0,
+                shell_container_hwnd: None,
+                shell_view_hwnd: None,
+                workerw_windows: Vec::new(),
+                selected_host_hwnd: 0,
+                host_kind: crate::desktop_host::DesktopHostKind::WorkerW,
+                host_rect: (0, 0, 1920, 1080),
+            },
+        };
+
+        let mut manager = WallpaperManager {
+            host,
+            windows: HashMap::new(),
+            players: HashMap::new(),
+            static_players: HashMap::new(),
+            web_players: HashMap::new(),
+            scene_players: HashMap::new(),
+            active_sources: HashMap::new(),
+            backoffs: HashMap::new(),
+            disconnected_failed_players: HashSet::new(),
+            test_monitors: None,
+            lifecycle_recorder: None,
+        };
+
+        let assignment = Assignment {
+            video_path: index_html,
+            config: PlaybackConfig::default(),
+        };
+
+        let res = manager.start_wallpaper("\\\\.\\DISPLAY_MISSING", &assignment);
+        match res {
+            Err(wallpaper_core::monitors::StartError::Failed(msg)) => {
+                assert!(
+                    msg.contains("native scene renderer failed"),
+                    "unexpected error message: {msg}"
+                );
+            }
+            other => panic!("expected native scene failure without browser fallback, got {other:?}"),
+        }
+        assert!(
+            manager.web_players.is_empty(),
+            "WebPlayer must not be launched on native scene failure"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

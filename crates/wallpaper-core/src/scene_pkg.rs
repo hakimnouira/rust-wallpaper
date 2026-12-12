@@ -6,7 +6,7 @@
 //! effects, and SceneScript text scripts, and emits a self-contained 60fps WebGL2 player.
 
 use image::imageops::FilterType;
-use image::{ImageFormat, Rgba, RgbaImage};
+use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -17,6 +17,9 @@ use thiserror::Error;
 
 const MAX_LZ4_DECOMP_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PKG_ENTRIES: usize = 16_384;
+pub const MAX_TEX_DIM: u32 = 16_384;
+pub const MAX_TEX_PIXELS: usize = 64 * 1024 * 1024;
+pub const MAX_TEX_RGBA_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum ScenePkgError {
@@ -178,7 +181,12 @@ pub fn decompress_lz4_block(src: &[u8], expected_len: usize) -> Result<Vec<u8>, 
             "Decompressed size {expected_len} exceeds limit"
         )));
     }
-    let mut dst = Vec::with_capacity(expected_len);
+    let mut dst = Vec::new();
+    dst.try_reserve_exact(expected_len).map_err(|e| {
+        ScenePkgError::Lz4(format!(
+            "Failed to reserve {expected_len} bytes for LZ4 output: {e}"
+        ))
+    })?;
     let mut sp = 0usize;
 
     while sp < src.len() {
@@ -193,17 +201,22 @@ pub fn decompress_lz4_block(src: &[u8], expected_len: usize) -> Result<Vec<u8>, 
                 }
                 let b = src[sp] as usize;
                 sp += 1;
-                lit_len += b;
+                lit_len = lit_len
+                    .checked_add(b)
+                    .ok_or_else(|| ScenePkgError::Lz4("Literal length overflow".into()))?;
+                if lit_len > expected_len {
+                    return Err(ScenePkgError::Lz4("Literal length exceeds expected output".into()));
+                }
                 if b != 255 {
                     break;
                 }
             }
         }
 
-        if sp + lit_len > src.len() {
+        if sp.checked_add(lit_len).is_none_or(|end| end > src.len()) {
             return Err(ScenePkgError::Lz4("Truncated literal payload".into()));
         }
-        if dst.len() + lit_len > expected_len.max(MAX_LZ4_DECOMP_BYTES) {
+        if dst.len().checked_add(lit_len).is_none_or(|n| n > expected_len) {
             return Err(ScenePkgError::Lz4("Output overflow on literals".into()));
         }
         dst.extend_from_slice(&src[sp..sp + lit_len]);
@@ -230,14 +243,19 @@ pub fn decompress_lz4_block(src: &[u8], expected_len: usize) -> Result<Vec<u8>, 
                 }
                 let b = src[sp] as usize;
                 sp += 1;
-                match_len += b;
+                match_len = match_len
+                    .checked_add(b)
+                    .ok_or_else(|| ScenePkgError::Lz4("Match length overflow".into()))?;
+                if match_len > expected_len {
+                    return Err(ScenePkgError::Lz4("Match length exceeds expected output".into()));
+                }
                 if b != 255 {
                     break;
                 }
             }
         }
 
-        if dst.len() + match_len > expected_len.max(MAX_LZ4_DECOMP_BYTES) {
+        if dst.len().checked_add(match_len).is_none_or(|n| n > expected_len) {
             return Err(ScenePkgError::Lz4("Output overflow on match".into()));
         }
         for _ in 0..match_len {
@@ -256,10 +274,146 @@ fn decode_rgb565(c: u16) -> [u8; 3] {
     [r, g, b]
 }
 
-fn decode_dxt1(src: &[u8], width: u32, height: u32) -> Vec<u8> {
+fn validate_tex_dims(name: &str, width: u32, height: u32) -> Result<(usize, usize), ScenePkgError> {
+    if width == 0 || height == 0 {
+        return Err(ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Texture dimensions {width}x{height} must be non-zero"),
+        ));
+    }
+    if width > MAX_TEX_DIM || height > MAX_TEX_DIM {
+        return Err(ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Texture dimensions {width}x{height} exceed maximum {MAX_TEX_DIM}"),
+        ));
+    }
+    let pixels = (width as usize).checked_mul(height as usize).ok_or_else(|| {
+        ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Texture pixel count overflow for {width}x{height}"),
+        )
+    })?;
+    if pixels > MAX_TEX_PIXELS {
+        return Err(ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Texture pixel count {pixels} exceeds maximum {MAX_TEX_PIXELS}"),
+        ));
+    }
+    let rgba_bytes = pixels.checked_mul(4).ok_or_else(|| {
+        ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Texture RGBA byte size overflow for {width}x{height}"),
+        )
+    })?;
+    if rgba_bytes > MAX_TEX_RGBA_BYTES {
+        return Err(ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Texture RGBA byte size {rgba_bytes} exceeds maximum {MAX_TEX_RGBA_BYTES}"),
+        ));
+    }
+    Ok((pixels, rgba_bytes))
+}
+
+fn try_alloc_zeroed(name: &str, len: usize) -> Result<Vec<u8>, ScenePkgError> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|e| {
+        ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Failed to allocate {len} bytes for texture: {e}"),
+        )
+    })?;
+    buf.resize(len, 0);
+    Ok(buf)
+}
+
+fn try_alloc_cap(name: &str, len: usize) -> Result<Vec<u8>, ScenePkgError> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|e| {
+        ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Failed to reserve {len} bytes for texture: {e}"),
+        )
+    })?;
+    Ok(buf)
+}
+
+fn validate_dxt_payload_len(
+    name: &str,
+    src_len: usize,
+    width: u32,
+    height: u32,
+    block_bytes: usize,
+) -> Result<(), ScenePkgError> {
     let bw = (width as usize).div_ceil(4);
     let bh = (height as usize).div_ceil(4);
-    let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
+    let blocks = bw.checked_mul(bh).ok_or_else(|| {
+        ScenePkgError::InvalidTex(
+            name.into(),
+            format!("DXT block count overflow for {width}x{height}"),
+        )
+    })?;
+    let expected = blocks.checked_mul(block_bytes).ok_or_else(|| {
+        ScenePkgError::InvalidTex(
+            name.into(),
+            format!("DXT payload size overflow for {width}x{height}"),
+        )
+    })?;
+    if src_len != expected {
+        return Err(ScenePkgError::InvalidTex(
+            name.into(),
+            format!(
+                "DXT payload size {src_len} does not match expected {expected} for {width}x{height}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn image_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_TEX_DIM);
+    limits.max_image_height = Some(MAX_TEX_DIM);
+    limits.max_alloc = Some(MAX_TEX_RGBA_BYTES as u64);
+    limits
+}
+
+fn inspect_image_dims(name: &str, payload: &[u8]) -> Result<(u32, u32), ScenePkgError> {
+    let mut reader = ImageReader::new(Cursor::new(payload))
+        .with_guessed_format()
+        .map_err(|e| ScenePkgError::InvalidTex(name.into(), e.to_string()))?;
+    reader.limits(image_limits());
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| ScenePkgError::InvalidTex(name.into(), e.to_string()))?;
+    validate_tex_dims(name, w, h)?;
+    Ok((w, h))
+}
+
+fn decode_image_with_limits(
+    name: &str,
+    payload: &[u8],
+) -> Result<image::DynamicImage, ScenePkgError> {
+    inspect_image_dims(name, payload)?;
+    let mut reader = ImageReader::new(Cursor::new(payload))
+        .with_guessed_format()
+        .map_err(|e| ScenePkgError::InvalidTex(name.into(), e.to_string()))?;
+    reader.limits(image_limits());
+    reader
+        .decode()
+        .map_err(|e| ScenePkgError::InvalidTex(name.into(), e.to_string()))
+}
+
+fn decode_dxt1(
+    name: &str,
+    src: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, ScenePkgError> {
+    let (_pixels, rgba_bytes) = validate_tex_dims(name, width, height)?;
+    validate_dxt_payload_len(name, src.len(), width, height, 8)?;
+    let bw = (width as usize).div_ceil(4);
+    let bh = (height as usize).div_ceil(4);
+    let mut out = try_alloc_zeroed(name, rgba_bytes)?;
     for by in 0..bh {
         for bx in 0..bw {
             let block_off = (by * bw + bx) * 8;
@@ -324,13 +478,20 @@ fn decode_dxt1(src: &[u8], width: u32, height: u32) -> Vec<u8> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
-fn decode_dxt3(src: &[u8], width: u32, height: u32) -> Vec<u8> {
+fn decode_dxt3(
+    name: &str,
+    src: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, ScenePkgError> {
+    let (_pixels, rgba_bytes) = validate_tex_dims(name, width, height)?;
+    validate_dxt_payload_len(name, src.len(), width, height, 16)?;
     let bw = (width as usize).div_ceil(4);
     let bh = (height as usize).div_ceil(4);
-    let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
+    let mut out = try_alloc_zeroed(name, rgba_bytes)?;
     for by in 0..bh {
         for bx in 0..bw {
             let block_off = (by * bw + bx) * 16;
@@ -377,13 +538,20 @@ fn decode_dxt3(src: &[u8], width: u32, height: u32) -> Vec<u8> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
-fn decode_dxt5(src: &[u8], width: u32, height: u32) -> Vec<u8> {
+fn decode_dxt5(
+    name: &str,
+    src: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, ScenePkgError> {
+    let (_pixels, rgba_bytes) = validate_tex_dims(name, width, height)?;
+    validate_dxt_payload_len(name, src.len(), width, height, 16)?;
     let bw = (width as usize).div_ceil(4);
     let bh = (height as usize).div_ceil(4);
-    let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
+    let mut out = try_alloc_zeroed(name, rgba_bytes)?;
     for by in 0..bh {
         for bx in 0..bw {
             let block_off = (by * bw + bx) * 16;
@@ -451,7 +619,7 @@ fn decode_dxt5(src: &[u8], width: u32, height: u32) -> Vec<u8> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn encode_rgba_cropped_png(
@@ -463,24 +631,20 @@ fn encode_rgba_cropped_png(
 ) -> Result<Vec<u8>, ScenePkgError> {
     let w = crop_w.min(buf_w).max(1);
     let h = crop_h.min(buf_h).max(1);
-    let mut img = RgbaImage::new(w, h);
+    let (_pixels, rgba_bytes) = validate_tex_dims("png_encode", w, h)?;
+    let mut raw = try_alloc_zeroed("png_encode", rgba_bytes)?;
     for y in 0..h {
         for x in 0..w {
             let src_idx = ((y as usize) * (buf_w as usize) + (x as usize)) * 4;
+            let dst_idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
             if src_idx + 4 <= rgba.len() {
-                img.put_pixel(
-                    x,
-                    y,
-                    Rgba([
-                        rgba[src_idx],
-                        rgba[src_idx + 1],
-                        rgba[src_idx + 2],
-                        rgba[src_idx + 3],
-                    ]),
-                );
+                raw[dst_idx..dst_idx + 4].copy_from_slice(&rgba[src_idx..src_idx + 4]);
             }
         }
     }
+    let img = RgbaImage::from_raw(w, h, raw).ok_or_else(|| {
+        ScenePkgError::InvalidTex("png_encode".into(), "Invalid RGBA buffer size".into())
+    })?;
     let mut out = Cursor::new(Vec::new());
     img.write_to(&mut out, ImageFormat::Png)
         .map_err(|e| ScenePkgError::InvalidTex("png_encode".into(), e.to_string()))?;
@@ -509,9 +673,21 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
     let _flags = read_i32_le(data, &mut off)?;
     let tex_w = read_u32_le(data, &mut off)?;
     let tex_h = read_u32_le(data, &mut off)?;
-    let img_w = read_u32_le(data, &mut off)?.max(1);
-    let img_h = read_u32_le(data, &mut off)?.max(1);
+    let raw_img_w = read_u32_le(data, &mut off)?;
+    let raw_img_h = read_u32_le(data, &mut off)?;
+    let img_w = raw_img_w.max(1);
+    let img_h = raw_img_h.max(1);
     let _unk = read_u32_le(data, &mut off)?;
+
+    validate_tex_dims(name, img_w, img_h)?;
+    if tex_w > 0 && tex_h > 0 {
+        validate_tex_dims(name, tex_w, tex_h)?;
+    } else if tex_w > MAX_TEX_DIM || tex_h > MAX_TEX_DIM {
+        return Err(ScenePkgError::InvalidTex(
+            name.into(),
+            format!("Texture dimensions {tex_w}x{tex_h} exceed maximum {MAX_TEX_DIM}"),
+        ));
+    }
 
     let texb = read_fixed_cstr(data, &mut off, 9)?;
     if !texb.starts_with("TEXB") {
@@ -540,6 +716,8 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
 
     let mip_w = read_u32_le(data, &mut off)?.max(1);
     let mip_h = read_u32_le(data, &mut off)?.max(1);
+    let (mip_pixels, mip_rgba_bytes) = validate_tex_dims(name, mip_w, mip_h)?;
+
     let (is_lz4, decomp_len) = if texb_ver >= 2 {
         (
             read_i32_le(data, &mut off)?,
@@ -549,7 +727,7 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
         (0, 0)
     };
     let payload_len = read_u32_le(data, &mut off)? as usize;
-    if off + payload_len > data.len() {
+    if off.checked_add(payload_len).is_none_or(|end| end > data.len()) {
         return Err(ScenePkgError::InvalidTex(
             name.into(),
             "Mipmap payload exceeds bounds".into(),
@@ -571,10 +749,14 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
 
     if looks_like_image {
         if payload.starts_with(b"\x89PNG\r\n\x1a\n") && img_w == tex_w && img_h == tex_h {
-            return Ok((payload.to_vec(), img_w, img_h));
+            let (dec_w, dec_h) = inspect_image_dims(name, payload)?;
+            if dec_w == img_w && dec_h == img_h {
+                let mut out = try_alloc_cap(name, payload.len())?;
+                out.extend_from_slice(payload);
+                return Ok((out, img_w, img_h));
+            }
         }
-        let decoded = image::load_from_memory(payload)
-            .map_err(|e| ScenePkgError::InvalidTex(name.into(), e.to_string()))?;
+        let decoded = decode_image_with_limits(name, payload)?;
         let rgba = decoded.to_rgba8();
         let out =
             encode_rgba_cropped_png(rgba.as_raw(), rgba.width(), rgba.height(), img_w, img_h)?;
@@ -582,10 +764,32 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
     }
 
     let rgba = match fmt {
-        0 => payload.to_vec(), // RGBA8888
+        0 => {
+            if payload.len() != mip_rgba_bytes {
+                return Err(ScenePkgError::InvalidTex(
+                    name.into(),
+                    format!(
+                        "RGBA8888 payload size {} does not match expected {mip_rgba_bytes} for {mip_w}x{mip_h}",
+                        payload.len()
+                    ),
+                ));
+            }
+            let mut out = try_alloc_cap(name, mip_rgba_bytes)?;
+            out.extend_from_slice(payload);
+            out
+        }
         9 => {
             // R8 -> RGBA grayscale mask
-            let mut out = Vec::with_capacity(payload.len() * 4);
+            if payload.len() != mip_pixels {
+                return Err(ScenePkgError::InvalidTex(
+                    name.into(),
+                    format!(
+                        "R8 payload size {} does not match expected {mip_pixels} for {mip_w}x{mip_h}",
+                        payload.len()
+                    ),
+                ));
+            }
+            let mut out = try_alloc_cap(name, mip_rgba_bytes)?;
             for &r in payload {
                 out.extend_from_slice(&[r, r, r, 255]);
             }
@@ -593,15 +797,27 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
         }
         8 => {
             // RG88
-            let mut out = Vec::with_capacity(payload.len() * 2);
+            let expected = mip_pixels.checked_mul(2).ok_or_else(|| {
+                ScenePkgError::InvalidTex(name.into(), "RG88 byte size overflow".into())
+            })?;
+            if payload.len() != expected {
+                return Err(ScenePkgError::InvalidTex(
+                    name.into(),
+                    format!(
+                        "RG88 payload size {} does not match expected {expected} for {mip_w}x{mip_h}",
+                        payload.len()
+                    ),
+                ));
+            }
+            let mut out = try_alloc_cap(name, mip_rgba_bytes)?;
             for pair in payload.chunks_exact(2) {
                 out.extend_from_slice(&[pair[0], pair[0], pair[0], pair[1]]);
             }
             out
         }
-        7 => decode_dxt1(payload, mip_w, mip_h),
-        6 => decode_dxt3(payload, mip_w, mip_h),
-        4 => decode_dxt5(payload, mip_w, mip_h),
+        7 => decode_dxt1(name, payload, mip_w, mip_h)?,
+        6 => decode_dxt3(name, payload, mip_w, mip_h)?,
+        4 => decode_dxt5(name, payload, mip_w, mip_h)?,
         other => {
             return Err(ScenePkgError::InvalidTex(
                 name.into(),
@@ -1326,7 +1542,7 @@ pub fn compile_scene_pkg(
     let preview_thumb = output_dir.join("preview_thumb.jpg");
     let preview_source = preview_image_bytes.or(first_bg_png.as_deref());
     if let Some(raw_img) = preview_source {
-        if let Ok(decoded) = image::load_from_memory(raw_img) {
+        if let Ok(decoded) = decode_image_with_limits("preview_thumb", raw_img) {
             let thumb = decoded.resize_to_fill(480, 270, FilterType::Triangle);
             let _ = thumb.save_with_format(&preview_thumb, ImageFormat::Jpeg);
         }
@@ -1368,6 +1584,7 @@ const SCENE_INDEX_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>RustWallpaper 4K Scene</title>
   <style>
@@ -1416,65 +1633,31 @@ const SCENE_PLAYER_JS: &str = r##"(() => {
     normalize() { const l = this.length() || 1; return new Vec3(this.x / l, this.y / l, this.z / l); }
   }
 
-  function createScriptPropertiesFactory(savedProps) {
-    return function createScriptProperties() {
-      const props = Object.assign({}, savedProps || {});
-      const builder = {
-        addSlider(cfg) { if (cfg && cfg.name && props[cfg.name] === undefined) props[cfg.name] = cfg.value ?? 0; return builder; },
-        addCheckbox(cfg) { if (cfg && cfg.name && props[cfg.name] === undefined) props[cfg.name] = Boolean(cfg.value); return builder; },
-        addText(cfg) { if (cfg && cfg.name && props[cfg.name] === undefined) props[cfg.name] = cfg.value ?? ""; return builder; },
-        addColor(cfg) { if (cfg && cfg.name && props[cfg.name] === undefined) props[cfg.name] = cfg.value ?? "1 1 1"; return builder; },
-        addCombo(cfg) {
-          if (cfg && cfg.name && props[cfg.name] === undefined) {
-            const first = cfg.options && cfg.options[0] ? cfg.options[0].value : "";
-            props[cfg.name] = cfg.value ?? first;
-          }
-          return builder;
-        },
-        finish() { return props; }
-      };
-      return builder;
-    };
-  }
-
-  function compileSceneScript(scriptSource, savedProps, layerObj) {
-    if (!scriptSource) return null;
-    try {
-      const cleaned = scriptSource
-        .replace(/^\s*export\s+let\s+/gm, "let ")
-        .replace(/^\s*export\s+const\s+/gm, "const ")
-        .replace(/^\s*export\s+var\s+/gm, "var ")
-        .replace(/^\s*export\s+async\s+function\s+/gm, "async function ")
-        .replace(/^\s*export\s+function\s+/gm, "function ");
-
-      const wrapped = `"use strict";
-        ${cleaned}
-        return {
-          init: typeof init === "function" ? init : null,
-          update: typeof update === "function" ? update : null,
-        };`;
-
-      const fn = new Function(
-        "createScriptProperties",
-        "engine",
-        "thisLayer",
-        "Vec2",
-        "Vec3",
-        wrapped
-      );
-      const engineStub = {
-        frametime: 1 / 60,
-        runtime: 0,
-        screenResolution: new Vec2(3840, 2160),
-        isDesktopDevice: () => true,
-      };
-      const compiled = fn(createScriptPropertiesFactory(savedProps), engineStub, layerObj, Vec2, Vec3);
-      if (compiled && compiled.init) {
-        try { compiled.init(layerObj.text_value || ""); } catch (_) {}
-      }
-      return compiled;
-    } catch (_) {
-      return null;
+  function evaluateTextBinding(obj) {
+    const now = new Date();
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const h24 = now.getHours();
+    const m = now.getMinutes();
+    const s = now.getSeconds();
+    switch (obj.text_binding) {
+      case "time_hhmmss":
+        return `${pad2(h24)}:${pad2(m)}:${pad2(s)}`;
+      case "time_hhmm":
+        return `${pad2(h24)}:${pad2(m)}`;
+      case "time_hh":
+        return pad2(h24);
+      case "time_mm":
+        return pad2(m);
+      case "time_ss":
+        return pad2(s);
+      case "weekday":
+        return now.toLocaleDateString(undefined, { weekday: "long" });
+      case "date":
+        return now.toLocaleDateString();
+      case "ampm":
+        return h24 >= 12 ? "PM" : "AM";
+      default:
+        return obj.text_value || "";
     }
   }
 
@@ -1859,15 +2042,8 @@ const SCENE_PLAYER_JS: &str = r##"(() => {
     const textStates = new Map();
     for (const obj of scene.objects) {
       if (obj.kind === "text") {
-        const compiled = compileSceneScript(obj.text_script, obj.text_script_props, obj);
-        let initial = obj.text_value || "";
-        if (compiled && compiled.update) {
-          try {
-            const nextVal = compiled.update(initial);
-            if (typeof nextVal === "string" || typeof nextVal === "number") initial = String(nextVal);
-          } catch (_) {}
-        }
-        const st = { currentText: initial, lastText: null, compiled, tex: null, canvas: null, ctx: null };
+        const initial = evaluateTextBinding(obj);
+        const st = { currentText: initial, lastText: null, tex: null, canvas: null, ctx: null };
         textStates.set(obj.id, st);
       }
     }
@@ -1914,11 +2090,8 @@ const SCENE_PLAYER_JS: &str = r##"(() => {
           if (obj.kind !== "text") continue;
           const st = textStates.get(obj.id);
           if (!st) continue;
-          if (st.compiled && st.compiled.update) {
-            try {
-              const out = st.compiled.update(st.currentText);
-              if (out !== undefined && out !== null) st.currentText = String(out);
-            } catch (_) {}
+          if (obj.text_binding) {
+            st.currentText = evaluateTextBinding(obj);
           }
           if (st.currentText !== st.lastText || !st.tex) {
             st.lastText = st.currentText;
@@ -2281,5 +2454,79 @@ mod tests {
             classify_text_binding(None, Some("Static Title"), "label"),
             None
         );
+    }
+
+    #[test]
+    fn rejects_huge_and_overflowing_texture_dimensions() {
+        // Exceeds MAX_TEX_DIM and overflows 32-bit pixel multiplication
+        let huge = build_tex_v5(0, 65_536, 65_536, -1, &[0, 0, 0, 255]);
+        let err = decode_tex_to_png("huge.tex", &huge).unwrap_err();
+        assert!(matches!(err, ScenePkgError::InvalidTex(..)));
+
+        // Within MAX_TEX_DIM (16384), but 16384*16384 = 268M pixels > MAX_TEX_PIXELS (64M)
+        let over_pixels = build_tex_v5(0, MAX_TEX_DIM, MAX_TEX_DIM, -1, &[0, 0, 0, 255]);
+        let err = decode_tex_to_png("over_pixels.tex", &over_pixels).unwrap_err();
+        assert!(matches!(err, ScenePkgError::InvalidTex(..)));
+
+        // Exceeds MAX_TEX_DIM by 1
+        let over_dim = build_tex_v5(0, MAX_TEX_DIM + 1, 1, -1, &[0, 0, 0, 255]);
+        let err = decode_tex_to_png("over_dim.tex", &over_dim).unwrap_err();
+        assert!(matches!(err, ScenePkgError::InvalidTex(..)));
+    }
+
+    #[test]
+    fn rejects_mismatching_tex_payload_sizes() {
+        // RGBA8888 4x4 expects 64 bytes
+        let bad_rgba = build_tex_v5(0, 4, 4, -1, &[1, 2, 3, 4]);
+        assert!(decode_tex_to_png("bad_rgba.tex", &bad_rgba).is_err());
+
+        // R8 4x4 expects 16 bytes
+        let bad_r8 = build_tex_v5(9, 4, 4, -1, &[1; 8]);
+        assert!(decode_tex_to_png("bad_r8.tex", &bad_r8).is_err());
+
+        // RG88 4x4 expects 32 bytes
+        let bad_rg88 = build_tex_v5(8, 4, 4, -1, &[1; 16]);
+        assert!(decode_tex_to_png("bad_rg88.tex", &bad_rg88).is_err());
+
+        // DXT1 4x4 expects 8 bytes
+        let bad_dxt1 = build_tex_v5(7, 4, 4, -1, &[0; 4]);
+        assert!(decode_tex_to_png("bad_dxt1.tex", &bad_dxt1).is_err());
+
+        // DXT3 4x4 expects 16 bytes
+        let bad_dxt3 = build_tex_v5(6, 4, 4, -1, &[0; 8]);
+        assert!(decode_tex_to_png("bad_dxt3.tex", &bad_dxt3).is_err());
+
+        // DXT5 4x4 expects 16 bytes
+        let bad_dxt5 = build_tex_v5(4, 4, 4, -1, &[0; 32]);
+        assert!(decode_tex_to_png("bad_dxt5.tex", &bad_dxt5).is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_lz4_decompression() {
+        let err = decompress_lz4_block(&[], MAX_LZ4_DECOMP_BYTES + 1).unwrap_err();
+        assert!(matches!(err, ScenePkgError::Lz4(..)));
+
+        // 4 literals "abcd", but expected_len is only 2
+        let lit_overflow = [0x40u8, b'a', b'b', b'c', b'd'];
+        let err = decompress_lz4_block(&lit_overflow, 2).unwrap_err();
+        assert!(matches!(err, ScenePkgError::Lz4(..)));
+
+        // 3 literals "abc" + 4-byte match = 7 bytes, but expected_len is 5
+        let match_overflow = [0x30u8, b'a', b'b', b'c', 0x03, 0x00];
+        let err = decompress_lz4_block(&match_overflow, 5).unwrap_err();
+        assert!(matches!(err, ScenePkgError::Lz4(..)));
+    }
+
+    #[test]
+    fn generated_scene_html_and_js_enforce_csp_and_no_dynamic_eval() {
+        assert!(SCENE_INDEX_HTML.contains("Content-Security-Policy"));
+        assert!(SCENE_INDEX_HTML.contains("default-src 'none'"));
+        assert!(SCENE_INDEX_HTML.contains("script-src 'self'"));
+        assert!(SCENE_INDEX_HTML.contains("frame-src 'none'"));
+        assert!(SCENE_INDEX_HTML.contains("object-src 'none'"));
+
+        assert!(!SCENE_PLAYER_JS.contains("new Function"));
+        assert!(!SCENE_PLAYER_JS.contains("eval("));
+        assert!(!SCENE_PLAYER_JS.contains("compileSceneScript"));
     }
 }
