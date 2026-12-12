@@ -1481,6 +1481,7 @@ impl DesktopApp {
                                         Command::ImportWallpaper {
                                             path: source,
                                             title: Some(html_widget.title.clone()),
+                                            replace_existing: false,
                                         },
                                         &format!("Applying '{}'…", html_widget.title),
                                     );

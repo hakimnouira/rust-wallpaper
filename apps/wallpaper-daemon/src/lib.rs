@@ -410,6 +410,8 @@ pub fn run_daemon_with_options(
         let mut last_reconcile = Instant::now();
         let mut last_rotation = Instant::now();
         let mut active_benchmark: Option<ipc_commands::ActiveBenchmark> = None;
+        let mut automation_engine = wallpaper_core::AutomationEngine::new();
+        let mut last_automation_tick = Instant::now();
         let mut per_monitor_adaptive: std::collections::HashMap<
             String,
             wallpaper_core::AdaptiveResourceController,
@@ -1124,6 +1126,87 @@ pub fn run_daemon_with_options(
                     &mut daemon_cache,
                     &mut active_benchmark,
                 );
+            }
+
+            // Flexible automation rules (5s cadence with per-rule cooldowns)
+            if !daemon_cache.automation_rules.is_empty()
+                && now.saturating_duration_since(last_automation_tick) >= Duration::from_secs(5)
+            {
+                last_automation_tick = now;
+                let local_hour = wallpaper_core::current_local_hour();
+                let on_battery = wallpaper_windows::query_power_status()
+                    .map(|(b, _)| b)
+                    .unwrap_or(false);
+                if let Some(fired) = automation_engine.evaluate(
+                    &daemon_cache.automation_rules,
+                    local_hour as u8,
+                    on_battery,
+                    now,
+                ) {
+                    daemon_cache.active_automation_rule = Some(fired.explanation.clone());
+                    info!(rule = %fired.rule_name, explanation = %fired.explanation, "Automation rule fired");
+                    match fired.action {
+                        wallpaper_core::AutomationAction::SetProfile { profile } => {
+                            runtime.runtime.set_profile(profile);
+                            let ext_perf = ipc_commands::load_extended_performance_settings(&library);
+                            let scale = ipc_commands::effective_scene_render_scale(
+                                profile,
+                                ext_perf.scene_render_scale,
+                                ext_perf.quality,
+                            );
+                            for dev in &known_monitors {
+                                manager.apply_player_performance(
+                                    dev,
+                                    ext_perf.target_fps,
+                                    scale,
+                                    ext_perf.ram_budget_mb,
+                                );
+                            }
+                        }
+                        wallpaper_core::AutomationAction::ApplyPlaylist {
+                            playlist_id,
+                            monitor,
+                        } => {
+                            daemon_cache.active_playlist_id = Some(playlist_id.clone());
+                            daemon_cache.active_playlist_index = 0;
+                            if let Ok(playlists) = library.list_playlists() {
+                                if let Some(pl) = playlists.iter().find(|p| p.id == playlist_id) {
+                                    if let Some(&first_wp_id) = pl.wallpaper_ids.first() {
+                                        if let Ok(Some(wp)) = library.get(first_wp_id) {
+                                            let targets: Vec<String> = match monitor.as_deref() {
+                                                Some(m) => known_monitors
+                                                    .iter()
+                                                    .filter(|d| *d == m || d.ends_with(m))
+                                                    .cloned()
+                                                    .collect(),
+                                                None => known_monitors.clone(),
+                                            };
+                                            for dev in targets {
+                                                let _ = runtime.assign_user(
+                                                    &dev,
+                                                    Assignment {
+                                                        video_path: PathBuf::from(&wp.metadata.source),
+                                                        config: wp.config.clone(),
+                                                    },
+                                                    &mut manager,
+                                                    now,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        wallpaper_core::AutomationAction::QuietMode { mute, target_fps } => {
+                            for dev in &known_monitors {
+                                let _ = manager.set_mute_monitor(dev, mute);
+                                if let Some(fps) = target_fps {
+                                    manager.apply_player_performance(dev, Some(fps), 0.75, None);
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             let any_widget_enabled = widgets_config.widgets.iter().any(|w| w.enabled);

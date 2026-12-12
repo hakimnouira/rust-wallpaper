@@ -261,6 +261,10 @@ fn default_icons_hotkey() -> String {
     "H".into()
 }
 
+fn default_profile_hotkey() -> String {
+    "P".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -269,6 +273,8 @@ pub struct UiPrefs {
     pub hotkey_mute_char: String,
     #[serde(default = "default_icons_hotkey")]
     pub hotkey_icons_char: String,
+    #[serde(default = "default_profile_hotkey")]
+    pub hotkey_profile_char: String,
     pub view_mode_list: bool,
     pub thumb_scale: u8,
     pub master_volume: u32,
@@ -282,6 +288,7 @@ impl Default for UiPrefs {
             hotkey_pause_char: "W".into(),
             hotkey_mute_char: "M".into(),
             hotkey_icons_char: "H".into(),
+            hotkey_profile_char: "P".into(),
             view_mode_list: false,
             thumb_scale: 1,
             master_volume: 100,

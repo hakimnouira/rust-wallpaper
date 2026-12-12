@@ -1876,6 +1876,7 @@ async fn import_and_respond(
     let import_cmd = Command::ImportWallpaper {
         path: final_dest.to_string_lossy().to_string(),
         title: Some(title.clone()),
+        replace_existing: false,
     };
 
     let import_res = dispatch_command(tx, import_cmd).await;

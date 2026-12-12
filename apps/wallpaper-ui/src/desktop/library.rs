@@ -272,6 +272,105 @@ impl DesktopApp {
     }
 
     pub(super) fn render_library(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        if let Some(preview) = snapshot.pending_import_preview.clone() {
+            let mut close_modal = false;
+            egui::Window::new("Import Preview")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(380.0);
+                    ui.strong(&preview.title);
+                    ui.small(&preview.path);
+                    ui.add_space(6.0);
+                    egui::Grid::new("import_preview_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.small("Detected Type:");
+                            ui.label(format!("{:?}", preview.detected_kind));
+                            ui.end_row();
+                            ui.small("Source Size:");
+                            ui.label(format_file_size(preview.file_size_bytes));
+                            ui.end_row();
+                            ui.small("Estimated Disk Use:");
+                            ui.label(format_file_size(preview.estimated_disk_bytes));
+                            ui.end_row();
+                            if preview.entry_count > 1 {
+                                ui.small("Archive Entries:");
+                                ui.label(format!("{}", preview.entry_count));
+                                ui.end_row();
+                            }
+                        });
+                    if !preview.warnings.is_empty() {
+                        ui.add_space(6.0);
+                        for w in &preview.warnings {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(245, 158, 11),
+                                format!("⚠ {w}"),
+                            );
+                        }
+                    }
+                    if let Some(ref dup_title) = preview.duplicate_title {
+                        ui.add_space(6.0);
+                        ui.colored_label(
+                            egui::Color32::from_rgb(245, 158, 11),
+                            format!("Duplicate detected: already in library as \"{dup_title}\"."),
+                        );
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Skip / Cancel").clicked() {
+                            close_modal = true;
+                        }
+                        if preview.duplicate_wallpaper_id.is_some() {
+                            if ui.button("Replace Existing").clicked() {
+                                self.pending_apply_source = Some(preview.path.clone());
+                                self.send(
+                                    Command::ImportWallpaper {
+                                        path: preview.path.clone(),
+                                        title: Some(preview.title.clone()),
+                                        replace_existing: true,
+                                    },
+                                    "Replacing existing wallpaper…",
+                                );
+                                close_modal = true;
+                            }
+                            if ui.button("Import as Copy").clicked() {
+                                self.pending_apply_source = Some(preview.path.clone());
+                                self.send(
+                                    Command::ImportWallpaper {
+                                        path: preview.path.clone(),
+                                        title: Some(preview.title.clone()),
+                                        replace_existing: false,
+                                    },
+                                    "Importing wallpaper copy…",
+                                );
+                                close_modal = true;
+                            }
+                        } else if ui.button("Import & Apply").clicked() {
+                            self.pending_apply_source = Some(preview.path.clone());
+                            self.send(
+                                Command::ImportWallpaper {
+                                    path: preview.path.clone(),
+                                    title: Some(preview.title.clone()),
+                                    replace_existing: false,
+                                },
+                                "Importing and applying wallpaper…",
+                            );
+                            close_modal = true;
+                        }
+                    });
+                });
+            if close_modal {
+                if let Ok(mut state) = self.snapshot.lock() {
+                    let mut next = (**state).clone();
+                    next.pending_import_preview = None;
+                    *state = Arc::new(next);
+                }
+            }
+        }
+
         if self.library_subtab == LibrarySubtab::Wallpapers {
             self.render_active_displays_strip(ui, snapshot);
             if snapshot.monitors.len() > 1 {
@@ -362,6 +461,88 @@ impl DesktopApp {
                     .clicked()
                 {
                     self.query.favorites_only = !self.query.favorites_only;
+                }
+                if ui
+                    .selectable_label(self.query.recently_played_only, "Recent")
+                    .clicked()
+                {
+                    self.query.recently_played_only = !self.query.recently_played_only;
+                    if self.query.recently_played_only {
+                        self.query.sort_key = SortKey::RecentlyPlayed;
+                        self.query.sort_direction = SortDirection::Descending;
+                    }
+                }
+                for (kind, label) in [
+                    (wallpaper_core::filter::WallpaperKindFilter::Video, "Video"),
+                    (wallpaper_core::filter::WallpaperKindFilter::Image, "Image"),
+                    (wallpaper_core::filter::WallpaperKindFilter::Web, "Web"),
+                    (wallpaper_core::filter::WallpaperKindFilter::Scene, "Scene"),
+                ] {
+                    if ui.selectable_label(self.query.kind == kind, label).clicked() {
+                        self.query.kind = if self.query.kind == kind {
+                            wallpaper_core::filter::WallpaperKindFilter::All
+                        } else {
+                            kind
+                        };
+                    }
+                }
+                let mut collections: Vec<String> = snapshot
+                    .wallpapers
+                    .iter()
+                    .filter_map(|w| w.metadata.collection.clone())
+                    .filter(|c| !c.trim().is_empty())
+                    .collect();
+                collections.sort();
+                collections.dedup();
+                if !collections.is_empty() {
+                    let cur_col = self
+                        .query
+                        .collection
+                        .as_deref()
+                        .unwrap_or("All Collections");
+                    egui::ComboBox::from_id_salt("collection_filter_combo")
+                        .selected_text(format!("Collection: {cur_col}"))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.query.collection.is_none(), "All Collections")
+                                .clicked()
+                            {
+                                self.query.collection = None;
+                            }
+                            for col in collections {
+                                let sel = self.query.collection.as_deref() == Some(col.as_str());
+                                if ui.selectable_label(sel, &col).clicked() {
+                                    self.query.collection = Some(col);
+                                }
+                            }
+                        });
+                }
+                let mut all_tags: Vec<String> = snapshot
+                    .wallpapers
+                    .iter()
+                    .flat_map(|w| w.metadata.tags.iter().cloned())
+                    .filter(|t| !t.trim().is_empty())
+                    .collect();
+                all_tags.sort();
+                all_tags.dedup();
+                if !all_tags.is_empty() {
+                    let cur_tag = self.query.tag.as_deref().unwrap_or("All Tags");
+                    egui::ComboBox::from_id_salt("tag_filter_combo")
+                        .selected_text(format!("Tag: {cur_tag}"))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.query.tag.is_none(), "All Tags")
+                                .clicked()
+                            {
+                                self.query.tag = None;
+                            }
+                            for tag in all_tags {
+                                let sel = self.query.tag.as_deref() == Some(tag.as_str());
+                                if ui.selectable_label(sel, &tag).clicked() {
+                                    self.query.tag = Some(tag);
+                                }
+                            }
+                        });
                 }
                 if ui
                     .selectable_label(
@@ -628,13 +809,9 @@ impl DesktopApp {
                         .pick_file()
                     {
                         let path_str = path.display().to_string();
-                        self.pending_apply_source = Some(path_str.clone());
                         self.send(
-                            Command::ImportWallpaper {
-                                path: path_str,
-                                title: None,
-                            },
-                            "Importing and applying wallpaper…",
+                            Command::PreviewImport { path: path_str },
+                            "Inspecting wallpaper before import…",
                         );
                     }
                 }
@@ -775,6 +952,50 @@ impl DesktopApp {
                                     ui.colored_label(
                                         egui::Color32::from_rgb(16, 185, 129),
                                         format!("▶ Playing on {}", inspector_playing.join(", ")),
+                                    );
+                                }
+                            });
+
+                            if self.org_editing_id != Some(wp.id) {
+                                self.org_editing_id = Some(wp.id);
+                                self.org_tags_draft = wp.metadata.tags.join(", ");
+                                self.org_collection_draft =
+                                    wp.metadata.collection.clone().unwrap_or_default();
+                            }
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.small("Collection:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.org_collection_draft)
+                                        .hint_text("e.g. Cyberpunk")
+                                        .desired_width(110.0),
+                                );
+                                ui.small("Tags:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.org_tags_draft)
+                                        .hint_text("neon, dark, 4k")
+                                        .desired_width(140.0),
+                                );
+                                if ui.small_button("Save").clicked() {
+                                    let tags: Vec<String> = self
+                                        .org_tags_draft
+                                        .split(',')
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
+                                    let col_trim = self.org_collection_draft.trim();
+                                    let collection = if col_trim.is_empty() {
+                                        None
+                                    } else {
+                                        Some(col_trim.to_string())
+                                    };
+                                    self.send(
+                                        Command::SetWallpaperOrganization {
+                                            wallpaper_id: wp.id,
+                                            tags,
+                                            collection,
+                                        },
+                                        "Saved wallpaper tags & collection.",
                                     );
                                 }
                             });
@@ -953,7 +1174,7 @@ impl DesktopApp {
                                 .filter(|p| p.join("scene_bundle.json").is_file())
                                 .map(std::path::Path::to_path_buf);
                             if let Some(scene_dir) = scene_dir_opt {
-                                ui.strong("🎨 4K Scene Settings (Native OpenGL 3.3)");
+                                ui.strong("🎨 Scene & Visual Editor (Native OpenGL 3.3)");
                                 ui.add_space(4.0);
                                 let mut scene_cfg = scene_settings_cache()
                                     .lock()
@@ -967,6 +1188,110 @@ impl DesktopApp {
                                     })
                                     .unwrap_or_default();
                                 let mut scene_changed = false;
+
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.small("Presets:");
+                                    for preset in wallpaper_core::SceneUserSettings::PRESETS {
+                                        let active = scene_cfg.preset_name == preset;
+                                        if ui.selectable_label(active, preset).clicked() {
+                                            scene_cfg.apply_preset(preset);
+                                            scene_changed = true;
+                                        }
+                                    }
+                                });
+
+                                // Live visual preview swatch reflecting color tint, brightness, saturation & contrast
+                                let preview_r = (110.0 * scene_cfg.color_tint[0] * scene_cfg.brightness * scene_cfg.contrast).clamp(0.0, 255.0) as u8;
+                                let preview_g = (145.0 * scene_cfg.color_tint[1] * scene_cfg.brightness * scene_cfg.contrast).clamp(0.0, 255.0) as u8;
+                                let preview_b = (210.0 * scene_cfg.color_tint[2] * scene_cfg.brightness * scene_cfg.contrast).clamp(0.0, 255.0) as u8;
+                                let glow_alpha = (scene_cfg.bloom_intensity * 90.0).clamp(15.0, 180.0) as u8;
+                                egui::Frame::none()
+                                    .fill(egui::Color32::from_rgb(preview_r / 2, preview_g / 2, preview_b / 2))
+                                    .stroke(egui::Stroke::new(
+                                        1.5_f32,
+                                        egui::Color32::from_rgba_unmultiplied(preview_r, preview_g, preview_b, glow_alpha),
+                                    ))
+                                    .rounding(6.0)
+                                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(28.0, 18.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                4.0,
+                                                egui::Color32::from_rgb(preview_r, preview_g, preview_b),
+                                            );
+                                            ui.small(format!(
+                                                "Preview · Bright {:.2} · Sat {:.2} · Bloom {:.2} · Scale {:.0}%",
+                                                scene_cfg.brightness,
+                                                scene_cfg.saturation,
+                                                scene_cfg.bloom_intensity,
+                                                scene_cfg.render_scale * 100.0
+                                            ));
+                                        });
+                                    });
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.small("Tint R/G/B:");
+                                    for c in &mut scene_cfg.color_tint {
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(c)
+                                                    .range(0.2..=2.0)
+                                                    .speed(0.02)
+                                                    .fixed_decimals(2),
+                                            )
+                                            .changed()
+                                        {
+                                            scene_cfg.preset_name = "Custom".into();
+                                            scene_changed = true;
+                                        }
+                                    }
+                                });
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut scene_cfg.brightness, 0.3..=2.0)
+                                            .text("Brightness"),
+                                    )
+                                    .changed()
+                                {
+                                    scene_cfg.preset_name = "Custom".into();
+                                    scene_changed = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut scene_cfg.saturation, 0.0..=2.0)
+                                            .text("Saturation"),
+                                    )
+                                    .changed()
+                                {
+                                    scene_cfg.preset_name = "Custom".into();
+                                    scene_changed = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut scene_cfg.contrast, 0.5..=2.0)
+                                            .text("Contrast"),
+                                    )
+                                    .changed()
+                                {
+                                    scene_cfg.preset_name = "Custom".into();
+                                    scene_changed = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut scene_cfg.bloom_intensity, 0.0..=2.0)
+                                            .text("Bloom Intensity"),
+                                    )
+                                    .changed()
+                                {
+                                    scene_cfg.preset_name = "Custom".into();
+                                    scene_changed = true;
+                                }
 
                                 if ui
                                     .checkbox(&mut scene_cfg.hour_format_12h, "12-hour Clock Format (AM/PM)")
@@ -1026,15 +1351,21 @@ impl DesktopApp {
                                         }
                                     }
                                 });
-                                if ui
-                                    .checkbox(
-                                        &mut scene_cfg.use_browser_fallback,
-                                        "Use Browser Fallback (Chromium Kiosk)",
-                                    )
-                                    .changed()
-                                {
-                                    scene_changed = true;
-                                }
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .checkbox(
+                                            &mut scene_cfg.use_browser_fallback,
+                                            "Use Browser Fallback (Chromium Kiosk)",
+                                        )
+                                        .changed()
+                                    {
+                                        scene_changed = true;
+                                    }
+                                    if ui.small_button("Reset Scene").clicked() {
+                                        scene_cfg.apply_preset("Default");
+                                        scene_changed = true;
+                                    }
+                                });
                                 if scene_changed {
                                     if let Ok(mut map) = scene_settings_cache().lock() {
                                         map.insert(wp.id, scene_cfg.clone());

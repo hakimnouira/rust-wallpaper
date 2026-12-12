@@ -151,6 +151,9 @@ impl WallpaperLibrary {
             ("is_favorite", "ALTER TABLE wallpapers ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;"),
             ("playback_speed_pct", "ALTER TABLE wallpapers ADD COLUMN playback_speed_pct INTEGER NOT NULL DEFAULT 100;"),
             ("scale_mode", "ALTER TABLE wallpapers ADD COLUMN scale_mode TEXT NOT NULL DEFAULT 'fill';"),
+            ("tags_json", "ALTER TABLE wallpapers ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';"),
+            ("collection", "ALTER TABLE wallpapers ADD COLUMN collection TEXT;"),
+            ("last_played_at", "ALTER TABLE wallpapers ADD COLUMN last_played_at INTEGER;"),
         ];
 
         for (col_name, sql) in migrations {
@@ -326,7 +329,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at
             FROM wallpapers WHERE id = ?1;
             "#,
         )?;
@@ -345,7 +348,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at
             FROM wallpapers ORDER BY created_at DESC;
             "#,
         )?;
@@ -365,7 +368,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at
             FROM wallpapers
             WHERE processing_state IN ('pending', 'processing')
             ORDER BY created_at ASC;
@@ -706,6 +709,13 @@ impl WallpaperLibrary {
             .ok()
             .and_then(|s| WallpaperScaleMode::parse(&s))
             .unwrap_or_default();
+        let tags: Vec<String> = row
+            .get::<_, String>(26)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let collection: Option<String> = row.get(27).ok().flatten();
+        let last_played_at: Option<i64> = row.get(28).ok().flatten();
 
         let id = id_str.parse::<WallpaperId>().map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -756,6 +766,9 @@ impl WallpaperLibrary {
                 peak_ram_mb,
                 peak_cpu_percent,
                 is_favorite,
+                tags,
+                collection,
+                last_played_at,
             },
             config: PlaybackConfig {
                 loop_playback: loop_playback != 0,
@@ -768,6 +781,38 @@ impl WallpaperLibrary {
                 ..Default::default()
             },
         })
+    }
+
+    /// Updates user-assigned tags and collection for a wallpaper.
+    pub fn update_organization(
+        &self,
+        id: WallpaperId,
+        tags: &[String],
+        collection: Option<&str>,
+    ) -> Result<bool, LibraryError> {
+        let cleaned_tags: Vec<String> = tags
+            .iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let tags_json = serde_json::to_string(&cleaned_tags).unwrap_or_else(|_| "[]".to_string());
+        let coll = collection.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE wallpapers SET tags_json = ?2, collection = ?3 WHERE id = ?1;",
+            params![id.to_string(), tags_json, coll],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Records the last-played Unix timestamp for a wallpaper.
+    pub fn record_played(&self, id: WallpaperId, unix_secs: i64) -> Result<(), LibraryError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE wallpapers SET last_played_at = ?2 WHERE id = ?1;",
+            params![id.to_string(), unix_secs],
+        )?;
+        Ok(())
     }
 
     /// Records initial 10-second peak RAM and CPU benchmark metrics for a wallpaper.

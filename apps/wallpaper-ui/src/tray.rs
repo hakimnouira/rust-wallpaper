@@ -36,6 +36,7 @@ const HOTKEY_NEXT_ID: i32 = 101;
 const HOTKEY_PAUSE_ID: i32 = 102;
 const HOTKEY_MUTE_ID: i32 = 103;
 const HOTKEY_ICONS_ID: i32 = 104;
+const HOTKEY_PROFILE_ID: i32 = 105;
 const MENU_SHOW: usize = 1;
 const MENU_QUIT: usize = 2;
 const MENU_NEXT: usize = 3;
@@ -46,6 +47,7 @@ const MENU_PROFILE_BALANCED: usize = 7;
 const MENU_PROFILE_PERFORMANCE: usize = 8;
 const MENU_TOGGLE_ICONS: usize = 9;
 const MENU_TOGGLE_AUTOSTART: usize = 10;
+const MENU_PROFILE_CUSTOM: usize = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -58,6 +60,7 @@ pub enum TrayAction {
     ToggleDesktopIcons,
     ToggleAutostart,
     SetProfile(PerformanceProfile),
+    CycleProfile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +74,7 @@ struct TraySharedStatus {
     vk_pause: u32,
     vk_mute: u32,
     vk_icons: u32,
+    vk_profile: u32,
 }
 
 impl Default for TraySharedStatus {
@@ -85,6 +89,7 @@ impl Default for TraySharedStatus {
             vk_pause: b'W' as u32,
             vk_mute: b'M' as u32,
             vk_icons: b'H' as u32,
+            vk_profile: b'P' as u32,
         }
     }
 }
@@ -129,12 +134,14 @@ impl TrayIcon {
         hotkey_pause: &str,
         hotkey_mute: &str,
         hotkey_icons: &str,
+        hotkey_profile: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let shared = Arc::new(Mutex::new(TraySharedStatus {
             vk_next: char_to_vk(hotkey_next, b'N'),
             vk_pause: char_to_vk(hotkey_pause, b'W'),
             vk_mute: char_to_vk(hotkey_mute, b'M'),
             vk_icons: char_to_vk(hotkey_icons, b'H'),
+            vk_profile: char_to_vk(hotkey_profile, b'P'),
             ..Default::default()
         }));
 
@@ -191,22 +198,25 @@ impl TrayIcon {
         }
     }
 
-    pub fn update_hotkeys(&self, next: &str, pause: &str, mute: &str, icons: &str) {
+    pub fn update_hotkeys(&self, next: &str, pause: &str, mute: &str, icons: &str, profile: &str) {
         let mut changed = false;
         if let Ok(mut guard) = self.shared.lock() {
             let vk_n = char_to_vk(next, b'N');
             let vk_p = char_to_vk(pause, b'W');
             let vk_m = char_to_vk(mute, b'M');
             let vk_i = char_to_vk(icons, b'H');
+            let vk_prof = char_to_vk(profile, b'P');
             if guard.vk_next != vk_n
                 || guard.vk_pause != vk_p
                 || guard.vk_mute != vk_m
                 || guard.vk_icons != vk_i
+                || guard.vk_profile != vk_prof
             {
                 guard.vk_next = vk_n;
                 guard.vk_pause = vk_p;
                 guard.vk_mute = vk_m;
                 guard.vk_icons = vk_i;
+                guard.vk_profile = vk_prof;
                 changed = true;
             }
         }
@@ -291,6 +301,7 @@ unsafe fn register_hotkeys(hwnd: HWND) {
     let _ = RegisterHotKey(hwnd, HOTKEY_PAUSE_ID, mods, status.vk_pause);
     let _ = RegisterHotKey(hwnd, HOTKEY_MUTE_ID, mods, status.vk_mute);
     let _ = RegisterHotKey(hwnd, HOTKEY_ICONS_ID, mods, status.vk_icons);
+    let _ = RegisterHotKey(hwnd, HOTKEY_PROFILE_ID, mods, status.vk_profile);
 }
 
 unsafe fn unregister_hotkeys(hwnd: HWND) {
@@ -298,6 +309,7 @@ unsafe fn unregister_hotkeys(hwnd: HWND) {
     let _ = UnregisterHotKey(hwnd, HOTKEY_PAUSE_ID);
     let _ = UnregisterHotKey(hwnd, HOTKEY_MUTE_ID);
     let _ = UnregisterHotKey(hwnd, HOTKEY_ICONS_ID);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_PROFILE_ID);
 }
 
 unsafe extern "system" fn tray_window_proc(
@@ -327,6 +339,7 @@ unsafe extern "system" fn tray_window_proc(
                 HOTKEY_PAUSE_ID => notify(TrayAction::TogglePause),
                 HOTKEY_MUTE_ID => notify(TrayAction::ToggleMute),
                 HOTKEY_ICONS_ID => notify(TrayAction::ToggleDesktopIcons),
+                HOTKEY_PROFILE_ID => notify(TrayAction::CycleProfile),
                 _ => {}
             }
             LRESULT(0)
@@ -432,6 +445,17 @@ unsafe fn show_context_menu(hwnd: HWND) {
             MENU_PROFILE_PERFORMANCE,
             w!("Performance (High Uptime)"),
         );
+        let custom_flags = if status.profile == PerformanceProfile::Custom {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(
+            sub,
+            custom_flags,
+            MENU_PROFILE_CUSTOM,
+            w!("Custom (User Tuned)"),
+        );
         let _ = AppendMenuW(
             menu,
             MF_POPUP | MF_STRING,
@@ -483,6 +507,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         MENU_PROFILE_ECO => notify(TrayAction::SetProfile(PerformanceProfile::Eco)),
         MENU_PROFILE_BALANCED => notify(TrayAction::SetProfile(PerformanceProfile::Balanced)),
         MENU_PROFILE_PERFORMANCE => notify(TrayAction::SetProfile(PerformanceProfile::Performance)),
+        MENU_PROFILE_CUSTOM => notify(TrayAction::SetProfile(PerformanceProfile::Custom)),
         _ => {}
     }
 }

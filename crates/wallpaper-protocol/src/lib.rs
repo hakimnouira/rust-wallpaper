@@ -55,6 +55,12 @@ pub enum Command {
     ImportWallpaper {
         path: String,
         title: Option<String>,
+        #[serde(default)]
+        replace_existing: bool,
+    },
+    /// Inspect a candidate file or archive before importing into the library.
+    PreviewImport {
+        path: String,
     },
     RemoveWallpaper {
         wallpaper_id: WallpaperId,
@@ -237,6 +243,24 @@ pub enum Command {
     },
     /// Restore Windows system icons, backed-up shortcuts, and dock/group icons.
     RestoreAllIcons,
+    /// Export portable setup (monitor assignments, playlists, settings, automation rules) as JSON.
+    ExportSetup,
+    /// Restore a portable setup JSON backup on this machine.
+    RestoreSetup {
+        json: String,
+    },
+    /// Query configured automation rules.
+    GetAutomationRules,
+    /// Save and activate automation rules.
+    SaveAutomationRules {
+        rules: Vec<wallpaper_core::AutomationRule>,
+    },
+    /// Update user-assigned tags and collection for a wallpaper.
+    SetWallpaperOrganization {
+        wallpaper_id: WallpaperId,
+        tags: Vec<String>,
+        collection: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,6 +406,10 @@ pub struct DashboardSnapshot {
     pub gpu_vram_budget_mb: Option<u32>,
     #[serde(default)]
     pub profile_comparison: Option<ProfileComparisonResult>,
+    #[serde(default)]
+    pub automation_rules: Vec<wallpaper_core::AutomationRule>,
+    #[serde(default)]
+    pub active_automation_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,6 +523,17 @@ pub enum Response {
         dock_matched: usize,
         groups_matched: usize,
     },
+    SetupExported {
+        json: String,
+    },
+    SetupRestored {
+        playlists_restored: usize,
+        assignments_restored: usize,
+        rules_restored: usize,
+        warnings: Vec<String>,
+    },
+    AutomationRules(Vec<wallpaper_core::AutomationRule>),
+    ImportPreview(wallpaper_core::ImportPreview),
     Accepted,
     Error {
         code: ErrorCode,
@@ -573,6 +612,7 @@ mod tests {
         let import = RequestEnvelope::new(Command::ImportWallpaper {
             path: r"C:\\Wallpapers\\demo.mp4".into(),
             title: Some("Demo".into()),
+            replace_existing: false,
         });
         let encoded = serde_json::to_vec(&import).unwrap();
         let decoded: RequestEnvelope = serde_json::from_slice(&encoded).unwrap();
@@ -752,6 +792,8 @@ mod tests {
             effective_render_scale: 0.70,
             gpu_vram_budget_mb: Some(1024),
             profile_comparison: None,
+            automation_rules: Vec::new(),
+            active_automation_rule: None,
         };
         let resp =
             ResponseEnvelope::new(Uuid::new_v4(), Response::DashboardSnapshot(Box::new(snap)));
@@ -784,5 +826,14 @@ mod tests {
         let c_enc = serde_json::to_vec(&cmp_req).unwrap();
         let c_dec: RequestEnvelope = serde_json::from_slice(&c_enc).unwrap();
         assert_eq!(c_dec, cmp_req);
+
+        let org_req = RequestEnvelope::new(Command::SetWallpaperOrganization {
+            wallpaper_id: WallpaperId::new(),
+            tags: vec!["rain".into(), "4k".into()],
+            collection: Some("Night".into()),
+        });
+        let o_enc = serde_json::to_vec(&org_req).unwrap();
+        let o_dec: RequestEnvelope = serde_json::from_slice(&o_enc).unwrap();
+        assert_eq!(o_dec, org_req);
     }
 }

@@ -1,6 +1,6 @@
 //! Search, filtering, and sorting engine for wallpaper assets.
 
-use crate::{ProcessingStatus, Wallpaper};
+use crate::{ProcessingStatus, Wallpaper, WallpaperKind};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::path::Path;
@@ -11,6 +11,7 @@ use std::path::Path;
 pub enum SortKey {
     #[default]
     DateAdded,
+    RecentlyPlayed,
     Title,
     Resolution,
     Duration,
@@ -18,8 +19,9 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    pub const ALL: [SortKey; 5] = [
+    pub const ALL: [SortKey; 6] = [
         SortKey::DateAdded,
+        SortKey::RecentlyPlayed,
         SortKey::Title,
         SortKey::Resolution,
         SortKey::Duration,
@@ -29,10 +31,58 @@ impl SortKey {
     pub fn label(self) -> &'static str {
         match self {
             Self::DateAdded => "Date Added",
+            Self::RecentlyPlayed => "Recently Played",
             Self::Title => "Name (A-Z)",
             Self::Resolution => "Resolution",
             Self::Duration => "Duration",
             Self::FileSize => "File Size",
+        }
+    }
+}
+
+/// Filter by wallpaper media kind (`Video`, `Image`, `Web`, `Scene`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperKindFilter {
+    #[default]
+    All,
+    Video,
+    Image,
+    Web,
+    Scene,
+}
+
+impl WallpaperKindFilter {
+    pub const ALL: [Self; 5] = [Self::All, Self::Video, Self::Image, Self::Web, Self::Scene];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All Types",
+            Self::Video => "Video",
+            Self::Image => "Image",
+            Self::Web => "Web",
+            Self::Scene => "Scene",
+        }
+    }
+
+    pub fn matches_wallpaper(self, wallpaper: &Wallpaper) -> bool {
+        let is_image = wallpaper
+            .source()
+            .rsplit('.')
+            .next()
+            .map(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "bmp" | "webp" | "gif"
+                )
+            })
+            .unwrap_or(false);
+        match self {
+            Self::All => true,
+            Self::Video => wallpaper.kind == WallpaperKind::Video && !is_image,
+            Self::Image => wallpaper.kind == WallpaperKind::Video && is_image,
+            Self::Web => wallpaper.kind == WallpaperKind::Web,
+            Self::Scene => wallpaper.kind == WallpaperKind::Scene,
         }
     }
 }
@@ -257,6 +307,14 @@ pub struct LibraryQuery {
     pub status: StatusFilter,
     #[serde(default)]
     pub favorites_only: bool,
+    #[serde(default)]
+    pub kind: WallpaperKindFilter,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub collection: Option<String>,
+    #[serde(default)]
+    pub recently_played_only: bool,
 }
 
 impl LibraryQuery {
@@ -268,6 +326,10 @@ impl LibraryQuery {
         self.codec = CodecFilter::All;
         self.status = StatusFilter::All;
         self.favorites_only = false;
+        self.kind = WallpaperKindFilter::All;
+        self.tag = None;
+        self.collection = None;
+        self.recently_played_only = false;
     }
 
     /// Returns `true` if any filter or search query is currently active.
@@ -278,6 +340,10 @@ impl LibraryQuery {
             || self.codec != CodecFilter::All
             || self.status != StatusFilter::All
             || self.favorites_only
+            || self.kind != WallpaperKindFilter::All
+            || self.tag.as_deref().is_some_and(|t| !t.trim().is_empty())
+            || self.collection.as_deref().is_some_and(|c| !c.trim().is_empty())
+            || self.recently_played_only
     }
 
     /// Evaluates whether a wallpaper satisfies the current search and filter criteria.
@@ -290,6 +356,36 @@ impl LibraryQuery {
     fn matches_with_tokens(&self, wallpaper: &Wallpaper, tokens: &[&str]) -> bool {
         if self.favorites_only && !wallpaper.metadata.is_favorite {
             return false;
+        }
+        if !self.kind.matches_wallpaper(wallpaper) {
+            return false;
+        }
+        if self.recently_played_only && wallpaper.metadata.last_played_at.is_none() {
+            return false;
+        }
+        if let Some(ref tag) = self.tag {
+            let t = tag.trim().to_ascii_lowercase();
+            if !t.is_empty()
+                && !wallpaper
+                    .metadata
+                    .tags
+                    .iter()
+                    .any(|wt| wt.to_ascii_lowercase() == t)
+            {
+                return false;
+            }
+        }
+        if let Some(ref coll) = self.collection {
+            let c = coll.trim().to_ascii_lowercase();
+            if !c.is_empty()
+                && wallpaper
+                    .metadata
+                    .collection
+                    .as_deref()
+                    .is_none_or(|wc| wc.to_ascii_lowercase() != c)
+            {
+                return false;
+            }
         }
 
         // 1. Status filter
@@ -335,13 +431,28 @@ impl LibraryQuery {
                 .as_deref()
                 .map(|r| r.to_lowercase())
                 .unwrap_or_default();
+            let collection = wallpaper
+                .metadata
+                .collection
+                .as_deref()
+                .map(|c| c.to_lowercase())
+                .unwrap_or_default();
+            let tags_joined = wallpaper
+                .metadata
+                .tags
+                .iter()
+                .map(|t| t.to_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
 
             for token in tokens {
                 let matches_token = title.contains(token)
                     || filename.contains(token)
                     || codec.contains(token)
                     || resolution.contains(token)
-                    || source.contains(token);
+                    || source.contains(token)
+                    || collection.contains(token)
+                    || tags_joined.contains(token);
 
                 if !matches_token {
                     return false;
@@ -360,6 +471,11 @@ impl LibraryQuery {
                 let time_a = a.metadata.source_mtime.unwrap_or(0);
                 let time_b = b.metadata.source_mtime.unwrap_or(0);
                 time_a.cmp(&time_b)
+            }
+            SortKey::RecentlyPlayed => {
+                let pa = a.metadata.last_played_at.unwrap_or(0);
+                let pb = b.metadata.last_played_at.unwrap_or(0);
+                pa.cmp(&pb)
             }
             SortKey::Title => a.title().to_lowercase().cmp(&b.title().to_lowercase()),
             SortKey::Resolution => {

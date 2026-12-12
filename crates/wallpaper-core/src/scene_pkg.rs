@@ -879,6 +879,12 @@ pub struct SceneUserSettings {
     pub parallax_enabled: bool,
     pub fps_cap: Option<u32>,
     pub render_scale: f32,
+    pub preset_name: String,
+    pub color_tint: [f32; 3],
+    pub brightness: f32,
+    pub saturation: f32,
+    pub contrast: f32,
+    pub bloom_intensity: f32,
 }
 
 impl Default for SceneUserSettings {
@@ -891,11 +897,77 @@ impl Default for SceneUserSettings {
             parallax_enabled: true,
             fps_cap: None,
             render_scale: 1.0,
+            preset_name: "Original".to_string(),
+            color_tint: [1.0, 1.0, 1.0],
+            brightness: 1.0,
+            saturation: 1.0,
+            contrast: 1.0,
+            bloom_intensity: 0.0,
         }
     }
 }
 
 impl SceneUserSettings {
+    pub const PRESETS: [&'static str; 5] = [
+        "Original",
+        "Cinematic Warm",
+        "Cyberpunk Neon",
+        "Calm Night",
+        "High Contrast",
+    ];
+
+    pub fn apply_preset(&mut self, name: &str) {
+        self.preset_name = name.to_string();
+        match name {
+            "Cinematic Warm" => {
+                self.color_tint = [1.08, 0.98, 0.88];
+                self.brightness = 1.02;
+                self.saturation = 1.12;
+                self.contrast = 1.08;
+                self.bloom_intensity = 0.20;
+                self.effect_speed = 0.90;
+                self.effect_intensity = 1.05;
+            }
+            "Cyberpunk Neon" => {
+                self.color_tint = [0.95, 0.90, 1.15];
+                self.brightness = 1.04;
+                self.saturation = 1.35;
+                self.contrast = 1.16;
+                self.bloom_intensity = 0.55;
+                self.effect_speed = 1.25;
+                self.effect_intensity = 1.30;
+            }
+            "Calm Night" => {
+                self.color_tint = [0.85, 0.92, 1.08];
+                self.brightness = 0.82;
+                self.saturation = 0.85;
+                self.contrast = 0.98;
+                self.bloom_intensity = 0.10;
+                self.effect_speed = 0.65;
+                self.effect_intensity = 0.75;
+            }
+            "High Contrast" => {
+                self.color_tint = [1.0, 1.0, 1.0];
+                self.brightness = 1.02;
+                self.saturation = 1.15;
+                self.contrast = 1.28;
+                self.bloom_intensity = 0.15;
+                self.effect_speed = 1.0;
+                self.effect_intensity = 1.15;
+            }
+            _ => {
+                self.preset_name = "Original".to_string();
+                self.color_tint = [1.0, 1.0, 1.0];
+                self.brightness = 1.0;
+                self.saturation = 1.0;
+                self.contrast = 1.0;
+                self.bloom_intensity = 0.0;
+                self.effect_speed = 1.0;
+                self.effect_intensity = 1.0;
+            }
+        }
+    }
+
     pub fn settings_path(scene_dir: &Path) -> PathBuf {
         scene_dir.join("scene_settings.json")
     }
@@ -908,6 +980,15 @@ impl SceneUserSettings {
         s.effect_speed = s.effect_speed.clamp(0.1, 3.0);
         s.effect_intensity = s.effect_intensity.clamp(0.0, 2.5);
         s.render_scale = s.render_scale.clamp(0.5, 1.0);
+        s.color_tint = [
+            s.color_tint[0].clamp(0.4, 1.6),
+            s.color_tint[1].clamp(0.4, 1.6),
+            s.color_tint[2].clamp(0.4, 1.6),
+        ];
+        s.brightness = s.brightness.clamp(0.4, 1.6);
+        s.saturation = s.saturation.clamp(0.0, 2.0);
+        s.contrast = s.contrast.clamp(0.5, 1.8);
+        s.bloom_intensity = s.bloom_intensity.clamp(0.0, 1.5);
         s
     }
 

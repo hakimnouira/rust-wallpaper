@@ -16,6 +16,26 @@ const ROTATION_PLAYLIST_KEY: &str = "rotation.active_playlist_id";
 const ROTATION_AUTO_ENABLED_KEY: &str = "rotation.auto_cycle_enabled";
 const ROTATION_AUTO_INTERVAL_KEY: &str = "rotation.auto_cycle_interval_secs";
 const ROTATION_AUTO_SHUFFLE_KEY: &str = "rotation.auto_cycle_shuffle";
+const AUTOMATION_RULES_KEY: &str = "automation.rules_json";
+
+pub(super) fn load_automation_rules(library: &WallpaperLibrary) -> Vec<wallpaper_core::AutomationRule> {
+    library
+        .get_setting(AUTOMATION_RULES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_automation_rules(
+    library: &WallpaperLibrary,
+    rules: &[wallpaper_core::AutomationRule],
+) -> Result<(), String> {
+    let json = serde_json::to_string(rules).map_err(|e| e.to_string())?;
+    library
+        .set_setting(AUTOMATION_RULES_KEY, &json)
+        .map_err(|e| e.to_string())
+}
 
 fn load_bool(library: &WallpaperLibrary, key: &str, default: bool) -> bool {
     match library.get_setting(key) {
@@ -385,6 +405,8 @@ pub(super) struct DaemonCache {
     pub adaptive_per_monitor: std::collections::HashMap<String, AdaptiveStatusSnapshot>,
     pub active_comparison: Option<ActiveProfileComparison>,
     pub last_comparison: Option<wallpaper_protocol::ProfileComparisonResult>,
+    pub automation_rules: Vec<wallpaper_core::AutomationRule>,
+    pub active_automation_rule: Option<String>,
 }
 
 impl DaemonCache {
@@ -404,6 +426,7 @@ impl DaemonCache {
             .filter(|&v| v >= 10)
             .unwrap_or(900);
         let auto_cycle_shuffle = load_bool(library, ROTATION_AUTO_SHUFFLE_KEY, true);
+        let automation_rules = load_automation_rules(library);
 
         Self {
             monitors: Vec::new(),
@@ -428,6 +451,8 @@ impl DaemonCache {
             adaptive_per_monitor: std::collections::HashMap::new(),
             active_comparison: None,
             last_comparison: None,
+            automation_rules,
+            active_automation_rule: None,
         }
     }
 
@@ -678,6 +703,11 @@ fn apply_wallpaper_by_id(
         runtime.runtime.set_user_paused(Some(device), false);
     }
     runtime.reconcile(manager, now);
+    let unix_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let _ = library.record_played(wallpaper_id, unix_now);
     if let Some(target_dev) = targets.first() {
         *active_benchmark = Some(ActiveBenchmark {
             wallpaper_id,
@@ -930,8 +960,30 @@ pub(super) fn dispatch_ipc(
             Ok(items) => Response::MonitorList(items),
             Err(error) => return failure(ErrorCode::RuntimeFailure, error),
         },
-        Command::ImportWallpaper { path, title } => {
+        Command::PreviewImport { path } => {
+            let existing = cache.wallpapers_or_refresh(library).unwrap_or_default();
+            match wallpaper_core::inspect_import_candidate(std::path::Path::new(&path), &existing) {
+                Ok(preview) => Response::ImportPreview(preview),
+                Err(err) => return failure(ErrorCode::InvalidRequest, err),
+            }
+        }
+        Command::ImportWallpaper {
+            path,
+            title,
+            replace_existing,
+        } => {
             cache.invalidate_library();
+            if replace_existing {
+                if let Ok(existing) = library.list() {
+                    if let Ok(preview) =
+                        wallpaper_core::inspect_import_candidate(std::path::Path::new(&path), &existing)
+                    {
+                        if let Some(dup_id) = preview.duplicate_wallpaper_id {
+                            let _ = library.delete(dup_id);
+                        }
+                    }
+                }
+            }
             let _import_guard = wallpaper_core::storage_cleanup::ActivePathGuard::global(&path);
             let mut _extracted_guard = None;
             let mut import_path = path.clone();
@@ -1632,6 +1684,8 @@ pub(super) fn dispatch_ipc(
                 },
                 gpu_vram_budget_mb: ext_perf.gpu_vram_budget_mb,
                 profile_comparison: cache.last_comparison.clone(),
+                automation_rules: cache.automation_rules.clone(),
+                active_automation_rule: cache.active_automation_rule.clone(),
             }))
         }
         Command::SetFavorite {
@@ -1995,6 +2049,219 @@ pub(super) fn dispatch_ipc(
             let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
             desktop_shell.sync(widgets_config, &stats_snapshot, false);
             Response::Accepted
+        }
+        Command::ExportSetup => {
+            let wallpapers = cache.wallpapers_or_refresh(library).unwrap_or_default();
+            let playlists = cache.playlists_or_refresh(library).unwrap_or_default();
+            let ext_perf = load_extended_performance_settings(library);
+            let portable_pls = wallpaper_core::to_portable_playlists(&playlists, &wallpapers);
+            let active_playlist_name = cache.active_playlist_id.as_deref().and_then(|aid| {
+                playlists
+                    .iter()
+                    .find(|p| p.id == aid)
+                    .map(|p| p.name.clone())
+            });
+            let mut monitor_assignments = Vec::new();
+            for dev in known {
+                if let Some(desc) = runtime.lifecycle.registry().descriptor_for_device(dev) {
+                    if let Some((assign, _)) = runtime.lifecycle.registry().desired(&desc.id) {
+                        let src_str = assign.video_path.to_string_lossy();
+                        let matched_wp = wallpapers.iter().find(|w| w.source() == src_str);
+                        monitor_assignments.push(wallpaper_core::PortableMonitorAssignment {
+                            monitor: dev.clone(),
+                            wallpaper_title: matched_wp
+                                .map(|w| w.title().to_string())
+                                .unwrap_or_default(),
+                            wallpaper_filename: wallpaper_core::portable_filename(&src_str),
+                            mute: assign.config.mute,
+                            volume: assign.config.volume,
+                            playback_speed_pct: assign.config.playback_speed_pct,
+                        });
+                    }
+                }
+            }
+            let backup = wallpaper_core::SetupBackup {
+                schema_version: wallpaper_core::SETUP_BACKUP_SCHEMA_VERSION,
+                profile: runtime.runtime.policy().profile,
+                playback_settings: runtime.runtime.playback_settings(),
+                target_fps: ext_perf.target_fps,
+                ram_budget_mb: ext_perf.ram_budget_mb,
+                total_ram_budget_mb: ext_perf.total_ram_budget_mb,
+                gpu_vram_budget_mb: ext_perf.gpu_vram_budget_mb,
+                quality: ext_perf.quality,
+                scene_render_scale: ext_perf.scene_render_scale,
+                auto_cycle_enabled: cache.auto_cycle_enabled,
+                auto_cycle_interval_secs: cache.auto_cycle_interval_secs,
+                auto_cycle_shuffle: cache.auto_cycle_shuffle,
+                active_playlist_name,
+                playlists: portable_pls,
+                monitor_assignments,
+                automation_rules: cache.automation_rules.clone(),
+            };
+            match serde_json::to_string_pretty(&backup) {
+                Ok(json) => Response::SetupExported { json },
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            }
+        }
+        Command::RestoreSetup { json } => {
+            let backup: wallpaper_core::SetupBackup = match serde_json::from_str(&json) {
+                Ok(b) => b,
+                Err(err) => {
+                    return failure(ErrorCode::InvalidRequest, format!("Invalid setup JSON: {err}"))
+                }
+            };
+            let mut warnings = Vec::new();
+            let wallpapers = cache.wallpapers_or_refresh(library).unwrap_or_default();
+
+            persist_playback_settings(library, backup.playback_settings);
+            runtime.runtime.set_playback_settings(backup.playback_settings);
+            runtime.runtime.set_profile(backup.profile);
+            let _ = library.set_setting(
+                "performance_profile",
+                match backup.profile {
+                    PerformanceProfile::Eco => "eco",
+                    PerformanceProfile::Balanced => "balanced",
+                    PerformanceProfile::Performance => "performance",
+                    PerformanceProfile::Custom => "custom",
+                },
+            );
+            let _ = library.set_setting(
+                "target_fps",
+                &backup.target_fps.map(|v| v.to_string()).unwrap_or_default(),
+            );
+            let _ = library.set_setting(
+                "ram_budget_mb",
+                &backup.ram_budget_mb.map(|v| v.to_string()).unwrap_or_default(),
+            );
+            let _ = library.set_setting(
+                TOTAL_RAM_BUDGET_KEY,
+                &backup
+                    .total_ram_budget_mb
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            );
+            let _ = library.set_setting(
+                GPU_VRAM_BUDGET_KEY,
+                &backup
+                    .gpu_vram_budget_mb
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            );
+            let _ = library.set_setting("quality", backup.quality.as_str());
+            let _ = library.set_setting(
+                SCENE_RENDER_SCALE_KEY,
+                &backup
+                    .scene_render_scale
+                    .map(|s| format!("{:.2}", s.clamp(0.5, 1.0)))
+                    .unwrap_or_default(),
+            );
+
+            let mut playlists_restored = 0usize;
+            let mut restored_active_pl_id: Option<String> = None;
+            for ppl in &backup.playlists {
+                let mut item_ids = Vec::new();
+                for (t, f) in ppl.item_titles.iter().zip(ppl.item_filenames.iter()) {
+                    if let Some(id) = wallpaper_core::match_portable_wallpaper(t, f, &wallpapers) {
+                        item_ids.push(id);
+                    } else {
+                        warnings.push(format!("Playlist '{}' skipped missing item '{t}' ({f})", ppl.name));
+                    }
+                }
+                let mut pl = wallpaper_core::WallpaperPlaylist::new(
+                    ppl.name.clone(),
+                    item_ids,
+                    ppl.interval_secs.max(10),
+                    ppl.shuffle,
+                );
+                pl.time_slot = ppl.schedule_slot;
+                if backup.active_playlist_name.as_deref() == Some(ppl.name.as_str()) {
+                    restored_active_pl_id = Some(pl.id.clone());
+                }
+                if library.save_playlist(&pl).is_ok() {
+                    playlists_restored += 1;
+                }
+            }
+            cache.auto_cycle_enabled = backup.auto_cycle_enabled;
+            cache.auto_cycle_interval_secs = backup.auto_cycle_interval_secs.max(10);
+            cache.auto_cycle_shuffle = backup.auto_cycle_shuffle;
+            cache.active_playlist_id = restored_active_pl_id;
+            cache.invalidate_library();
+
+            let rules_restored = backup.automation_rules.len();
+            if save_automation_rules(library, &backup.automation_rules).is_ok() {
+                cache.automation_rules = backup.automation_rules;
+            }
+
+            let mut assignments_restored = 0usize;
+            for ma in &backup.monitor_assignments {
+                if let Some(target_dev) = resolve_device(&ma.monitor, known) {
+                    if let Some(wp_id) = wallpaper_core::match_portable_wallpaper(
+                        &ma.wallpaper_title,
+                        &ma.wallpaper_filename,
+                        &wallpapers,
+                    ) {
+                        if let Some(wp) = wallpapers.iter().find(|w| w.id == wp_id) {
+                            let mut cfg = wp.config.clone();
+                            cfg.mute = ma.mute;
+                            cfg.volume = ma.volume;
+                            cfg.playback_speed_pct = ma.playback_speed_pct.clamp(25, 200);
+                            if runtime
+                                .assign_user(
+                                    &target_dev,
+                                    Assignment {
+                                        video_path: PathBuf::from(wp.source()),
+                                        config: cfg,
+                                    },
+                                    manager,
+                                    now,
+                                )
+                                .is_ok()
+                            {
+                                assignments_restored += 1;
+                            }
+                        }
+                    } else {
+                        warnings.push(format!(
+                            "Monitor {} skipped missing wallpaper '{}' ({})",
+                            ma.monitor, ma.wallpaper_title, ma.wallpaper_filename
+                        ));
+                    }
+                } else {
+                    warnings.push(format!("Monitor {} is not connected", ma.monitor));
+                }
+            }
+
+            Response::SetupRestored {
+                playlists_restored,
+                assignments_restored,
+                rules_restored,
+                warnings,
+            }
+        }
+        Command::GetAutomationRules => Response::AutomationRules(cache.automation_rules.clone()),
+        Command::SaveAutomationRules { rules } => {
+            if let Err(err) = save_automation_rules(library, &rules) {
+                return failure(ErrorCode::Internal, err);
+            }
+            cache.automation_rules = rules;
+            Response::AutomationRules(cache.automation_rules.clone())
+        }
+        Command::SetWallpaperOrganization {
+            wallpaper_id,
+            tags,
+            collection,
+        } => {
+            cache.invalidate_library();
+            match library.update_organization(wallpaper_id, &tags, collection.as_deref()) {
+                Ok(true) => Response::Accepted,
+                Ok(false) => {
+                    return failure(
+                        ErrorCode::NotFound,
+                        format!("wallpaper {wallpaper_id} was not found"),
+                    )
+                }
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            }
         }
     };
 

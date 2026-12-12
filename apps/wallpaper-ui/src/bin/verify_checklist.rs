@@ -137,6 +137,7 @@ async fn async_main() {
     let import_req = RequestEnvelope::new(Command::ImportWallpaper {
         path: temp_video.display().to_string(),
         title: Some(import_title.to_string()),
+        replace_existing: false,
     });
     let import_resp = client
         .request(&import_req)

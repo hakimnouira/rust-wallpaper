@@ -67,6 +67,11 @@ mod desktop {
         effective_render_scale: f32,
         gpu_vram_budget_mb: Option<u32>,
         profile_comparison: Option<wallpaper_protocol::ProfileComparisonResult>,
+        automation_rules: Vec<wallpaper_core::AutomationRule>,
+        active_automation_rule: Option<String>,
+        exported_setup_json: Option<String>,
+        pending_import_preview: Option<wallpaper_core::ImportPreview>,
+        setup_restore_notice: Option<String>,
         last_cleanup_notice: Option<String>,
         last_updated: Option<Instant>,
     }
@@ -320,6 +325,10 @@ mod desktop {
         pub(crate) hotkey_pause_char: String,
         pub(crate) hotkey_mute_char: String,
         pub(crate) hotkey_icons_char: String,
+        pub(crate) hotkey_profile_char: String,
+        pub(crate) org_tags_draft: String,
+        pub(crate) org_collection_draft: String,
+        pub(crate) org_editing_id: Option<WallpaperId>,
         pub(crate) browse_category: browse::BrowseCategory,
         pub(crate) browse_use_isolated: bool,
         pub(crate) compare_wallpaper_id: Option<WallpaperId>,
@@ -494,6 +503,10 @@ mod desktop {
                 hotkey_pause_char: prefs.hotkey_pause_char,
                 hotkey_mute_char: prefs.hotkey_mute_char,
                 hotkey_icons_char: prefs.hotkey_icons_char,
+                hotkey_profile_char: prefs.hotkey_profile_char,
+                org_tags_draft: String::new(),
+                org_collection_draft: String::new(),
+                org_editing_id: None,
                 browse_category: browse::BrowseCategory::All,
                 browse_use_isolated: false,
                 compare_wallpaper_id: None,
@@ -607,6 +620,7 @@ mod desktop {
                 hotkey_pause_char: self.hotkey_pause_char.clone(),
                 hotkey_mute_char: self.hotkey_mute_char.clone(),
                 hotkey_icons_char: self.hotkey_icons_char.clone(),
+                hotkey_profile_char: self.hotkey_profile_char.clone(),
                 view_mode_list: self.view_mode == ViewMode::List,
                 thumb_scale: match self.thumb_scale {
                     ThumbnailScale::Small => 0,
@@ -1102,6 +1116,24 @@ mod desktop {
                             &format!("Performance profile switched to {profile:?}"),
                         );
                     }
+                    crate::tray::TrayAction::CycleProfile => {
+                        let current = self
+                            .snapshot
+                            .lock()
+                            .ok()
+                            .map(|s| s.profile)
+                            .unwrap_or_default();
+                        let next = match current {
+                            PerformanceProfile::Eco => PerformanceProfile::Balanced,
+                            PerformanceProfile::Balanced => PerformanceProfile::Performance,
+                            PerformanceProfile::Performance => PerformanceProfile::Custom,
+                            PerformanceProfile::Custom => PerformanceProfile::Eco,
+                        };
+                        self.send(
+                            Command::SetProfile { profile: next },
+                            &format!("Performance profile switched to {next:?}"),
+                        );
+                    }
                     crate::tray::TrayAction::Quit => {
                         if !self.quitting {
                             self.quitting = true;
@@ -1151,6 +1183,7 @@ mod desktop {
                             Command::ImportWallpaper {
                                 path: path.to_string_lossy().to_string(),
                                 title: Some(title),
+                                replace_existing: false,
                             },
                             "Downloaded wallpaper imported to library",
                         );
@@ -1231,6 +1264,7 @@ mod desktop {
                             let _ = self.commands.send(Command::ImportWallpaper {
                                 path: path_str.clone(),
                                 title: None,
+                                replace_existing: false,
                             });
                             last_imported_path = Some(path_str);
                             imported += 1;
@@ -1531,35 +1565,33 @@ mod desktop {
                             {
                                 if let Some(paths) = rfd::FileDialog::new()
                                     .add_filter(
-                                        "Media & Web Wallpapers",
+                                        "Media, Web & ZIP Wallpapers",
                                         &[
                                             "mp4", "webm", "mkv", "mov", "gif", "jpg", "jpeg",
-                                            "png", "webp", "bmp", "html", "htm",
+                                            "png", "webp", "bmp", "html", "htm", "zip",
                                         ],
                                     )
                                     .pick_files()
                                 {
                                     let count = paths.len();
-                                    let mut single_path: Option<String> = None;
-                                    for p in paths {
-                                        let path_str = p.display().to_string();
-                                        let _ = self.commands.send(Command::ImportWallpaper {
-                                            path: path_str.clone(),
-                                            title: None,
+                                    if count == 1 {
+                                        let path_str = paths[0].display().to_string();
+                                        let _ = self.commands.send(Command::PreviewImport {
+                                            path: path_str,
                                         });
-                                        if count == 1 {
-                                            single_path = Some(path_str);
+                                        self.notice = "Inspecting wallpaper before import…".into();
+                                        self.page = Page::Library;
+                                    } else if count > 1 {
+                                        for p in paths {
+                                            let path_str = p.display().to_string();
+                                            let _ = self.commands.send(Command::ImportWallpaper {
+                                                path: path_str,
+                                                title: None,
+                                                replace_existing: false,
+                                            });
                                         }
-                                    }
-                                    if count > 0 {
-                                        if count == 1 {
-                                            self.pending_apply_source = single_path;
-                                            self.notice =
-                                                "Importing and applying wallpaper…".into();
-                                        } else {
-                                            self.notice =
-                                                format!("Queued {count} wallpapers for import…");
-                                        }
+                                        self.notice =
+                                            format!("Queued {count} wallpapers for import…");
                                         self.page = Page::Library;
                                     }
                                 }
@@ -1691,15 +1723,46 @@ mod desktop {
                         ui.small(left_msg);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.small(format!(
-                                "Alt+{} Next  ·  Alt+{} Pause  ·  Alt+{} Mute  ·  Alt+{} Icons  ·  Ctrl+K Search",
+                                "Alt+{} Next  ·  Alt+{} Pause  ·  Alt+{} Mute  ·  Alt+{} Icons  ·  Alt+{} Profile  ·  Ctrl+K Search",
                                 self.hotkey_next_char,
                                 self.hotkey_pause_char,
                                 self.hotkey_mute_char,
                                 self.hotkey_icons_char,
+                                self.hotkey_profile_char,
                             ));
                         });
                     });
                 });
+
+            if let Some(json) = snapshot.exported_setup_json.clone() {
+                if let Ok(mut state) = self.snapshot.lock() {
+                    let mut next = (**state).clone();
+                    next.exported_setup_json = None;
+                    *state = Arc::new(next);
+                }
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("rustwallpaper-setup.json")
+                    .add_filter("Setup Backup JSON", &["json"])
+                    .save_file()
+                {
+                    match std::fs::write(&path, json.as_bytes()) {
+                        Ok(()) => {
+                            self.notice = format!("Setup exported to {}", path.display());
+                        }
+                        Err(err) => {
+                            self.notice = format!("Failed to write setup export: {err}");
+                        }
+                    }
+                }
+            }
+            if let Some(msg) = snapshot.setup_restore_notice.clone() {
+                if let Ok(mut state) = self.snapshot.lock() {
+                    let mut next = (**state).clone();
+                    next.setup_restore_notice = None;
+                    *state = Arc::new(next);
+                }
+                self.notice = msg;
+            }
 
             // Keep GPU texture memory bounded and retain only thumbnails used by this frame.
             self.prune_texture_cache();
@@ -1939,6 +2002,45 @@ mod desktop {
                                             *state = Arc::new(next);
                                         }
                                     }
+                                    Ok(Response::SetupExported { json }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.exported_setup_json = Some(json);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::SetupRestored {
+                                        playlists_restored,
+                                        assignments_restored,
+                                        rules_restored,
+                                        warnings,
+                                    }) => {
+                                        let mut msg = format!(
+                                            "Restored {playlists_restored} playlists, {assignments_restored} monitor assignments, {rules_restored} automation rules."
+                                        );
+                                        if !warnings.is_empty() {
+                                            msg.push_str(&format!(" ({} warnings)", warnings.len()));
+                                        }
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(msg);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::AutomationRules(rules)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.automation_rules = rules;
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::ImportPreview(preview)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.pending_import_preview = Some(preview);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
                                     Ok(_) => {}
                                     Err(error) => {
                                         if let Ok(mut state) = snapshot.lock() {
@@ -2008,6 +2110,20 @@ mod desktop {
                                             effective_render_scale: dash.effective_render_scale,
                                             gpu_vram_budget_mb: dash.gpu_vram_budget_mb,
                                             profile_comparison: dash.profile_comparison,
+                                            automation_rules: dash.automation_rules,
+                                            active_automation_rule: dash.active_automation_rule,
+                                            exported_setup_json: snapshot
+                                                .lock()
+                                                .ok()
+                                                .and_then(|s| s.exported_setup_json.clone()),
+                                            pending_import_preview: snapshot
+                                                .lock()
+                                                .ok()
+                                                .and_then(|s| s.pending_import_preview.clone()),
+                                            setup_restore_notice: snapshot
+                                                .lock()
+                                                .ok()
+                                                .and_then(|s| s.setup_restore_notice.clone()),
                                             last_cleanup_notice: snapshot
                                                 .lock()
                                                 .ok()
@@ -2041,6 +2157,45 @@ mod desktop {
                                         if let Ok(mut state) = snapshot.lock() {
                                             let mut next = (**state).clone();
                                             next.last_cleanup_notice = Some(msg);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::SetupExported { json }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.exported_setup_json = Some(json);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::SetupRestored {
+                                        playlists_restored,
+                                        assignments_restored,
+                                        rules_restored,
+                                        warnings,
+                                    }) => {
+                                        let mut msg = format!(
+                                            "Restored {playlists_restored} playlists, {assignments_restored} monitor assignments, {rules_restored} automation rules."
+                                        );
+                                        if !warnings.is_empty() {
+                                            msg.push_str(&format!(" ({} warnings)", warnings.len()));
+                                        }
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(msg);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::AutomationRules(rules)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.automation_rules = rules;
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::ImportPreview(preview)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.pending_import_preview = Some(preview);
                                             *state = Arc::new(next);
                                         }
                                     }
@@ -2195,6 +2350,7 @@ mod desktop {
                         &prefs.hotkey_pause_char,
                         &prefs.hotkey_mute_char,
                         &prefs.hotkey_icons_char,
+                        &prefs.hotkey_profile_char,
                     )
                     .map_err(|error| {
                         tracing::warn!(%error, "Could not create notification-area icon");

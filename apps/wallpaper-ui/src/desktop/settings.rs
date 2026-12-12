@@ -1025,6 +1025,23 @@ impl DesktopApp {
                     self.hotkey_icons_char = "H".into();
                     hotkeys_changed = true;
                 }
+                ui.add_space(12.0);
+
+                ui.label("Cycle Profile:");
+                ui.label("Alt +");
+                let profile_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.hotkey_profile_char).desired_width(24.0),
+                );
+                if profile_resp.changed() {
+                    sanitize_hotkey_input(&mut self.hotkey_profile_char);
+                    if !self.hotkey_profile_char.is_empty() {
+                        hotkeys_changed = true;
+                    }
+                }
+                if profile_resp.lost_focus() && self.hotkey_profile_char.is_empty() {
+                    self.hotkey_profile_char = "P".into();
+                    hotkeys_changed = true;
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Reset to Defaults").clicked() {
@@ -1032,6 +1049,7 @@ impl DesktopApp {
                         self.hotkey_pause_char = "W".into();
                         self.hotkey_mute_char = "M".into();
                         self.hotkey_icons_char = "H".into();
+                        self.hotkey_profile_char = "P".into();
                         hotkeys_changed = true;
                     }
                 });
@@ -1044,6 +1062,7 @@ impl DesktopApp {
                             &self.hotkey_pause_char,
                             &self.hotkey_mute_char,
                             &self.hotkey_icons_char,
+                            &self.hotkey_profile_char,
                         );
                     }
                     self.notice = "Global hotkeys updated & saved.".into();
@@ -1156,6 +1175,198 @@ impl DesktopApp {
                     restore_on_exit: restore_exit,
                 },
                 "Updated desktop icon policy…",
+            );
+        }
+
+        ui.separator();
+        ui.label("Backup & Restore Setup");
+        ui.small("Export monitor assignments, playlists, playback settings, and automation rules (credentials and machine-specific paths are excluded).");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("Export Setup…").clicked() {
+                self.send(Command::ExportSetup, "Generating portable setup backup…");
+            }
+            if ui.button("Restore Setup…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Setup Backup JSON", &["json"])
+                    .pick_file()
+                {
+                    match std::fs::read_to_string(&path) {
+                        Ok(json) => {
+                            self.send(
+                                Command::RestoreSetup { json },
+                                "Restoring setup from backup…",
+                            );
+                        }
+                        Err(err) => {
+                            self.notice = format!("Failed to read setup backup: {err}");
+                        }
+                    }
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label("Flexible Automation Rules");
+        ui.small("Automatically switch profiles or playlists by time window or power state, with cooldown protection.");
+        ui.add_space(4.0);
+        if let Some(ref active) = snapshot.active_automation_rule {
+            egui::Frame::none()
+                .fill(egui::Color32::from_rgb(28, 42, 34))
+                .rounding(6.0)
+                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(130, 225, 160),
+                            format!("Active rule: {active}"),
+                        );
+                    });
+                });
+            ui.add_space(4.0);
+        }
+
+        let mut rules = snapshot.automation_rules.clone();
+        let mut rules_dirty = false;
+        let next_id = |prefix: &str, existing: &[wallpaper_core::AutomationRule]| -> String {
+            let mut idx = existing.len() + 1;
+            loop {
+                let candidate = format!("{prefix}-{idx}");
+                if !existing.iter().any(|r| r.id == candidate) {
+                    return candidate;
+                }
+                idx += 1;
+            }
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("+ Evening Eco (21:00–07:00)").clicked() {
+                let id = next_id("evening-eco", &rules);
+                rules.push(wallpaper_core::AutomationRule {
+                    id,
+                    name: "Evening Eco".into(),
+                    enabled: true,
+                    trigger: wallpaper_core::AutomationTrigger::TimeWindow {
+                        start_hour: 21,
+                        end_hour: 7,
+                    },
+                    action: wallpaper_core::AutomationAction::SetProfile {
+                        profile: PerformanceProfile::Eco,
+                    },
+                    cooldown_secs: 300,
+                });
+                rules_dirty = true;
+            }
+            if ui.small_button("+ Battery Saver").clicked() {
+                let id = next_id("battery-eco", &rules);
+                rules.push(wallpaper_core::AutomationRule {
+                    id,
+                    name: "Quiet on Battery".into(),
+                    enabled: true,
+                    trigger: wallpaper_core::AutomationTrigger::OnBattery,
+                    action: wallpaper_core::AutomationAction::SetProfile {
+                        profile: PerformanceProfile::Eco,
+                    },
+                    cooldown_secs: 60,
+                });
+                rules_dirty = true;
+            }
+            if ui.small_button("+ AC Performance").clicked() {
+                let id = next_id("ac-perf", &rules);
+                rules.push(wallpaper_core::AutomationRule {
+                    id,
+                    name: "Performance on AC".into(),
+                    enabled: true,
+                    trigger: wallpaper_core::AutomationTrigger::OnAcPower,
+                    action: wallpaper_core::AutomationAction::SetProfile {
+                        profile: PerformanceProfile::Performance,
+                    },
+                    cooldown_secs: 60,
+                });
+                rules_dirty = true;
+            }
+            if ui.small_button("+ Morning Balanced (07:00–12:00)").clicked() {
+                let id = next_id("morning-bal", &rules);
+                rules.push(wallpaper_core::AutomationRule {
+                    id,
+                    name: "Morning Balanced".into(),
+                    enabled: true,
+                    trigger: wallpaper_core::AutomationTrigger::TimeWindow {
+                        start_hour: 7,
+                        end_hour: 12,
+                    },
+                    action: wallpaper_core::AutomationAction::SetProfile {
+                        profile: PerformanceProfile::Balanced,
+                    },
+                    cooldown_secs: 300,
+                });
+                rules_dirty = true;
+            }
+        });
+
+        let mut delete_idx: Option<usize> = None;
+        for (idx, rule) in rules.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut rule.enabled, &rule.name).changed() {
+                    rules_dirty = true;
+                }
+                let trigger_desc = match &rule.trigger {
+                    wallpaper_core::AutomationTrigger::TimeWindow {
+                        start_hour,
+                        end_hour,
+                    } => format!("{start_hour:02}:00–{end_hour:02}:00"),
+                    wallpaper_core::AutomationTrigger::OnBattery => "On Battery".into(),
+                    wallpaper_core::AutomationTrigger::OnAcPower => "On AC Power".into(),
+                };
+                let action_desc = match &rule.action {
+                    wallpaper_core::AutomationAction::SetProfile { profile } => {
+                        format!("Profile -> {profile:?}")
+                    }
+                    wallpaper_core::AutomationAction::ApplyPlaylist {
+                        playlist_id,
+                        monitor,
+                    } => format!(
+                        "Playlist {playlist_id}{}",
+                        monitor
+                            .as_ref()
+                            .map(|m| format!(" on {m}"))
+                            .unwrap_or_default()
+                    ),
+                    wallpaper_core::AutomationAction::QuietMode { mute, target_fps } => {
+                        format!(
+                            "Quiet Mode (mute={mute}{})",
+                            target_fps
+                                .map(|f| format!(", {f} fps"))
+                                .unwrap_or_default()
+                        )
+                    }
+                };
+                ui.small(format!("{trigger_desc}  |  {action_desc}"));
+                ui.label("Cooldown:");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut rule.cooldown_secs)
+                            .range(10..=86_400)
+                            .speed(10.0)
+                            .suffix("s"),
+                    )
+                    .changed()
+                {
+                    rules_dirty = true;
+                }
+                if ui.small_button("Delete").clicked() {
+                    delete_idx = Some(idx);
+                }
+            });
+        }
+        if let Some(idx) = delete_idx {
+            rules.remove(idx);
+            rules_dirty = true;
+        }
+        if rules_dirty {
+            self.send(
+                Command::SaveAutomationRules { rules },
+                "Saved automation rules.",
             );
         }
 

@@ -1631,6 +1631,17 @@ fn run_gl_render_loop(
                     gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 }
 
+                let bloom_boost = if obj.blending == "additive" {
+                    1.0 + settings.bloom_intensity
+                } else {
+                    1.0
+                };
+                let eff_color = [
+                    obj.color[0] * settings.color_tint[0] * settings.brightness * bloom_boost,
+                    obj.color[1] * settings.color_tint[1] * settings.brightness * bloom_boost,
+                    obj.color[2] * settings.color_tint[2] * settings.brightness * bloom_boost,
+                ];
+
                 if obj.kind == "image" {
                     let Some(tex_rel) = &obj.texture else {
                         continue;
@@ -1736,7 +1747,7 @@ fn run_gl_render_loop(
                             gl.uniform_2_f32(Some(&loc), res[0] as f32, res[1] as f32);
                         }
                         if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_color") {
-                            gl.uniform_3_f32(Some(&loc), obj.color[0], obj.color[1], obj.color[2]);
+                            gl.uniform_3_f32(Some(&loc), eff_color[0], eff_color[1], eff_color[2]);
                         }
                         if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_alpha") {
                             gl.uniform_1_f32(Some(&loc), obj.alpha);
@@ -1767,7 +1778,7 @@ fn run_gl_render_loop(
                             gl.uniform_1_i32(Some(&loc), 0);
                         }
                         if let Some(loc) = gl.get_uniform_location(prog, "u_color") {
-                            gl.uniform_3_f32(Some(&loc), obj.color[0], obj.color[1], obj.color[2]);
+                            gl.uniform_3_f32(Some(&loc), eff_color[0], eff_color[1], eff_color[2]);
                         }
                         if let Some(loc) = gl.get_uniform_location(prog, "u_alpha") {
                             gl.uniform_1_f32(Some(&loc), obj.alpha);
@@ -1812,7 +1823,7 @@ fn run_gl_render_loop(
                             gl.uniform_1_i32(Some(&loc), 0);
                         }
                         if let Some(loc) = gl.get_uniform_location(shaders.quad, "u_color") {
-                            gl.uniform_3_f32(Some(&loc), obj.color[0], obj.color[1], obj.color[2]);
+                            gl.uniform_3_f32(Some(&loc), eff_color[0], eff_color[1], eff_color[2]);
                         }
                         if let Some(loc) = gl.get_uniform_location(shaders.quad, "u_alpha") {
                             gl.uniform_1_f32(Some(&loc), obj.alpha);

@@ -1,15 +1,18 @@
 //! Platform-independent domain types for the wallpaper engine.
 
 pub mod adaptive;
+pub mod automation;
 pub mod filter;
 pub mod health;
 pub mod icon_packs;
+pub mod import_preview;
 pub mod library;
 pub mod monitors;
 pub mod online;
 pub mod registration;
 pub mod runtime;
 pub mod scene_pkg;
+pub mod setup_export;
 pub mod storage_cleanup;
 pub mod supervisor;
 pub mod telemetry;
@@ -18,9 +21,17 @@ pub mod workshop;
 pub mod zip_wallpaper;
 
 pub use adaptive::{AdaptiveDecision, AdaptiveInput, AdaptiveResourceController};
+pub use automation::{
+    AutomationAction, AutomationEngine, AutomationRule, AutomationTrigger, FiredAutomationRule,
+};
 pub use filter::{
     AspectRatioFilter, CodecFilter, LibraryQuery, ResolutionFilter, SortDirection, SortKey,
-    StatusFilter,
+    StatusFilter, WallpaperKindFilter,
+};
+pub use import_preview::{inspect_import_candidate, ImportPreview};
+pub use setup_export::{
+    match_portable_wallpaper, portable_filename, to_portable_playlists, PortableMonitorAssignment,
+    PortablePlaylist, SetupBackup, SETUP_BACKUP_SCHEMA_VERSION,
 };
 pub use icon_packs::{
     delete_imported_icon_pack, import_icon_pack_archive, is_icon_pack_archive_ext,
@@ -303,7 +314,7 @@ pub fn categorize_resolution(width: u32, height: u32) -> &'static str {
 }
 
 /// Metadata describing a wallpaper asset.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct WallpaperMetadata {
     pub title: String,
     pub source: String,
@@ -333,6 +344,12 @@ pub struct WallpaperMetadata {
     pub peak_cpu_percent: Option<f64>,
     #[serde(default)]
     pub is_favorite: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub collection: Option<String>,
+    #[serde(default)]
+    pub last_played_at: Option<i64>,
 }
 
 impl WallpaperMetadata {
@@ -520,6 +537,9 @@ impl Wallpaper {
                 peak_ram_mb: None,
                 peak_cpu_percent: None,
                 is_favorite: false,
+                tags: Vec::new(),
+                collection: None,
+                last_played_at: None,
             },
             config: PlaybackConfig::default(),
         }
