@@ -17,6 +17,7 @@ enum InstallStep {
 struct InstallerApp {
     step: InstallStep,
     install_dir: String,
+    validation_error: Option<String>,
     create_desktop_shortcut: bool,
     create_start_menu_shortcut: bool,
     start_on_boot: bool,
@@ -33,6 +34,7 @@ impl Default for InstallerApp {
         Self {
             step: InstallStep::Welcome,
             install_dir: default_dir.to_string_lossy().to_string(),
+            validation_error: None,
             create_desktop_shortcut: true,
             create_start_menu_shortcut: true,
             start_on_boot: true,
@@ -43,6 +45,296 @@ impl Default for InstallerApp {
             progress_rx: None,
         }
     }
+}
+
+const INSTALL_MANIFEST_FILE: &str = ".rustwallpaper-install.json";
+
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{stripped}"))
+    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn normalize_path_for_compare(path: &Path) -> String {
+    let stripped = strip_verbatim_prefix(path);
+    let mut s = stripped.to_string_lossy().replace('/', "\\");
+    // Collapse trailing slashes unless it's a drive root like "C:\"
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    if s.len() == 2 && s.as_bytes()[1] == b':' {
+        s.push('\\');
+    }
+    s.to_ascii_lowercase()
+}
+
+fn is_drive_root_or_prefix_only(path: &Path) -> bool {
+    use std::path::Component;
+    let mut has_normal = false;
+    let mut has_prefix_or_root = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => has_normal = true,
+            Component::Prefix(_) | Component::RootDir => has_prefix_or_root = true,
+            Component::CurDir | Component::ParentDir => {}
+        }
+    }
+    !has_normal && has_prefix_or_root
+}
+
+fn has_valid_install_marker(dir: &Path) -> bool {
+    let marker_path = dir.join(INSTALL_MANIFEST_FILE);
+    let Ok(contents) = std::fs::read_to_string(&marker_path) else {
+        return false;
+    };
+    contents.contains("\"app\"") && contents.contains("\"RustWallpaper\"")
+}
+
+fn suggest_install_dir(selected: &Path) -> PathBuf {
+    let is_already_app_dir = selected
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("RustWallpaper"));
+    if is_already_app_dir || has_valid_install_marker(selected) {
+        selected.to_path_buf()
+    } else {
+        selected.join("RustWallpaper")
+    }
+}
+
+fn collect_system_env_vars() -> Vec<(String, String)> {
+    [
+        "SYSTEMROOT",
+        "WINDIR",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "PROGRAMDATA",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ]
+    .into_iter()
+    .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+    .collect()
+}
+
+fn validate_install_dir_with_env(
+    path: &Path,
+    env_vars: &[(String, String)],
+) -> Result<PathBuf, String> {
+    let raw = path.to_string_lossy().trim().to_string();
+    if raw.is_empty() {
+        return Err("Please enter an installation directory.".into());
+    }
+    let candidate = PathBuf::from(&raw);
+    if !candidate.is_absolute() {
+        return Err("Installation directory must be an absolute path.".into());
+    }
+    if candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Installation directory must not contain '..' segments.".into());
+    }
+    if is_drive_root_or_prefix_only(&candidate) {
+        return Err(
+            "Cannot install directly into a drive root. Choose a dedicated subfolder such as 'RustWallpaper'."
+                .into(),
+        );
+    }
+
+    let norm = normalize_path_for_compare(&candidate);
+
+    let find_env = |key: &str| -> Option<PathBuf> {
+        env_vars
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| PathBuf::from(v))
+    };
+
+    // Reject Windows directory and anything inside it.
+    for key in ["SYSTEMROOT", "WINDIR"] {
+        if let Some(win_dir) = find_env(key) {
+            let win_norm = normalize_path_for_compare(&win_dir);
+            if norm == win_norm || norm.starts_with(&format!("{win_norm}\\")) {
+                return Err("Cannot install inside the Windows system directory.".into());
+            }
+        }
+    }
+
+    // Reject drive-level Windows / Users / Program Files / ProgramData roots even without env vars.
+    if let Some(drive_prefix) = norm.get(0..3) {
+        if drive_prefix.ends_with(":\\") {
+            let win_fallback = format!("{drive_prefix}windows");
+            if norm == win_fallback || norm.starts_with(&format!("{win_fallback}\\")) {
+                return Err("Cannot install inside the Windows system directory.".into());
+            }
+            for root_name in [
+                "program files",
+                "program files (x86)",
+                "programdata",
+                "users",
+            ] {
+                if norm == format!("{drive_prefix}{root_name}") {
+                    return Err(format!(
+                        "Cannot install directly into '{raw}'. Choose a dedicated 'RustWallpaper' subfolder."
+                    ));
+                }
+            }
+        }
+    }
+
+    // Reject exact Program Files, ProgramData, UserProfile, Desktop, Documents, Downloads, AppData roots.
+    let mut forbidden_exact: Vec<PathBuf> = Vec::new();
+    for key in [
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "PROGRAMDATA",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(p) = find_env(key) {
+            forbidden_exact.push(p);
+        }
+    }
+    if let Some(local_app_data) = find_env("LOCALAPPDATA") {
+        forbidden_exact.push(local_app_data.join("Programs"));
+    }
+    if let Some(profile) = find_env("USERPROFILE") {
+        forbidden_exact.push(profile.clone());
+        for sub in [
+            "Desktop",
+            "Documents",
+            "Downloads",
+            "Pictures",
+            "Videos",
+            "Music",
+            "AppData",
+            r"AppData\Local",
+            r"AppData\Roaming",
+            r"AppData\LocalLow",
+        ] {
+            forbidden_exact.push(profile.join(sub));
+        }
+    }
+
+    for forbidden in forbidden_exact {
+        if norm == normalize_path_for_compare(&forbidden) {
+            return Err(format!(
+                "Cannot install directly into '{}'. Please choose a dedicated 'RustWallpaper' subfolder.",
+                candidate.display()
+            ));
+        }
+    }
+
+    if candidate.exists() {
+        if !candidate.is_dir() {
+            return Err(format!(
+                "Install target '{}' exists and is not a directory.",
+                candidate.display()
+            ));
+        }
+        let mut entries = std::fs::read_dir(&candidate)
+            .map_err(|e| format!("Cannot inspect install directory '{}': {e}", candidate.display()))?;
+        if entries.next().is_some() && !has_valid_install_marker(&candidate) {
+            return Err(format!(
+                "Directory '{}' is not empty and does not belong to an existing RustWallpaper installation. Choose an empty directory or a dedicated 'RustWallpaper' subfolder.",
+                candidate.display()
+            ));
+        }
+    }
+
+    Ok(candidate)
+}
+
+fn validate_install_dir(path: &Path) -> Result<PathBuf, String> {
+    validate_install_dir_with_env(path, &collect_system_env_vars())
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn write_install_manifest(
+    target_dir: &Path,
+    version: &str,
+    files: &[String],
+    directories: &[String],
+) -> Result<(), String> {
+    let canonical_root = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    let canonical_str = strip_verbatim_prefix(&canonical_root)
+        .to_string_lossy()
+        .into_owned();
+
+    let mut json = String::new();
+    json.push_str("{\n");
+    json.push_str("  \"app\": \"RustWallpaper\",\n");
+    json.push_str(&format!("  \"version\": \"{}\",\n", json_escape(version)));
+    json.push_str(&format!(
+        "  \"install_root\": \"{}\",\n",
+        json_escape(&canonical_str)
+    ));
+    json.push_str("  \"files\": [\n");
+    for (idx, file) in files.iter().enumerate() {
+        let comma = if idx + 1 < files.len() { "," } else { "" };
+        json.push_str(&format!("    \"{}\"{comma}\n", json_escape(file)));
+    }
+    json.push_str("  ],\n");
+    json.push_str("  \"directories\": [\n");
+    for (idx, dir) in directories.iter().enumerate() {
+        let comma = if idx + 1 < directories.len() { "," } else { "" };
+        json.push_str(&format!("    \"{}\"{comma}\n", json_escape(dir)));
+    }
+    json.push_str("  ]\n");
+    json.push_str("}\n");
+
+    let manifest_path = target_dir.join(INSTALL_MANIFEST_FILE);
+    std::fs::write(&manifest_path, json)
+        .map_err(|e| format!("Failed to write install manifest '{}': {e}", manifest_path.display()))
+}
+
+fn collect_relative_entries(
+    base: &Path,
+    current: &Path,
+    files: &mut std::collections::BTreeSet<String>,
+    dirs: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(current)
+        .map_err(|e| format!("Failed to read '{}': {e}", current.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read entry: {e}"))?;
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(base)
+            .map_err(|e| format!("Failed to compute relative path: {e}"))?
+            .to_string_lossy()
+            .replace('/', "\\");
+        if path.is_dir() {
+            dirs.insert(rel);
+            collect_relative_entries(base, &path, files, dirs)?;
+        } else if path.is_file() {
+            files.insert(rel);
+        }
+    }
+    Ok(())
 }
 
 fn get_default_install_dir() -> PathBuf {
@@ -309,6 +601,10 @@ fn execute_installation(
     install_browser_extension: bool,
     tx: mpsc::Sender<(f32, String)>,
 ) -> Result<PathBuf, String> {
+    let target_dir = validate_install_dir(&target_dir)?;
+    let mut owned_files = std::collections::BTreeSet::<String>::new();
+    let mut owned_dirs = std::collections::BTreeSet::<String>::new();
+
     let _ = tx.send((
         0.05,
         "Stopping any running Rust Wallpaper processes…".into(),
@@ -326,6 +622,9 @@ fn execute_installation(
         .map_err(|e| format!("Failed to create bin directory: {e}"))?;
     std::fs::create_dir_all(&assets_dir)
         .map_err(|e| format!("Failed to create assets directory: {e}"))?;
+    owned_dirs.insert("bin".into());
+    owned_dirs.insert(r"bin\mpv".into());
+    owned_dirs.insert("assets".into());
 
     // 1. Copy RustWallpaper.exe
     let _ = tx.send((0.25, "Installing Rust Wallpaper core executable…".into()));
@@ -337,6 +636,7 @@ fn execute_installation(
     let dest_main_exe = target_dir.join("RustWallpaper.exe");
     std::fs::copy(&main_exe, &dest_main_exe)
         .map_err(|e| format!("Failed to copy RustWallpaper.exe: {e}"))?;
+    owned_files.insert("RustWallpaper.exe".into());
 
     // 2. The installed UI starts this companion daemon beside itself.
     let _ = tx.send((0.40, "Installing daemon companion binary…".into()));
@@ -347,6 +647,7 @@ fn execute_installation(
         &target_dir.join("wallpaper-daemon.exe"),
         "wallpaper daemon",
     )?;
+    owned_files.insert("wallpaper-daemon.exe".into());
 
     // 3. The uninstaller is required for a complete Windows installation.
     let _ = tx.send((0.55, "Installing uninstaller…".into()));
@@ -357,6 +658,7 @@ fn execute_installation(
         &target_dir.join("uninstall.exe"),
         "uninstaller",
     )?;
+    owned_files.insert("uninstall.exe".into());
 
     // 4. Copy packaged branding and demo wallpapers.
     let _ = tx.send((0.65, "Installing application assets…".into()));
@@ -373,6 +675,10 @@ fn execute_installation(
                     .map_err(|error| format!("Failed to create asset directory: {error}"))?;
             }
             copy_required(&source, &destination, asset)?;
+            owned_files.insert(asset.replace('/', "\\"));
+            if asset.contains("wallpapers/") {
+                owned_dirs.insert(r"assets\wallpapers".into());
+            }
         } else if asset.contains("wallpapers/") {
             return Err(format!(
                 "Release package is missing required asset '{asset}'"
@@ -396,11 +702,13 @@ fn execute_installation(
             "MPV is missing. Re-download the complete Rust Wallpaper release package.".to_string()
         })?;
     copy_required(&mpv_exe, &mpv_dir.join("mpv.exe"), "MPV player")?;
+    owned_files.insert(r"bin\mpv\mpv.exe".into());
     if let Some(mpv_parent) = mpv_exe.parent() {
         for binary_name in ["ffmpeg.exe", "d3dcompiler_43.dll"] {
             let source = mpv_parent.join(binary_name);
             if source.is_file() {
                 copy_required(&source, &mpv_dir.join(binary_name), binary_name)?;
+                owned_files.insert(format!(r"bin\mpv\{binary_name}"));
             }
         }
     }
@@ -504,9 +812,17 @@ fn execute_installation(
         })?;
         let target_crx = ext_dir.join("chrome.crx");
         copy_required(&crx_candidate, &target_crx, "browser extension")?;
+        owned_dirs.insert("extension".into());
+        owned_dirs.insert(r"extension\unpacked".into());
+        collect_relative_entries(&target_dir, &ext_dir, &mut owned_files, &mut owned_dirs)?;
         wallpaper_windows::register_browser_extension(Some(&target_crx))
             .map_err(|error| format!("Could not register the browser extension: {error}"))?;
     }
+
+    owned_files.insert(INSTALL_MANIFEST_FILE.into());
+    let file_list: Vec<String> = owned_files.into_iter().collect();
+    let dir_list: Vec<String> = owned_dirs.into_iter().collect();
+    write_install_manifest(&target_dir, env!("CARGO_PKG_VERSION"), &file_list, &dir_list)?;
 
     let _ = tx.send((1.0, "Installation complete!".into()));
     Ok(dest_main_exe)
@@ -586,14 +902,21 @@ impl eframe::App for InstallerApp {
 
                     ui.label("Destination Folder:");
                     ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.install_dir);
+                        if ui.text_edit_singleline(&mut self.install_dir).changed() {
+                            self.validation_error = None;
+                        }
                         if ui.button("📁 Browse…").clicked() {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                self.install_dir = folder.display().to_string();
+                                self.install_dir = suggest_install_dir(&folder).display().to_string();
+                                self.validation_error = None;
                             }
                         }
                     });
                     ui.small("Rust Wallpaper will be installed into this directory.");
+                    if let Some(ref err) = self.validation_error {
+                        ui.add_space(4.0);
+                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    }
 
                     ui.add_space(16.0);
                     ui.separator();
@@ -628,31 +951,38 @@ impl eframe::App for InstallerApp {
                                 )
                                 .clicked()
                             {
-                                let target_path = PathBuf::from(self.install_dir.trim());
-                                let desktop_sc = self.create_desktop_shortcut;
-                                let start_sc = self.create_start_menu_shortcut;
-                                let boot = self.start_on_boot;
-                                let ext = self.install_browser_extension;
+                                match validate_install_dir(Path::new(self.install_dir.trim())) {
+                                    Ok(target_path) => {
+                                        self.validation_error = None;
+                                        let desktop_sc = self.create_desktop_shortcut;
+                                        let start_sc = self.create_start_menu_shortcut;
+                                        let boot = self.start_on_boot;
+                                        let ext = self.install_browser_extension;
 
-                                let (tx, rx) = mpsc::channel();
-                                self.progress_rx = Some(rx);
-                                self.step = InstallStep::Installing;
+                                        let (tx, rx) = mpsc::channel();
+                                        self.progress_rx = Some(rx);
+                                        self.step = InstallStep::Installing;
 
-                                std::thread::spawn(move || {
-                                    match execute_installation(
-                                        target_path,
-                                        desktop_sc,
-                                        start_sc,
-                                        boot,
-                                        ext,
-                                        tx.clone(),
-                                    ) {
-                                        Ok(_) => {}
-                                        Err(e) => {
-                                            let _ = tx.send((0.99, format!("ERROR: {e}")));
-                                        }
+                                        std::thread::spawn(move || {
+                                            match execute_installation(
+                                                target_path,
+                                                desktop_sc,
+                                                start_sc,
+                                                boot,
+                                                ext,
+                                                tx.clone(),
+                                            ) {
+                                                Ok(_) => {}
+                                                Err(e) => {
+                                                    let _ = tx.send((0.99, format!("ERROR: {e}")));
+                                                }
+                                            }
+                                        });
                                     }
-                                });
+                                    Err(err) => {
+                                        self.validation_error = Some(err);
+                                    }
+                                }
                             }
                         });
                         ui.separator();
@@ -821,7 +1151,24 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_dir_recursive;
+    use super::{
+        copy_dir_recursive, suggest_install_dir, validate_install_dir_with_env,
+        write_install_manifest, INSTALL_MANIFEST_FILE,
+    };
+    use std::path::{Path, PathBuf};
+
+    fn sample_env() -> Vec<(String, String)> {
+        vec![
+            ("SYSTEMROOT".into(), r"C:\Windows".into()),
+            ("WINDIR".into(), r"C:\Windows".into()),
+            ("PROGRAMFILES".into(), r"C:\Program Files".into()),
+            ("PROGRAMFILES(X86)".into(), r"C:\Program Files (x86)".into()),
+            ("PROGRAMDATA".into(), r"C:\ProgramData".into()),
+            ("USERPROFILE".into(), r"C:\Users\Alice".into()),
+            ("APPDATA".into(), r"C:\Users\Alice\AppData\Roaming".into()),
+            ("LOCALAPPDATA".into(), r"C:\Users\Alice\AppData\Local".into()),
+        ]
+    }
 
     #[test]
     fn copy_dir_recursive_copies_nested_files_and_excludes_crx() {
@@ -844,5 +1191,82 @@ mod tests {
         assert!(!dst.join("chrome.crx").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_install_dir_rejects_drive_roots_and_system_user_roots() {
+        let env = sample_env();
+        let forbidden = [
+            r"C:\",
+            r"D:\",
+            r"C:\Windows",
+            r"C:\Windows\System32",
+            r"C:\Program Files",
+            r"C:\Program Files (x86)",
+            r"C:\ProgramData",
+            r"C:\Users",
+            r"C:\Users\Alice",
+            r"C:\Users\Alice\Desktop",
+            r"C:\Users\Alice\Documents",
+            r"C:\Users\Alice\Downloads",
+            r"C:\Users\Alice\AppData",
+            r"C:\Users\Alice\AppData\Local",
+            r"C:\Users\Alice\AppData\Roaming",
+            r"C:\Users\Alice\AppData\Local\Programs",
+            "relative\\RustWallpaper",
+            "",
+        ];
+        for path in forbidden {
+            assert!(
+                validate_install_dir_with_env(Path::new(path), &env).is_err(),
+                "expected '{path}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_install_dir_accepts_dedicated_subfolder_and_rejects_nonempty_unowned_dir() {
+        let env = sample_env();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rw-installer-val-test-{nanos}"));
+        let unowned = root.join("unrelated");
+        std::fs::create_dir_all(&unowned).unwrap();
+        std::fs::write(unowned.join("notes.txt"), b"keep me").unwrap();
+
+        assert!(validate_install_dir_with_env(&unowned, &env).is_err());
+
+        let owned = root.join("RustWallpaper");
+        std::fs::create_dir_all(&owned).unwrap();
+        write_install_manifest(
+            &owned,
+            "0.1.0",
+            &["RustWallpaper.exe".into(), INSTALL_MANIFEST_FILE.into()],
+            &["bin".into()],
+        )
+        .unwrap();
+        assert!(validate_install_dir_with_env(&owned, &env).is_ok());
+
+        assert!(validate_install_dir_with_env(
+            Path::new(r"C:\Users\Alice\AppData\Local\Programs\RustWallpaper"),
+            &env
+        )
+        .is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn suggest_install_dir_appends_rustwallpaper_for_generic_parent() {
+        assert_eq!(
+            suggest_install_dir(Path::new(r"D:\Apps")),
+            PathBuf::from(r"D:\Apps\RustWallpaper")
+        );
+        assert_eq!(
+            suggest_install_dir(Path::new(r"D:\Apps\RustWallpaper")),
+            PathBuf::from(r"D:\Apps\RustWallpaper")
+        );
     }
 }
