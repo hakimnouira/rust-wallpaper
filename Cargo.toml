@@ -4,6 +4,7 @@ members = [
     "apps/wallpaper-daemon",
     "apps/wallpaper-ui",
     "apps/wallpaper-installer",
+    "apps/wallpaper-cli",
     "crates/wallpaper-core",
     "crates/wallpaper-windows",
     "crates/wallpaper-protocol",

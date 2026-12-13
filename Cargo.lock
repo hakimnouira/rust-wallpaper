@@ -2716,6 +2716,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wallpaper-cli"
+version = "1.0.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "wallpaper-core",
+ "wallpaper-protocol",
+]
+
+[[package]]
 name = "wallpaper-core"
 version = "1.0.1"
 dependencies = [

@@ -82,6 +82,11 @@ pub struct SceneRuntimeState {
     pub fps_cap: Option<u32>,
     pub render_scale: f32,
     pub settings: SceneUserSettings,
+    pub fade_level: f32,
+    pub reduced_motion: bool,
+    pub lower_contrast: bool,
+    pub motion_intensity: f32,
+    pub audio_bands: [f32; 16],
     pub resize: Option<(u32, u32)>,
     pub stop: bool,
 }
@@ -110,6 +115,11 @@ impl SceneRuntimeControl {
                 fps_cap,
                 render_scale: render_scale.clamp(0.5, 1.0),
                 settings,
+                fade_level: 1.0,
+                reduced_motion: false,
+                lower_contrast: false,
+                motion_intensity: 1.0,
+                audio_bands: [0.0; 16],
                 resize: None,
                 stop: false,
             }),
@@ -159,6 +169,33 @@ impl SceneRuntimeControl {
         if let Ok(mut g) = self.state.lock() {
             g.settings = settings;
             self.wake.notify_all();
+        }
+    }
+
+    pub fn set_fade_level(&self, alpha: f32) {
+        if let Ok(mut g) = self.state.lock() {
+            g.fade_level = alpha.clamp(0.0, 1.0);
+            self.wake.notify_all();
+        }
+    }
+
+    pub fn set_accessibility_overrides(
+        &self,
+        reduced_motion: bool,
+        lower_contrast: bool,
+        motion_intensity: f32,
+    ) {
+        if let Ok(mut g) = self.state.lock() {
+            g.reduced_motion = reduced_motion;
+            g.lower_contrast = lower_contrast;
+            g.motion_intensity = motion_intensity.clamp(0.0, 2.0);
+            self.wake.notify_all();
+        }
+    }
+
+    pub fn set_audio_bands(&self, bands: [f32; 16]) {
+        if let Ok(mut g) = self.state.lock() {
+            g.audio_bands = bands;
         }
     }
 
@@ -393,6 +430,24 @@ impl NativeScenePlayer {
         self.control.set_scene_settings(settings);
     }
 
+    pub fn set_fade_level(&self, alpha: f32) {
+        self.control.set_fade_level(alpha);
+    }
+
+    pub fn set_accessibility_overrides(
+        &self,
+        reduced_motion: bool,
+        lower_contrast: bool,
+        motion_intensity: f32,
+    ) {
+        self.control
+            .set_accessibility_overrides(reduced_motion, lower_contrast, motion_intensity);
+    }
+
+    pub fn set_audio_bands(&self, bands: [f32; 16]) {
+        self.control.set_audio_bands(bands);
+    }
+
     pub fn measured_fps(&self) -> Option<f32> {
         self.control.measured_fps()
     }
@@ -491,6 +546,8 @@ impl Drop for NativeScenePlayer {
         self.stop();
     }
 }
+
+pub type ScenePlayer = NativeScenePlayer;
 
 // --- WGL OpenGL 3.3 Core Context Bootstrap ---
 
@@ -648,10 +705,23 @@ in vec2 v_uv;
 uniform sampler2D u_tex0;
 uniform vec3 u_color;
 uniform float u_alpha;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
+}
 void main() {
     vec4 c = texture(u_tex0, v_uv);
-    outColor = vec4(c.rgb * u_color, c.a * u_alpha);
+    outColor = apply_post(vec4(c.rgb * u_color, c.a * u_alpha));
 }
 "#;
 
@@ -662,11 +732,24 @@ uniform vec3 u_color;
 uniform float u_alpha;
 uniform float u_time;
 uniform vec2 u_scrollVel;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
+}
 void main() {
     vec2 uv = fract(v_uv + u_scrollVel * u_time);
     vec4 c = texture(u_tex0, uv);
-    outColor = vec4(c.rgb * u_color, c.a * u_alpha);
+    outColor = apply_post(vec4(c.rgb * u_color, c.a * u_alpha));
 }
 "#;
 
@@ -679,13 +762,26 @@ uniform float u_time;
 uniform float u_speed;
 uniform float u_strength;
 uniform float u_scale;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
+}
 void main() {
     float waveX = sin(v_uv.y * 28.0 * u_scale + u_time * u_speed * 2.2) * 0.004 * u_strength;
     float waveY = cos(v_uv.x * 22.0 * u_scale + u_time * u_speed * 1.7) * 0.003 * u_strength;
     vec2 uv = clamp(v_uv + vec2(waveX, waveY), 0.001, 0.999);
     vec4 c = texture(u_tex0, uv);
-    outColor = vec4(c.rgb * u_color, c.a * u_alpha);
+    outColor = apply_post(vec4(c.rgb * u_color, c.a * u_alpha));
 }
 "#;
 
@@ -697,12 +793,25 @@ uniform float u_alpha;
 uniform float u_time;
 uniform float u_speed;
 uniform float u_strength;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
+}
 void main() {
     float sway = sin(u_time * u_speed * 1.8 + v_uv.y * 6.0) * 0.006 * u_strength * (1.0 - v_uv.y);
     vec2 uv = clamp(v_uv + vec2(sway, 0.0), 0.001, 0.999);
     vec4 c = texture(u_tex0, uv);
-    outColor = vec4(c.rgb * u_color, c.a * u_alpha);
+    outColor = apply_post(vec4(c.rgb * u_color, c.a * u_alpha));
 }
 "#;
 
@@ -714,12 +823,25 @@ uniform float u_alpha;
 uniform float u_time;
 uniform float u_speed;
 uniform float u_strength;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
+}
 void main() {
     float p = 0.72 + 0.28 * sin(u_time * u_speed * 2.5);
     float mul = mix(1.0, p, clamp(u_strength, 0.0, 1.5));
     vec4 c = texture(u_tex0, v_uv);
-    outColor = vec4(c.rgb * u_color * mul, c.a * u_alpha);
+    outColor = apply_post(vec4(c.rgb * u_color * mul, c.a * u_alpha));
 }
 "#;
 
@@ -739,10 +861,23 @@ uniform float u_direction;
 uniform vec2 u_res0;
 uniform vec3 u_color;
 uniform float u_alpha;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
 vec2 rot2(vec2 v, float a) {
     float c = cos(a), s = sin(a);
     return vec2(v.x * c - v.y * s, v.x * s + v.y * c);
+}
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
 }
 void main() {
     float mask = u_hasMask > 0.5 ? texture(u_mask, v_uv).r : 1.0;
@@ -757,7 +892,7 @@ void main() {
     vec2 normalXY = normalize(vec3(n1.xy + n2.xy, max(0.01, n1.z))).xy;
     vec2 dispUV = clamp(v_uv + normalXY * u_strength * u_strength * mask, 0.001, 0.999);
     vec4 c = texture(u_tex0, dispUV);
-    outColor = vec4(c.rgb * u_color, c.a * u_alpha);
+    outColor = apply_post(vec4(c.rgb * u_color, c.a * u_alpha));
 }
 "#;
 
@@ -779,7 +914,20 @@ uniform float u_fadeStart;
 uniform float u_fadeEnd;
 uniform float u_startAlpha;
 uniform float u_endAlpha;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
+}
 void main() {
     vec4 c = texture(u_tex0, v_uv);
     c.rgb *= u_color;
@@ -799,7 +947,7 @@ void main() {
         if (u_fadeStart > u_fadeEnd) t = 1.0 - t;
         c.a *= mix(u_startAlpha, u_endAlpha, t);
     }
-    outColor = c;
+    outColor = apply_post(c);
 }
 "#;
 
@@ -819,6 +967,10 @@ uniform vec3 u_colorStart;
 uniform vec3 u_colorEnd;
 uniform float u_startAngle;
 uniform float u_endAngle;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -860,7 +1012,11 @@ void main() {
     float radial = 1.0 - smoothstep(u_radius * 0.2, max(0.05, u_radius * u_scale.y + 0.45), dist);
     float power = pow(clamp(rays * radial * angFade, 0.0, 1.0), max(0.1, u_exponent)) * u_intensity;
     vec3 col = mix(u_colorStart, u_colorEnd, clamp(dist, 0.0, 1.0));
-    outColor = vec4(col * power, power);
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(luma), col, u_saturation);
+    col = clamp((col - 0.5) * u_contrast + 0.5, 0.0, 2.0);
+    float eff_power = power * (1.0 + u_audio_energy * 0.14) * u_fade;
+    outColor = vec4(col * eff_power, eff_power);
 }
 "#;
 
@@ -870,15 +1026,28 @@ uniform sampler2D u_tex0;
 uniform float u_hasTex;
 uniform vec3 u_color;
 uniform float u_alpha;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform float u_fade;
+uniform float u_audio_energy;
 out vec4 outColor;
+vec4 apply_post(vec4 col) {
+    float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 rgb = mix(vec3(luma), col.rgb, u_saturation);
+    vec3 contrasted = (rgb - 0.5) * u_contrast + 0.5;
+    rgb = mix(rgb, contrasted, clamp(col.a, 0.0, 1.0));
+    rgb *= 1.0 + u_audio_energy * 0.14;
+    rgb = clamp(rgb, 0.0, 2.0) * u_fade;
+    return vec4(rgb, col.a * u_fade);
+}
 void main() {
     if (u_hasTex > 0.5) {
         vec4 c = texture(u_tex0, v_uv);
-        outColor = vec4(c.rgb * u_color, c.a * u_alpha);
+        outColor = apply_post(vec4(c.rgb * u_color, c.a * u_alpha));
     } else {
         float d = length(v_uv - vec2(0.5)) * 2.0;
         float falloff = smoothstep(1.0, 0.0, d);
-        outColor = vec4(u_color, falloff * u_alpha);
+        outColor = apply_post(vec4(u_color, falloff * u_alpha));
     }
 }
 "#;
@@ -1324,6 +1493,28 @@ unsafe fn set_common_uniforms(
     }
 }
 
+unsafe fn set_post_uniforms(
+    gl: &glow::Context,
+    prog: glow::Program,
+    saturation: f32,
+    contrast: f32,
+    fade: f32,
+    audio_energy: f32,
+) {
+    if let Some(loc) = gl.get_uniform_location(prog, "u_saturation") {
+        gl.uniform_1_f32(Some(&loc), saturation);
+    }
+    if let Some(loc) = gl.get_uniform_location(prog, "u_contrast") {
+        gl.uniform_1_f32(Some(&loc), contrast);
+    }
+    if let Some(loc) = gl.get_uniform_location(prog, "u_fade") {
+        gl.uniform_1_f32(Some(&loc), fade);
+    }
+    if let Some(loc) = gl.get_uniform_location(prog, "u_audio_energy") {
+        gl.uniform_1_f32(Some(&loc), audio_energy);
+    }
+}
+
 struct ScaleFbo {
     fbo: glow::Framebuffer,
     color_tex: glow::Texture,
@@ -1521,7 +1712,19 @@ fn run_gl_render_loop(
         let mut px_smooth = [0.0f32, 0.0f32];
 
         loop {
-            let (paused, fps_cap, render_scale, settings, resize, stop) = {
+            let (
+                paused,
+                fps_cap,
+                render_scale,
+                settings,
+                fade_level,
+                reduced_motion,
+                lower_contrast,
+                motion_intensity,
+                audio_bands,
+                resize,
+                stop,
+            ) = {
                 let mut g = control.state.lock().unwrap();
                 while g.paused && !g.stop {
                     g = control.wake.wait(g).unwrap();
@@ -1533,6 +1736,11 @@ fn run_gl_render_loop(
                     g.fps_cap,
                     g.render_scale,
                     g.settings.clone(),
+                    g.fade_level,
+                    g.reduced_motion,
+                    g.lower_contrast,
+                    g.motion_intensity,
+                    g.audio_bands,
                     r,
                     g.stop,
                 )
@@ -1545,10 +1753,22 @@ fn run_gl_render_loop(
                 continue;
             }
 
+            let effective_motion = if reduced_motion {
+                0.25
+            } else {
+                motion_intensity
+            };
+            let effective_saturation = settings.saturation.clamp(0.0, 2.0);
+            let effective_contrast =
+                (settings.contrast * if lower_contrast { 0.78 } else { 1.0 }).clamp(0.2, 2.0);
+            let bass_energy = audio_bands[..6].iter().sum::<f32>() / 6.0;
+            let full_energy = audio_bands.iter().sum::<f32>() / 16.0;
+            let audio_energy = (bass_energy * 0.7 + full_energy * 0.3).clamp(0.0, 1.0);
+
             let frame_start = Instant::now();
             let raw_dt = (frame_start - last_tick).as_secs_f32().clamp(0.0, 0.1);
             last_tick = frame_start;
-            elapsed += raw_dt * settings.effect_speed;
+            elapsed += raw_dt * settings.effect_speed * effective_motion;
 
             if let Some((nw, nh)) = resize {
                 win_w = nw.max(1);
@@ -1602,7 +1822,7 @@ fn run_gl_render_loop(
             };
 
             // Cursor parallax via Win32 GetCursorPos
-            if bundle.parallax && settings.parallax_enabled {
+            if bundle.parallax && settings.parallax_enabled && !reduced_motion {
                 let mut pt = POINT::default();
                 if GetCursorPos(&mut pt).is_ok() {
                     let _ = ScreenToClient(child_hwnd, &mut pt);
@@ -1667,6 +1887,14 @@ fn run_gl_render_loop(
                             [scene_w, scene_h],
                             cover,
                             px_smooth,
+                        );
+                        set_post_uniforms(
+                            &gl,
+                            shaders.waterripple,
+                            effective_saturation,
+                            effective_contrast,
+                            fade_level,
+                            audio_energy,
                         );
                         gl.active_texture(glow::TEXTURE0);
                         gl.bind_texture(glow::TEXTURE_2D, Some(tex0));
@@ -1772,6 +2000,14 @@ fn run_gl_render_loop(
                             cover,
                             px_smooth,
                         );
+                        set_post_uniforms(
+                            &gl,
+                            prog,
+                            effective_saturation,
+                            effective_contrast,
+                            fade_level,
+                            audio_energy,
+                        );
                         gl.active_texture(glow::TEXTURE0);
                         gl.bind_texture(glow::TEXTURE_2D, Some(tex0));
                         if let Some(loc) = gl.get_uniform_location(prog, "u_tex0") {
@@ -1816,6 +2052,14 @@ fn run_gl_render_loop(
                             [scene_w, scene_h],
                             cover,
                             px_smooth,
+                        );
+                        set_post_uniforms(
+                            &gl,
+                            shaders.quad,
+                            effective_saturation,
+                            effective_contrast,
+                            fade_level,
+                            audio_energy,
                         );
                         gl.active_texture(glow::TEXTURE0);
                         gl.bind_texture(glow::TEXTURE_2D, Some(tex0));
@@ -1892,6 +2136,14 @@ fn run_gl_render_loop(
                         [scene_w, scene_h],
                         cover,
                         px_smooth,
+                    );
+                    set_post_uniforms(
+                        &gl,
+                        shaders.text_fx,
+                        effective_saturation,
+                        effective_contrast,
+                        fade_level,
+                        audio_energy,
                     );
                     gl.active_texture(glow::TEXTURE0);
                     gl.bind_texture(glow::TEXTURE_2D, Some(*text_tex));
@@ -1980,6 +2232,14 @@ fn run_gl_render_loop(
                             cover,
                             px_smooth,
                         );
+                        set_post_uniforms(
+                            &gl,
+                            shaders.lightshafts,
+                            effective_saturation,
+                            effective_contrast,
+                            fade_level,
+                            audio_energy,
+                        );
                         let c0 = param_vec3(ls, &["colorastart"], [1.0, 1.0, 1.0]);
                         let c1 = param_vec3(ls, &["colorend"], [0.44, 0.89, 1.0]);
                         let ray_mode = ls.combos.get("RAYMODE").copied().unwrap_or(1) as i32;
@@ -2056,7 +2316,7 @@ fn run_gl_render_loop(
             // Render 2D GPU particles
             for (p_idx, p_cfg) in bundle.particles.iter().enumerate() {
                 let pool = &mut particle_pools[p_idx];
-                pool.step(p_cfg, raw_dt, settings.effect_speed);
+                pool.step(p_cfg, raw_dt, settings.effect_speed * effective_motion);
                 if pool.instances.is_empty() {
                     continue;
                 }
@@ -2066,6 +2326,14 @@ fn run_gl_render_loop(
                     gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 }
                 gl.use_program(Some(shaders.particle));
+                set_post_uniforms(
+                    &gl,
+                    shaders.particle,
+                    effective_saturation,
+                    effective_contrast,
+                    fade_level,
+                    audio_energy,
+                );
                 let ptex = p_cfg.texture.as_ref().and_then(|k| tex_map.get(k)).copied();
                 if let Some(pt) = ptex {
                     gl.active_texture(glow::TEXTURE0);
@@ -2246,6 +2514,26 @@ mod tests {
         assert!(g.paused);
         assert_eq!(g.fps_cap, Some(60));
         assert!((g.render_scale - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn runtime_control_updates_fade_accessibility_and_audio() {
+        let ctrl =
+            SceneRuntimeControl::new(false, 1.0, Some(60), 1.0, SceneUserSettings::default());
+        ctrl.set_fade_level(0.42);
+        ctrl.set_accessibility_overrides(true, true, 0.5);
+        let mut bands = [0.0f32; 16];
+        bands[0] = 0.8;
+        bands[15] = 0.25;
+        ctrl.set_audio_bands(bands);
+
+        let g = ctrl.state.lock().unwrap();
+        assert!((g.fade_level - 0.42).abs() < 1e-4);
+        assert!(g.reduced_motion);
+        assert!(g.lower_contrast);
+        assert!((g.motion_intensity - 0.5).abs() < 1e-4);
+        assert!((g.audio_bands[0] - 0.8).abs() < 1e-4);
+        assert!((g.audio_bands[15] - 0.25).abs() < 1e-4);
     }
 
     #[test]

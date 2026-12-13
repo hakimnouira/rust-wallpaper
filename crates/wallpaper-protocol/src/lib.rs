@@ -328,6 +328,30 @@ pub enum Command {
         #[serde(default)]
         monitor: Option<String>,
     },
+    /// Update per-wallpaper color grading and optional A-B loop range.
+    SetWallpaperGrading {
+        wallpaper_id: WallpaperId,
+        brightness: i32,
+        contrast: i32,
+        saturation: i32,
+        gamma: i32,
+        #[serde(default)]
+        ab_loop_a_secs: Option<f64>,
+        #[serde(default)]
+        ab_loop_b_secs: Option<f64>,
+    },
+    /// Export a diagnostics zip bundle to the specified path.
+    ExportDiagnosticsBundle {
+        output_path: String,
+    },
+    /// Enable or disable the WASAPI audio visualizer / audio-reactive shader pipeline.
+    SetAudioVisualizerEnabled {
+        enabled: bool,
+    },
+    /// Enable or disable automatic Windows accent color sync from the active wallpaper.
+    SetAutoAccentSync {
+        enabled: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +513,14 @@ pub struct DashboardSnapshot {
     pub accessibility: AccessibilitySettings,
     #[serde(default)]
     pub health_issue_count: usize,
+    #[serde(default)]
+    pub audio_visualizer_enabled: bool,
+    #[serde(default)]
+    pub auto_accent_sync: bool,
+    #[serde(default)]
+    pub active_accent_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub audio_bands: Vec<u8>,
 }
 
 fn default_snapshot_transition_ms() -> u32 {
@@ -646,6 +678,10 @@ pub enum Response {
     BulkUpdated {
         updated: usize,
         deleted: usize,
+    },
+    DiagnosticsExported {
+        path: String,
+        bytes: u64,
     },
     Accepted,
     Error {
@@ -914,6 +950,10 @@ mod tests {
             transition_duration_ms: 350,
             accessibility: AccessibilitySettings::default(),
             health_issue_count: 0,
+            audio_visualizer_enabled: false,
+            auto_accent_sync: false,
+            active_accent_rgb: None,
+            audio_bands: Vec::new(),
         };
         let resp =
             ResponseEnvelope::new(Uuid::new_v4(), Response::DashboardSnapshot(Box::new(snap)));
@@ -981,5 +1021,41 @@ mod tests {
         let h_enc = serde_json::to_vec(&health_resp).unwrap();
         let h_dec: ResponseEnvelope = serde_json::from_slice(&h_enc).unwrap();
         assert_eq!(h_dec, health_resp);
+    }
+
+    #[test]
+    fn wave1_commands_and_responses_round_trip() {
+        for command in [
+            Command::SetWallpaperGrading {
+                wallpaper_id: WallpaperId::new(),
+                brightness: 10,
+                contrast: -5,
+                saturation: 15,
+                gamma: 5,
+                ab_loop_a_secs: Some(1.5),
+                ab_loop_b_secs: Some(12.25),
+            },
+            Command::ExportDiagnosticsBundle {
+                output_path: r"C:\Temp\diag.zip".into(),
+            },
+            Command::SetAudioVisualizerEnabled { enabled: true },
+            Command::SetAutoAccentSync { enabled: false },
+        ] {
+            let req = RequestEnvelope::new(command);
+            let encoded = serde_json::to_vec(&req).unwrap();
+            let decoded: RequestEnvelope = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(decoded, req);
+        }
+
+        let diag_resp = ResponseEnvelope::new(
+            Uuid::new_v4(),
+            Response::DiagnosticsExported {
+                path: r"C:\Temp\diag.zip".into(),
+                bytes: 4096,
+            },
+        );
+        let encoded = serde_json::to_vec(&diag_resp).unwrap();
+        let decoded: ResponseEnvelope = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, diag_resp);
     }
 }
