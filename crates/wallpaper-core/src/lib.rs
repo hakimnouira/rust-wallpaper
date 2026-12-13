@@ -6,16 +6,20 @@ pub mod filter;
 pub mod health;
 pub mod icon_packs;
 pub mod import_preview;
+pub mod layout_profiles;
 pub mod library;
 pub mod monitors;
 pub mod online;
+pub mod recommendations;
 pub mod registration;
 pub mod runtime;
+pub mod scene_creator;
 pub mod scene_pkg;
 pub mod setup_export;
 pub mod storage_cleanup;
 pub mod supervisor;
 pub mod telemetry;
+pub mod wallpaper_pack;
 pub mod widgets;
 pub mod workshop;
 pub mod zip_wallpaper;
@@ -29,6 +33,11 @@ pub use filter::{
     StatusFilter, WallpaperKindFilter,
 };
 pub use import_preview::{inspect_import_candidate, ImportPreview};
+pub use layout_profiles::{
+    compute_topology_signature, find_matching_profile, MonitorLayoutProfile,
+};
+pub use recommendations::{recommend_wallpapers, WallpaperRecommendation};
+pub use scene_creator::{create_custom_scene_bundle, SceneCreatorSpec, ScenePattern};
 pub use setup_export::{
     match_portable_wallpaper, portable_filename, to_portable_playlists, PortableMonitorAssignment,
     PortablePlaylist, SetupBackup, SETUP_BACKUP_SCHEMA_VERSION,
@@ -57,6 +66,10 @@ use std::fmt;
 use std::str::FromStr;
 pub use storage_cleanup::{inspect_and_clean_storage, StorageCleanupReport};
 pub use telemetry::{DriveUsage, MediaNowPlaying, SystemStats, TelemetrySampler, WeatherStats};
+pub use wallpaper_pack::{
+    export_wallpaper_pack, extract_wallpaper_pack, read_pack_manifest_from_zip,
+    WallpaperPackManifest,
+};
 use thiserror::Error;
 use uuid::Uuid;
 pub use widgets::{
@@ -240,6 +253,10 @@ pub struct PlaybackConfig {
     pub playback_speed_pct: u32,
     #[serde(default)]
     pub scale_mode: WallpaperScaleMode,
+    #[serde(default)]
+    pub mute_on_battery: bool,
+    #[serde(default)]
+    pub mute_when_apps: Vec<String>,
 }
 
 impl Default for PlaybackConfig {
@@ -255,7 +272,32 @@ impl Default for PlaybackConfig {
             video_rotation: None,
             playback_speed_pct: 100,
             scale_mode: WallpaperScaleMode::Fill,
+            mute_on_battery: false,
+            mute_when_apps: Vec::new(),
         }
+    }
+}
+
+impl PlaybackConfig {
+    /// Returns `true` when this wallpaper should be muted given current power and foreground app state.
+    pub fn effective_muted(&self, on_battery: bool, foreground_process: &str) -> bool {
+        if self.mute || (self.mute_on_battery && on_battery) {
+            return true;
+        }
+        let fg = foreground_process
+            .trim()
+            .trim_end_matches(".exe")
+            .trim_end_matches(".EXE");
+        if fg.is_empty() {
+            return false;
+        }
+        self.mute_when_apps.iter().any(|app| {
+            let norm = app
+                .trim()
+                .trim_end_matches(".exe")
+                .trim_end_matches(".EXE");
+            !norm.is_empty() && norm.eq_ignore_ascii_case(fg)
+        })
     }
 }
 
@@ -877,6 +919,55 @@ impl FullscreenPauseMode {
 /// sane debounce/poll timings, while these settings let a user say "never pause
 /// for fullscreen" or "keep playing while the display is off" without giving up
 /// the rest of the profile.
+/// Transition style when switching wallpapers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperTransition {
+    #[default]
+    None,
+    Fade,
+    Dim,
+    BriefPause,
+}
+
+impl WallpaperTransition {
+    pub const ALL: [Self; 4] = [Self::None, Self::Fade, Self::Dim, Self::BriefPause];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None (Instant)",
+            Self::Fade => "Fade",
+            Self::Dim => "Dim & Switch",
+            Self::BriefPause => "Brief Pause",
+        }
+    }
+}
+
+/// Accessibility preferences for motion, contrast, and quick pause.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccessibilitySettings {
+    pub reduced_motion: bool,
+    pub lower_contrast: bool,
+    pub motion_intensity: f32,
+    pub quick_pause_all: bool,
+}
+
+impl Default for AccessibilitySettings {
+    fn default() -> Self {
+        Self {
+            reduced_motion: false,
+            lower_contrast: false,
+            motion_intensity: 1.0,
+            quick_pause_all: false,
+        }
+    }
+}
+
+fn default_transition_duration_ms() -> u32 {
+    350
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackSettings {
     pub fullscreen_pause: FullscreenPauseMode,
@@ -887,6 +978,10 @@ pub struct PlaybackSettings {
     pub pause_on_battery: bool,
     #[serde(default)]
     pub adaptive_resource_mode: bool,
+    #[serde(default)]
+    pub transition: WallpaperTransition,
+    #[serde(default = "default_transition_duration_ms")]
+    pub transition_duration_ms: u32,
 }
 
 impl Default for PlaybackSettings {
@@ -898,6 +993,8 @@ impl Default for PlaybackSettings {
             pause_on_suspend: true,
             pause_on_battery: false,
             adaptive_resource_mode: false,
+            transition: WallpaperTransition::None,
+            transition_duration_ms: default_transition_duration_ms(),
         }
     }
 }
@@ -919,6 +1016,8 @@ impl PlaybackSettings {
             pause_on_suspend: policy.pause_on_system_suspend,
             pause_on_battery: policy.pause_on_battery,
             adaptive_resource_mode: policy.adaptive_resource_mode,
+            transition: WallpaperTransition::None,
+            transition_duration_ms: default_transition_duration_ms(),
         }
     }
 

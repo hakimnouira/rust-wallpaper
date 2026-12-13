@@ -154,6 +154,8 @@ impl WallpaperLibrary {
             ("tags_json", "ALTER TABLE wallpapers ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';"),
             ("collection", "ALTER TABLE wallpapers ADD COLUMN collection TEXT;"),
             ("last_played_at", "ALTER TABLE wallpapers ADD COLUMN last_played_at INTEGER;"),
+            ("mute_on_battery", "ALTER TABLE wallpapers ADD COLUMN mute_on_battery INTEGER NOT NULL DEFAULT 0;"),
+            ("mute_when_apps_json", "ALTER TABLE wallpapers ADD COLUMN mute_when_apps_json TEXT NOT NULL DEFAULT '[]';"),
         ];
 
         for (col_name, sql) in migrations {
@@ -329,7 +331,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json
             FROM wallpapers WHERE id = ?1;
             "#,
         )?;
@@ -348,7 +350,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json
             FROM wallpapers ORDER BY created_at DESC;
             "#,
         )?;
@@ -368,7 +370,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json
             FROM wallpapers
             WHERE processing_state IN ('pending', 'processing')
             ORDER BY created_at ASC;
@@ -716,6 +718,12 @@ impl WallpaperLibrary {
             .unwrap_or_default();
         let collection: Option<String> = row.get(27).ok().flatten();
         let last_played_at: Option<i64> = row.get(28).ok().flatten();
+        let mute_on_battery: i64 = row.get(29).unwrap_or(0);
+        let mute_when_apps: Vec<String> = row
+            .get::<_, String>(30)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
 
         let id = id_str.parse::<WallpaperId>().map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -778,6 +786,8 @@ impl WallpaperLibrary {
                 video_rotation,
                 playback_speed_pct,
                 scale_mode,
+                mute_on_battery: mute_on_battery != 0,
+                mute_when_apps,
                 ..Default::default()
             },
         })
@@ -803,6 +813,80 @@ impl WallpaperLibrary {
             params![id.to_string(), tags_json, coll],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Updates a wallpaper's source path and resets processing status to completed (for repair).
+    pub fn update_source_path(
+        &self,
+        id: WallpaperId,
+        new_source: &str,
+    ) -> Result<bool, LibraryError> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE wallpapers SET source = ?2, processing_state = 'completed', processing_error = NULL WHERE id = ?1;",
+            params![id.to_string(), new_source],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Persists full playback configuration for a wallpaper.
+    pub fn update_config(
+        &self,
+        id: WallpaperId,
+        cfg: &PlaybackConfig,
+    ) -> Result<bool, LibraryError> {
+        let apps_json =
+            serde_json::to_string(&cfg.mute_when_apps).unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE wallpapers SET loop_playback = ?2, mute = ?3, volume = ?4, playback_speed_pct = ?5, scale_mode = ?6, video_rotation = ?7, mute_on_battery = ?8, mute_when_apps_json = ?9 WHERE id = ?1;",
+            params![
+                id.to_string(),
+                if cfg.loop_playback { 1i64 } else { 0i64 },
+                if cfg.mute { 1i64 } else { 0i64 },
+                cfg.volume.min(100),
+                cfg.playback_speed_pct.clamp(25, 200),
+                cfg.scale_mode.as_str(),
+                cfg.video_rotation,
+                if cfg.mute_on_battery { 1i64 } else { 0i64 },
+                apps_json,
+            ],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Resets playback configuration for a wallpaper back to safe defaults.
+    pub fn reset_config(&self, id: WallpaperId) -> Result<bool, LibraryError> {
+        let mut wp = match self.get(id)? {
+            Some(w) => w,
+            None => return Ok(false),
+        };
+        wp.config = PlaybackConfig::default();
+        self.update_config(id, &wp.config)
+    }
+
+    /// Updates per-wallpaper audio rules (`volume`, `mute`, `mute_on_battery`, `mute_when_apps`).
+    pub fn update_audio_rules(
+        &self,
+        id: WallpaperId,
+        volume: u32,
+        mute: bool,
+        mute_on_battery: bool,
+        mute_when_apps: Vec<String>,
+    ) -> Result<bool, LibraryError> {
+        let mut wp = match self.get(id)? {
+            Some(w) => w,
+            None => return Ok(false),
+        };
+        wp.config.volume = volume.min(100);
+        wp.config.mute = mute;
+        wp.config.mute_on_battery = mute_on_battery;
+        wp.config.mute_when_apps = mute_when_apps
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.update_config(id, &wp.config)
     }
 
     /// Records the last-played Unix timestamp for a wallpaper.

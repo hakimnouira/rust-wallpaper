@@ -1648,9 +1648,7 @@ pub fn compile_scene_pkg(
         serde_json::to_string_pretty(&meta).unwrap_or_default(),
     )?;
 
-    let index_html = output_dir.join("index.html");
-    fs::write(&index_html, SCENE_INDEX_HTML)?;
-    fs::write(output_dir.join("scene_player.js"), SCENE_PLAYER_JS)?;
+    let index_html = write_scene_html_wrapper(output_dir)?;
 
     Ok(CompiledScene {
         index_html,
@@ -1659,6 +1657,14 @@ pub fn compile_scene_pkg(
         height,
         title,
     })
+}
+
+/// Writes the `index.html` and `scene_player.js` runtime wrapper into a scene directory.
+pub fn write_scene_html_wrapper(output_dir: &Path) -> std::io::Result<PathBuf> {
+    let index_html = output_dir.join("index.html");
+    fs::write(&index_html, SCENE_INDEX_HTML)?;
+    fs::write(output_dir.join("scene_player.js"), SCENE_PLAYER_JS)?;
+    Ok(index_html)
 }
 
 const SCENE_INDEX_HTML: &str = r#"<!DOCTYPE html>

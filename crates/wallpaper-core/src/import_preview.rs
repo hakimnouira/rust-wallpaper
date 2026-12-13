@@ -175,11 +175,22 @@ pub fn inspect_import_candidate(path: &Path, existing: &[Wallpaper]) -> Result<I
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Untitled Wallpaper".to_string());
 
-    let (detected_kind, estimated_disk_bytes, entry_count, mut warnings) = if is_zip_file(path) {
-        inspect_zip_summary(path)
-    } else {
-        (detect_kind_from_path(path), file_size_bytes, 1, Vec::new())
-    };
+    let (detected_kind, estimated_disk_bytes, entry_count, mut warnings, title_override) =
+        if is_zip_file(path) {
+            if let Some(pack) = crate::wallpaper_pack::read_pack_manifest_from_zip(path) {
+                let (_, est_bytes, entries, mut w) = inspect_zip_summary(path);
+                if !pack.tags.is_empty() {
+                    w.push(format!("Shareable pack ({} tags included)", pack.tags.len()));
+                }
+                (pack.kind, est_bytes, entries, w, Some(pack.title))
+            } else {
+                let (k, b, e, w) = inspect_zip_summary(path);
+                (k, b, e, w, None)
+            }
+        } else {
+            (detect_kind_from_path(path), file_size_bytes, 1, Vec::new(), None)
+        };
+    let title = title_override.unwrap_or(title);
 
     if estimated_disk_bytes > LARGE_ARCHIVE_WARN_BYTES {
         let mb = estimated_disk_bytes / (1024 * 1024);

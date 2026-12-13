@@ -1303,6 +1303,35 @@ impl DesktopApp {
                 rules_dirty = true;
             }
         });
+        ui.horizontal(|ui| {
+            ui.small("App-specific quiet rule:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_app_rule_process)
+                    .hint_text("e.g. powerpnt.exe or obs64.exe")
+                    .desired_width(180.0),
+            );
+            if ui.small_button("+ Quiet when App Active").clicked() {
+                let proc_name = self.new_app_rule_process.trim().to_string();
+                if !proc_name.is_empty() {
+                    let id = next_id("app-quiet", &rules);
+                    rules.push(wallpaper_core::AutomationRule {
+                        id,
+                        name: format!("Quiet for {proc_name}"),
+                        enabled: true,
+                        trigger: wallpaper_core::AutomationTrigger::ForegroundApp {
+                            process_name: proc_name,
+                        },
+                        action: wallpaper_core::AutomationAction::QuietMode {
+                            mute: true,
+                            target_fps: Some(15),
+                        },
+                        cooldown_secs: 30,
+                    });
+                    self.new_app_rule_process.clear();
+                    rules_dirty = true;
+                }
+            }
+        });
 
         let mut delete_idx: Option<usize> = None;
         for (idx, rule) in rules.iter_mut().enumerate() {
@@ -1317,6 +1346,9 @@ impl DesktopApp {
                     } => format!("{start_hour:02}:00–{end_hour:02}:00"),
                     wallpaper_core::AutomationTrigger::OnBattery => "On Battery".into(),
                     wallpaper_core::AutomationTrigger::OnAcPower => "On AC Power".into(),
+                    wallpaper_core::AutomationTrigger::ForegroundApp { process_name } => {
+                        format!("App: {process_name}")
+                    }
                 };
                 let action_desc = match &rule.action {
                     wallpaper_core::AutomationAction::SetProfile { profile } => {
@@ -1367,6 +1399,87 @@ impl DesktopApp {
             self.send(
                 Command::SaveAutomationRules { rules },
                 "Saved automation rules.",
+            );
+        }
+
+        ui.separator();
+        ui.label("Wallpaper Transitions");
+        ui.small("Choose how Rust Wallpaper transitions when switching wallpapers.");
+        ui.add_space(4.0);
+        let mut tr = snapshot.transition;
+        let mut tr_ms = snapshot.transition_duration_ms;
+        let mut tr_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            for mode in wallpaper_core::WallpaperTransition::ALL {
+                if ui.selectable_label(tr == mode, mode.label()).clicked() {
+                    tr = mode;
+                    tr_changed = true;
+                }
+            }
+        });
+        if tr != wallpaper_core::WallpaperTransition::None
+            && ui
+                .add(
+                    egui::Slider::new(&mut tr_ms, 80..=1500)
+                        .text("Duration (ms)"),
+                )
+                .changed()
+        {
+            tr_changed = true;
+        }
+        if tr_changed {
+            self.send(
+                Command::SetTransitionSettings {
+                    transition: tr,
+                    duration_ms: tr_ms,
+                },
+                "Updated wallpaper transition settings.",
+            );
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label("Accessibility Controls");
+        ui.small("Tune motion intensity, contrast, or quickly pause all live wallpapers.");
+        ui.add_space(4.0);
+        let mut acc = snapshot.accessibility;
+        let mut acc_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            let pause_label = if acc.quick_pause_all {
+                "▶ Resume All Wallpapers"
+            } else {
+                "⏸ Quick Pause All"
+            };
+            if ui.button(pause_label).clicked() {
+                acc.quick_pause_all = !acc.quick_pause_all;
+                acc_changed = true;
+            }
+            if ui
+                .checkbox(&mut acc.reduced_motion, "Reduced Motion (15 FPS cap)")
+                .changed()
+            {
+                acc_changed = true;
+            }
+            if ui
+                .checkbox(&mut acc.lower_contrast, "Lower Contrast")
+                .changed()
+            {
+                acc_changed = true;
+            }
+        });
+        if ui
+            .add(
+                egui::Slider::new(&mut acc.motion_intensity, 0.2..=1.0)
+                    .text("Motion Intensity"),
+            )
+            .changed()
+        {
+            acc_changed = true;
+        }
+        if acc_changed {
+            self.send(
+                Command::SetAccessibilitySettings { settings: acc },
+                "Updated accessibility settings.",
             );
         }
 

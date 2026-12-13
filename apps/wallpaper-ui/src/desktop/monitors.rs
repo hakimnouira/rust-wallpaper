@@ -353,5 +353,75 @@ impl DesktopApp {
                 }
             }
         });
+
+        ui.add_space(12.0);
+        card_frame(&self.theme).show(ui, |ui| {
+            ui.strong("Monitor Layout Profiles");
+            ui.small("Save display assignments and auto-restore them when you dock, undock, or reconnect displays.");
+            if !snapshot.active_topology_signature.is_empty() {
+                ui.small(format!(
+                    "Current topology: {}",
+                    snapshot.active_topology_signature
+                ));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Profile name:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_layout_profile_name)
+                        .desired_width(160.0),
+                );
+                ui.checkbox(&mut self.new_layout_profile_auto, "Auto-apply on match");
+                if ui
+                    .add_enabled(snapshot.connected, egui::Button::new("Save Current Layout"))
+                    .clicked()
+                {
+                    let name = self.new_layout_profile_name.trim().to_string();
+                    if !name.is_empty() {
+                        self.send(
+                            Command::SaveLayoutProfile {
+                                name,
+                                auto_apply: self.new_layout_profile_auto,
+                            },
+                            "Saved monitor layout profile.",
+                        );
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            if snapshot.layout_profiles.is_empty() {
+                ui.small("No saved layout profiles yet.");
+            } else {
+                for profile in &snapshot.layout_profiles {
+                    ui.horizontal(|ui| {
+                        let matches_now =
+                            profile.topology_signature == snapshot.active_topology_signature;
+                        let badge = if matches_now { " [Active]" } else { "" };
+                        ui.strong(format!("{}{badge}", profile.name));
+                        ui.small(format!(
+                            "({} displays{})",
+                            profile.monitor_assignments.len(),
+                            if profile.auto_apply { ", auto" } else { "" }
+                        ));
+                        if ui.small_button("Apply").clicked() {
+                            self.send(
+                                Command::ApplyLayoutProfile {
+                                    id: profile.id.clone(),
+                                },
+                                &format!("Applying layout '{}'…", profile.name),
+                            );
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            self.send(
+                                Command::DeleteLayoutProfile {
+                                    id: profile.id.clone(),
+                                },
+                                &format!("Deleted layout '{}'.", profile.name),
+                            );
+                        }
+                    });
+                }
+            }
+        });
     }
 }

@@ -15,11 +15,18 @@ pub enum AutomationTrigger {
     OnBattery,
     /// Active while connected to AC / mains power.
     OnAcPower,
+    /// Active when the foreground window belongs to a matching process name (e.g. `vlc` or `obs64.exe`).
+    ForegroundApp { process_name: String },
+}
+
+fn normalize_process_name(name: &str) -> String {
+    let trimmed = name.trim().to_ascii_lowercase();
+    trimmed.strip_suffix(".exe").unwrap_or(&trimmed).to_string()
 }
 
 impl AutomationTrigger {
-    pub fn matches(&self, local_hour: u8, on_battery: bool) -> bool {
-        match *self {
+    pub fn matches(&self, local_hour: u8, on_battery: bool, foreground_process: &str) -> bool {
+        match self {
             Self::TimeWindow {
                 start_hour,
                 end_hour,
@@ -35,17 +42,23 @@ impl AutomationTrigger {
             }
             Self::OnBattery => on_battery,
             Self::OnAcPower => !on_battery,
+            Self::ForegroundApp { process_name } => {
+                let target = normalize_process_name(process_name);
+                let fg = normalize_process_name(foreground_process);
+                !target.is_empty() && fg == target
+            }
         }
     }
 
     pub fn describe(&self) -> String {
-        match *self {
+        match self {
             Self::TimeWindow {
                 start_hour,
                 end_hour,
             } => format!("Time {:02}:00–{:02}:59", start_hour % 24, end_hour % 24),
             Self::OnBattery => "On battery power".to_string(),
             Self::OnAcPower => "On AC power".to_string(),
+            Self::ForegroundApp { process_name } => format!("App active: {process_name}"),
         }
     }
 }
@@ -138,6 +151,7 @@ impl AutomationEngine {
         rules: &[AutomationRule],
         local_hour: u8,
         on_battery: bool,
+        foreground_process: &str,
         now: Instant,
     ) -> Option<FiredAutomationRule> {
         let mut fired: Option<FiredAutomationRule> = None;
@@ -146,7 +160,7 @@ impl AutomationEngine {
                 self.active_state.insert(rule.id.clone(), false);
                 continue;
             }
-            let currently_matches = rule.trigger.matches(local_hour, on_battery);
+            let currently_matches = rule.trigger.matches(local_hour, on_battery, foreground_process);
             let was_active = self.active_state.get(&rule.id).copied().unwrap_or(false);
             self.active_state.insert(rule.id.clone(), currently_matches);
 
@@ -191,20 +205,26 @@ mod tests {
             start_hour: 20,
             end_hour: 6,
         };
-        assert!(evening.matches(20, false));
-        assert!(evening.matches(23, false));
-        assert!(evening.matches(0, false));
-        assert!(evening.matches(6, false));
-        assert!(!evening.matches(7, false));
-        assert!(!evening.matches(19, false));
+        assert!(evening.matches(20, false, ""));
+        assert!(evening.matches(23, false, ""));
+        assert!(evening.matches(0, false, ""));
+        assert!(evening.matches(6, false, ""));
+        assert!(!evening.matches(7, false, ""));
+        assert!(!evening.matches(19, false, ""));
 
         let daytime = AutomationTrigger::TimeWindow {
             start_hour: 9,
             end_hour: 17,
         };
-        assert!(daytime.matches(9, false));
-        assert!(daytime.matches(17, false));
-        assert!(!daytime.matches(18, false));
+        assert!(daytime.matches(9, false, ""));
+        assert!(daytime.matches(17, false, ""));
+        assert!(!daytime.matches(18, false, ""));
+
+        let app = AutomationTrigger::ForegroundApp {
+            process_name: "POWERPNT.EXE".into(),
+        };
+        assert!(app.matches(12, false, "powerpnt"));
+        assert!(!app.matches(12, false, "chrome.exe"));
     }
 
     #[test]
@@ -224,20 +244,20 @@ mod tests {
         }];
 
         // Fires on initial battery transition
-        let fired = engine.evaluate(&rules, 14, true, t0).unwrap();
+        let fired = engine.evaluate(&rules, 14, true, "", t0).unwrap();
         assert_eq!(fired.rule_id, "bat-quiet");
         assert!(fired.explanation.contains("Battery Quiet Mode"));
         assert!(fired.explanation.contains("24 FPS"));
 
         // Staying on battery does not re-fire
-        assert!(engine.evaluate(&rules, 14, true, t0 + Duration::from_secs(5)).is_none());
+        assert!(engine.evaluate(&rules, 14, true, "", t0 + Duration::from_secs(5)).is_none());
 
         // Flapping off then back on within 60s cooldown is suppressed
-        assert!(engine.evaluate(&rules, 14, false, t0 + Duration::from_secs(10)).is_none());
-        assert!(engine.evaluate(&rules, 14, true, t0 + Duration::from_secs(20)).is_none());
+        assert!(engine.evaluate(&rules, 14, false, "", t0 + Duration::from_secs(10)).is_none());
+        assert!(engine.evaluate(&rules, 14, true, "", t0 + Duration::from_secs(20)).is_none());
 
         // Flapping off then back on after cooldown fires again
-        assert!(engine.evaluate(&rules, 14, false, t0 + Duration::from_secs(70)).is_none());
-        assert!(engine.evaluate(&rules, 14, true, t0 + Duration::from_secs(80)).is_some());
+        assert!(engine.evaluate(&rules, 14, false, "", t0 + Duration::from_secs(70)).is_none());
+        assert!(engine.evaluate(&rules, 14, true, "", t0 + Duration::from_secs(80)).is_some());
     }
 }

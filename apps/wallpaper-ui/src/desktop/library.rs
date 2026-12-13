@@ -424,6 +424,30 @@ impl DesktopApp {
             {
                 self.library_subtab = LibrarySubtab::Playlists;
             }
+            if ui
+                .selectable_label(
+                    self.library_subtab == LibrarySubtab::SceneCreator,
+                    "Scene Creator",
+                )
+                .clicked()
+            {
+                self.library_subtab = LibrarySubtab::SceneCreator;
+            }
+            let health_label = if snapshot.health_issue_count > 0 {
+                format!("Health & Repair ({})", snapshot.health_issue_count)
+            } else {
+                "Health & Repair".to_string()
+            };
+            if ui
+                .selectable_label(
+                    self.library_subtab == LibrarySubtab::Health,
+                    health_label,
+                )
+                .clicked()
+            {
+                self.library_subtab = LibrarySubtab::Health;
+                self.send(Command::GetHealthIssues, "Checking wallpaper health…");
+            }
 
             if self.library_subtab == LibrarySubtab::Wallpapers {
                 ui.separator();
@@ -624,6 +648,14 @@ impl DesktopApp {
             self.render_playlists_subtab(ui, snapshot);
             return;
         }
+        if self.library_subtab == LibrarySubtab::SceneCreator {
+            self.render_scene_creator_subtab(ui, snapshot);
+            return;
+        }
+        if self.library_subtab == LibrarySubtab::Health {
+            self.render_health_subtab(ui, snapshot);
+            return;
+        }
 
         // Active Playlist Banner if currently playing
         if let Some(ref pl_id) = self.active_playlist_id {
@@ -780,6 +812,91 @@ impl DesktopApp {
                     }
 
                     ui.label(format!("✓ {} selected", self.selected_wallpapers.len()));
+                    let ids: Vec<WallpaperId> =
+                        self.selected_wallpapers.iter().copied().collect();
+                    if ui.small_button("★ Fav").clicked() {
+                        self.send(
+                            Command::BulkUpdateWallpapers {
+                                wallpaper_ids: ids.clone(),
+                                favorite: Some(true),
+                                add_tags: Vec::new(),
+                                set_collection: None,
+                                delete: false,
+                            },
+                            "Favoriting selected wallpapers…",
+                        );
+                    }
+                    if ui.small_button("☆ Unfav").clicked() {
+                        self.send(
+                            Command::BulkUpdateWallpapers {
+                                wallpaper_ids: ids.clone(),
+                                favorite: Some(false),
+                                add_tags: Vec::new(),
+                                set_collection: None,
+                                delete: false,
+                            },
+                            "Unfavoriting selected wallpapers…",
+                        );
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.bulk_tag_draft)
+                            .hint_text("tag")
+                            .desired_width(80.0),
+                    );
+                    if ui.small_button("+ Tag").clicked() {
+                        let tag = self.bulk_tag_draft.trim().to_string();
+                        if !tag.is_empty() {
+                            self.send(
+                                Command::BulkUpdateWallpapers {
+                                    wallpaper_ids: ids.clone(),
+                                    favorite: None,
+                                    add_tags: vec![tag],
+                                    set_collection: None,
+                                    delete: false,
+                                },
+                                "Adding tag to selected wallpapers…",
+                            );
+                            self.bulk_tag_draft.clear();
+                        }
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.bulk_collection_draft)
+                            .hint_text("collection")
+                            .desired_width(90.0),
+                    );
+                    if ui.small_button("Set Col").clicked() {
+                        let col = self.bulk_collection_draft.trim().to_string();
+                        let val = if col.is_empty() { None } else { Some(col) };
+                        self.send(
+                            Command::BulkUpdateWallpapers {
+                                wallpaper_ids: ids.clone(),
+                                favorite: None,
+                                add_tags: Vec::new(),
+                                set_collection: Some(val),
+                                delete: false,
+                            },
+                            "Updating collection for selected wallpapers…",
+                        );
+                    }
+                    if ui
+                        .small_button(
+                            egui::RichText::new("Delete Selected")
+                                .color(egui::Color32::from_rgb(239, 68, 68)),
+                        )
+                        .clicked()
+                    {
+                        self.send(
+                            Command::BulkUpdateWallpapers {
+                                wallpaper_ids: ids,
+                                favorite: None,
+                                add_tags: Vec::new(),
+                                set_collection: None,
+                                delete: true,
+                            },
+                            "Deleting selected wallpapers…",
+                        );
+                        self.selected_wallpapers.clear();
+                    }
                 } else if !filtered.is_empty() && ui.button("Select All Visible").clicked() {
                     for wp in &filtered {
                         self.selected_wallpapers.insert(wp.id);
@@ -789,6 +906,39 @@ impl DesktopApp {
         });
 
         ui.separator();
+
+        // Offline Library Recommendations strip
+        if !snapshot.wallpapers.is_empty() {
+            let target_aspect = snapshot
+                .monitors
+                .first()
+                .map(|m| (m.width, m.height));
+            let recs =
+                wallpaper_core::recommend_wallpapers(&snapshot.wallpapers, target_aspect, 4);
+            if !recs.is_empty() {
+                ui.collapsing("✨ Recommended for You (Offline)", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for rec in recs {
+                            if let Some(wp) = snapshot
+                                .wallpapers
+                                .iter()
+                                .find(|w| w.id == rec.wallpaper_id)
+                            {
+                                let label = format!(
+                                    "{} — {}",
+                                    compact_wallpaper_title(wp.title(), 22),
+                                    rec.reason
+                                );
+                                if ui.small_button(label).clicked() {
+                                    self.selected_wallpaper = Some(wp.id);
+                                }
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        }
 
         // Empty & No-Results States
         if snapshot.wallpapers.is_empty() {
@@ -1383,6 +1533,81 @@ impl DesktopApp {
                                 ui.add_space(8.0);
                                 ui.separator();
                             }
+
+                            // Per-Wallpaper Audio Rules & Shareable Pack Export
+                            if self.audio_rules_editing_id != Some(wp.id) {
+                                self.audio_rules_editing_id = Some(wp.id);
+                                self.audio_volume_draft = wp.config.volume;
+                                self.audio_mute_draft = wp.config.mute;
+                                self.audio_mute_battery_draft = wp.config.mute_on_battery;
+                                self.audio_mute_apps_draft = wp.config.mute_when_apps.join(", ");
+                            }
+                            ui.strong("🔊 Audio Rules & Pack Export");
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.audio_mute_draft, "Mute");
+                                ui.add(
+                                    egui::Slider::new(&mut self.audio_volume_draft, 0..=100)
+                                        .text("Vol %"),
+                                );
+                            });
+                            ui.checkbox(
+                                &mut self.audio_mute_battery_draft,
+                                "Mute when on battery",
+                            );
+                            ui.horizontal(|ui| {
+                                ui.small("Mute when apps active:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.audio_mute_apps_draft)
+                                        .hint_text("zoom.exe, teams.exe")
+                                        .desired_width(145.0),
+                                );
+                                if ui.small_button("Save Audio").clicked() {
+                                    let apps: Vec<String> = self
+                                        .audio_mute_apps_draft
+                                        .split(',')
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
+                                    self.send(
+                                        Command::SetWallpaperAudioRules {
+                                            wallpaper_id: wp.id,
+                                            volume: self.audio_volume_draft,
+                                            mute: self.audio_mute_draft,
+                                            mute_on_battery: self.audio_mute_battery_draft,
+                                            mute_when_apps: apps,
+                                        },
+                                        "Saved per-wallpaper audio rules.",
+                                    );
+                                }
+                            });
+                            if ui.button("📦 Export Shareable Pack (.rwpack.zip)…").clicked() {
+                                let default_name = format!(
+                                    "{}.rwpack.zip",
+                                    wp.title()
+                                        .chars()
+                                        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                            c
+                                        } else {
+                                            '_'
+                                        })
+                                        .collect::<String>()
+                                );
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name(&default_name)
+                                    .add_filter("RustWallpaper Pack", &["zip"])
+                                    .save_file()
+                                {
+                                    self.send(
+                                        Command::ExportWallpaperPack {
+                                            wallpaper_id: wp.id,
+                                            output_path: path.display().to_string(),
+                                        },
+                                        "Exporting shareable wallpaper pack…",
+                                    );
+                                }
+                            }
+                            ui.add_space(6.0);
+                            ui.separator();
 
                             // Resource Usage & 10s Benchmark
                             ui.strong("⚡ Resource Usage (10s Benchmark)");
@@ -2482,6 +2707,229 @@ impl DesktopApp {
                 "Playlist started!",
             );
             self.cycle_playlist_wallpaper(snapshot);
+        }
+    }
+
+    fn render_scene_creator_subtab(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        ui.heading("Scene Creator with Live Preview");
+        ui.small("Design a procedural live scene with visual presets, colors, effects, and motion, then add it directly to your library.");
+        ui.add_space(8.0);
+
+        ui.columns(2, |cols| {
+            // Left: live preview canvas
+            cols[0].strong("Live Preview");
+            cols[0].add_space(4.0);
+            let (rect, _) = cols[0].allocate_exact_size(
+                egui::vec2(cols[0].available_width().min(460.0), 260.0),
+                egui::Sense::hover(),
+            );
+            let painter = cols[0].painter_at(rect);
+            let spec = &self.scene_creator_spec;
+            let t = cols[0].input(|i| i.time) as f32 * spec.effect_speed;
+            let p_col = spec.primary_color;
+            let s_col = spec.secondary_color;
+            let scale_rgb = |c: [u8; 3], factor: f32| -> egui::Color32 {
+                let b = spec.brightness * spec.contrast * factor;
+                egui::Color32::from_rgb(
+                    (c[0] as f32 * b).clamp(0.0, 255.0) as u8,
+                    (c[1] as f32 * b).clamp(0.0, 255.0) as u8,
+                    (c[2] as f32 * b).clamp(0.0, 255.0) as u8,
+                )
+            };
+            painter.rect_filled(rect, 8.0, scale_rgb(s_col, 0.28));
+            let primary = scale_rgb(p_col, 0.95);
+            match spec.pattern {
+                wallpaper_core::ScenePattern::Aurora => {
+                    for band in 0..5 {
+                        let y_off = ((t * 0.8 + band as f32 * 0.7).sin() * 24.0)
+                            * spec.effect_intensity;
+                        let cy = rect.top() + rect.height() * (0.28 + band as f32 * 0.12) + y_off;
+                        painter.rect_filled(
+                            egui::Rect::from_center_size(
+                                egui::pos2(rect.center().x, cy),
+                                egui::vec2(rect.width() * 0.92, 22.0 * spec.bloom_intensity.max(0.4)),
+                            ),
+                            12.0,
+                            egui::Color32::from_rgba_unmultiplied(
+                                primary.r(),
+                                primary.g(),
+                                primary.b(),
+                                75,
+                            ),
+                        );
+                    }
+                }
+                wallpaper_core::ScenePattern::Starfield => {
+                    for i in 0..40 {
+                        let fx = ((i * 73 % 97) as f32 / 97.0 + t * 0.02 * ((i % 3 + 1) as f32)).fract();
+                        let fy = (i * 41 % 89) as f32 / 89.0;
+                        let pos = egui::pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height());
+                        painter.circle_filled(pos, 1.5 + (i % 3) as f32 * 0.7, primary);
+                    }
+                }
+                wallpaper_core::ScenePattern::NeonGrid => {
+                    let horizon = rect.top() + rect.height() * 0.55;
+                    for row in 0..7 {
+                        let y = horizon + (row as f32 / 6.0) * rect.height() * 0.42;
+                        painter.line_segment(
+                            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                            egui::Stroke::new(1.0, primary),
+                        );
+                    }
+                    for col in 0..10 {
+                        let x = rect.left() + (col as f32 / 9.0) * rect.width();
+                        painter.line_segment(
+                            [egui::pos2(rect.center().x + (x - rect.center().x) * 0.3, horizon), egui::pos2(x, rect.bottom())],
+                            egui::Stroke::new(1.0, primary),
+                        );
+                    }
+                }
+                wallpaper_core::ScenePattern::SunsetGradient => {
+                    let sun_pos = egui::pos2(rect.center().x, rect.center().y + (t.sin() * 4.0));
+                    painter.circle_filled(
+                        sun_pos,
+                        48.0 * spec.bloom_intensity.clamp(0.6, 1.5),
+                        primary,
+                    );
+                }
+                wallpaper_core::ScenePattern::MinimalPulse => {
+                    let pulse = 1.0 + (t * 1.5).sin() * 0.15 * spec.effect_intensity;
+                    painter.circle_filled(rect.center(), 56.0 * pulse, primary);
+                }
+            }
+            cols[0].ctx().request_repaint_after(Duration::from_millis(40));
+
+            // Right: controls
+            cols[1].horizontal(|ui| {
+                ui.label("Title:");
+                ui.text_edit_singleline(&mut self.scene_creator_spec.title);
+            });
+            cols[1].horizontal_wrapped(|ui| {
+                ui.small("Pattern:");
+                for pat in wallpaper_core::ScenePattern::ALL {
+                    if ui
+                        .selectable_label(self.scene_creator_spec.pattern == pat, pat.label())
+                        .clicked()
+                    {
+                        self.scene_creator_spec.pattern = pat;
+                    }
+                }
+            });
+            cols[1].horizontal(|ui| {
+                ui.small("Primary:");
+                ui.color_edit_button_srgb(&mut self.scene_creator_spec.primary_color);
+                ui.small("Secondary:");
+                ui.color_edit_button_srgb(&mut self.scene_creator_spec.secondary_color);
+            });
+            cols[1].add(
+                egui::Slider::new(&mut self.scene_creator_spec.brightness, 0.3..=2.0)
+                    .text("Brightness"),
+            );
+            cols[1].add(
+                egui::Slider::new(&mut self.scene_creator_spec.contrast, 0.5..=2.0)
+                    .text("Contrast"),
+            );
+            cols[1].add(
+                egui::Slider::new(&mut self.scene_creator_spec.bloom_intensity, 0.0..=2.0)
+                    .text("Bloom"),
+            );
+            cols[1].add(
+                egui::Slider::new(&mut self.scene_creator_spec.effect_speed, 0.25..=2.5)
+                    .text("Motion Speed"),
+            );
+            cols[1].add(
+                egui::Slider::new(&mut self.scene_creator_spec.effect_intensity, 0.0..=2.0)
+                    .text("Effect Intensity"),
+            );
+            cols[1].checkbox(&mut self.scene_creator_spec.parallax_enabled, "Cursor Parallax");
+            cols[1].add_space(6.0);
+            if cols[1]
+                .add_enabled(
+                    snapshot.connected,
+                    egui::Button::new("✨ Create & Add to Library"),
+                )
+                .clicked()
+            {
+                self.send(
+                    Command::CreateCustomScene {
+                        spec: self.scene_creator_spec.clone(),
+                    },
+                    "Creating custom scene wallpaper…",
+                );
+                self.library_subtab = LibrarySubtab::Wallpapers;
+            }
+        });
+    }
+
+    fn render_health_subtab(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        ui.horizontal(|ui| {
+            ui.heading("Wallpaper Health & Repair");
+            if ui
+                .add_enabled(snapshot.connected, egui::Button::new("Refresh"))
+                .clicked()
+            {
+                self.send(Command::GetHealthIssues, "Scanning wallpaper health…");
+            }
+        });
+        ui.small("Inspect missing files, failed metadata extraction, or player errors and repair them in place.");
+        ui.add_space(8.0);
+
+        if snapshot.health_issues.is_empty() {
+            ui.colored_label(
+                egui::Color32::from_rgb(16, 185, 129),
+                "✓ All wallpapers and active players look healthy (0 issues detected).",
+            );
+            return;
+        }
+
+        for issue in &snapshot.health_issues {
+            card_frame(&self.theme).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let kind_label = match issue.kind {
+                        wallpaper_protocol::HealthIssueKind::MissingFile => "Missing File",
+                        wallpaper_protocol::HealthIssueKind::ProcessingFailed => "Processing Failed",
+                        wallpaper_protocol::HealthIssueKind::PlayerFault => "Player Fault",
+                    };
+                    ui.colored_label(
+                        egui::Color32::from_rgb(245, 158, 11),
+                        format!("[{kind_label}]"),
+                    );
+                    ui.strong(&issue.title);
+                });
+                ui.small(&issue.reason);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.small_button("Retry").clicked() {
+                        self.send(
+                            Command::RetryWallpaper {
+                                wallpaper_id: issue.wallpaper_id,
+                                monitor: issue.monitor.clone(),
+                            },
+                            "Retrying wallpaper…",
+                        );
+                    }
+                    if let Some(id) = issue.wallpaper_id {
+                        if ui.small_button("Locate Missing File…").clicked() {
+                            if let Some(path) = rfd::FileDialog::new().pick_file() {
+                                self.send(
+                                    Command::RepairWallpaperPath {
+                                        wallpaper_id: id,
+                                        new_path: path.display().to_string(),
+                                    },
+                                    "Updating wallpaper file path…",
+                                );
+                            }
+                        }
+                        if ui.small_button("Reset Settings").clicked() {
+                            self.send(
+                                Command::ResetWallpaperSettings { wallpaper_id: id },
+                                "Reset wallpaper settings to defaults.",
+                            );
+                        }
+                    }
+                });
+            });
+            ui.add_space(4.0);
         }
     }
 }

@@ -69,6 +69,13 @@ mod desktop {
         profile_comparison: Option<wallpaper_protocol::ProfileComparisonResult>,
         automation_rules: Vec<wallpaper_core::AutomationRule>,
         active_automation_rule: Option<String>,
+        layout_profiles: Vec<wallpaper_core::MonitorLayoutProfile>,
+        active_topology_signature: String,
+        transition: wallpaper_core::WallpaperTransition,
+        transition_duration_ms: u32,
+        accessibility: wallpaper_core::AccessibilitySettings,
+        health_issues: Vec<wallpaper_protocol::WallpaperHealthIssue>,
+        health_issue_count: usize,
         exported_setup_json: Option<String>,
         pending_import_preview: Option<wallpaper_core::ImportPreview>,
         setup_restore_notice: Option<String>,
@@ -112,6 +119,8 @@ mod desktop {
         #[default]
         Wallpapers,
         Playlists,
+        SceneCreator,
+        Health,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -329,6 +338,17 @@ mod desktop {
         pub(crate) org_tags_draft: String,
         pub(crate) org_collection_draft: String,
         pub(crate) org_editing_id: Option<WallpaperId>,
+        pub(crate) bulk_tag_draft: String,
+        pub(crate) bulk_collection_draft: String,
+        pub(crate) scene_creator_spec: wallpaper_core::SceneCreatorSpec,
+        pub(crate) audio_rules_editing_id: Option<WallpaperId>,
+        pub(crate) audio_volume_draft: u32,
+        pub(crate) audio_mute_draft: bool,
+        pub(crate) audio_mute_battery_draft: bool,
+        pub(crate) audio_mute_apps_draft: String,
+        pub(crate) new_layout_profile_name: String,
+        pub(crate) new_layout_profile_auto: bool,
+        pub(crate) new_app_rule_process: String,
         pub(crate) browse_category: browse::BrowseCategory,
         pub(crate) browse_use_isolated: bool,
         pub(crate) compare_wallpaper_id: Option<WallpaperId>,
@@ -507,6 +527,17 @@ mod desktop {
                 org_tags_draft: String::new(),
                 org_collection_draft: String::new(),
                 org_editing_id: None,
+                bulk_tag_draft: String::new(),
+                bulk_collection_draft: String::new(),
+                scene_creator_spec: wallpaper_core::SceneCreatorSpec::default(),
+                audio_rules_editing_id: None,
+                audio_volume_draft: 100,
+                audio_mute_draft: true,
+                audio_mute_battery_draft: false,
+                audio_mute_apps_draft: String::new(),
+                new_layout_profile_name: "Desk Setup".into(),
+                new_layout_profile_auto: true,
+                new_app_rule_process: String::new(),
                 browse_category: browse::BrowseCategory::All,
                 browse_use_isolated: false,
                 compare_wallpaper_id: None,
@@ -2041,6 +2072,40 @@ mod desktop {
                                             *state = Arc::new(next);
                                         }
                                     }
+                                    Ok(Response::LayoutProfiles(profiles)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.layout_profiles = profiles;
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::HealthIssues(issues)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.health_issue_count = issues.len();
+                                            next.health_issues = issues;
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::PackExported { path, bytes }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(format!(
+                                                "Exported wallpaper pack to {path} ({}).",
+                                                format_file_size(bytes)
+                                            ));
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::BulkUpdated { updated, deleted }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(format!(
+                                                "Bulk update complete: {updated} updated, {deleted} deleted."
+                                            ));
+                                            *state = Arc::new(next);
+                                        }
+                                    }
                                     Ok(_) => {}
                                     Err(error) => {
                                         if let Ok(mut state) = snapshot.lock() {
@@ -2112,6 +2177,18 @@ mod desktop {
                                             profile_comparison: dash.profile_comparison,
                                             automation_rules: dash.automation_rules,
                                             active_automation_rule: dash.active_automation_rule,
+                                            layout_profiles: dash.layout_profiles,
+                                            active_topology_signature: dash
+                                                .active_topology_signature,
+                                            transition: dash.transition,
+                                            transition_duration_ms: dash.transition_duration_ms,
+                                            accessibility: dash.accessibility,
+                                            health_issues: snapshot
+                                                .lock()
+                                                .ok()
+                                                .map(|s| s.health_issues.clone())
+                                                .unwrap_or_default(),
+                                            health_issue_count: dash.health_issue_count,
                                             exported_setup_json: snapshot
                                                 .lock()
                                                 .ok()
@@ -2196,6 +2273,40 @@ mod desktop {
                                         if let Ok(mut state) = snapshot.lock() {
                                             let mut next = (**state).clone();
                                             next.pending_import_preview = Some(preview);
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::LayoutProfiles(profiles)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.layout_profiles = profiles;
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::HealthIssues(issues)) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.health_issue_count = issues.len();
+                                            next.health_issues = issues;
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::PackExported { path, bytes }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(format!(
+                                                "Exported wallpaper pack to {path} ({}).",
+                                                format_file_size(bytes)
+                                            ));
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::BulkUpdated { updated, deleted }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(format!(
+                                                "Bulk update complete: {updated} updated, {deleted} deleted."
+                                            ));
                                             *state = Arc::new(next);
                                         }
                                     }

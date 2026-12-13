@@ -412,6 +412,10 @@ pub fn run_daemon_with_options(
         let mut active_benchmark: Option<ipc_commands::ActiveBenchmark> = None;
         let mut automation_engine = wallpaper_core::AutomationEngine::new();
         let mut last_automation_tick = Instant::now();
+        let mut last_foreground_process = String::new();
+        let mut last_topology_signature = String::new();
+        let mut last_effective_mute: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
         let mut per_monitor_adaptive: std::collections::HashMap<
             String,
             wallpaper_core::AdaptiveResourceController,
@@ -1069,6 +1073,7 @@ pub fn run_daemon_with_options(
             if now.saturating_duration_since(last_poll) >= runtime.runtime.poll_interval() {
                 last_poll = now;
                 let probe = tracker.probe();
+                last_foreground_process = probe.foreground.process_name;
                 runtime
                     .runtime
                     .observe_foreground(&known_monitors, &probe.observations, now);
@@ -1141,6 +1146,7 @@ pub fn run_daemon_with_options(
                     &daemon_cache.automation_rules,
                     local_hour as u8,
                     on_battery,
+                    &last_foreground_process,
                     now,
                 ) {
                     daemon_cache.active_automation_rule = Some(fired.explanation.clone());
@@ -1205,6 +1211,61 @@ pub fn run_daemon_with_options(
                                 }
                             }
                         }
+                    }
+                }
+
+                // Per-wallpaper audio rules (mute on battery or when specified apps are active)
+                if let Ok(wps) = library.list() {
+                    for dev in &known_monitors {
+                        if let Some(src) = ipc_commands::assigned_source(&runtime, dev) {
+                            if let Some(wp) = wps.iter().find(|w| {
+                                w.metadata
+                                    .source
+                                    .eq_ignore_ascii_case(&src.to_string_lossy())
+                            }) {
+                                if wp.config.mute_on_battery || !wp.config.mute_when_apps.is_empty() {
+                                    let want_mute = wp
+                                        .config
+                                        .effective_muted(on_battery, &last_foreground_process);
+                                    if last_effective_mute.get(dev).copied() != Some(want_mute) {
+                                        let _ = manager.set_mute_monitor(dev, want_mute);
+                                        last_effective_mute.insert(dev.clone(), want_mute);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Auto-apply matching monitor layout profile when topology changes (dock/undock)
+            if !daemon_cache.active_topology_signature.is_empty()
+                && daemon_cache.active_topology_signature != last_topology_signature
+            {
+                last_topology_signature = daemon_cache.active_topology_signature.clone();
+                if let Some(profile) = wallpaper_core::find_matching_profile(
+                    &daemon_cache.layout_profiles,
+                    &last_topology_signature,
+                )
+                .cloned()
+                {
+                    if let Ok(wps) = library.list() {
+                        for mon in &daemon_cache.monitors {
+                            if let Some(&wp_id) = profile.monitor_assignments.get(&mon.id) {
+                                if let Some(wp) = wps.iter().find(|w| w.id == wp_id) {
+                                    let _ = runtime.assign_user(
+                                        &mon.device_name,
+                                        Assignment {
+                                            video_path: PathBuf::from(&wp.metadata.source),
+                                            config: wp.config.clone(),
+                                        },
+                                        &mut manager,
+                                        now,
+                                    );
+                                }
+                            }
+                        }
+                        info!(profile = %profile.name, "Auto-applied monitor layout profile on topology change");
                     }
                 }
             }
@@ -1401,6 +1462,13 @@ fn sync_monitors(
                 .map(|m| m.info.device_name.clone())
                 .collect();
             daemon_cache.set_monitors_from_details(&monitors);
+            let tuples: Vec<(String, u32, u32)> = daemon_cache
+                .monitors
+                .iter()
+                .map(|m| (m.id.clone(), m.width, m.height))
+                .collect();
+            daemon_cache.active_topology_signature =
+                wallpaper_core::compute_topology_signature(&tuples);
             let report = runtime.sync_topology(
                 monitors.into_iter().map(|m| m.into_descriptor()).collect(),
                 manager,

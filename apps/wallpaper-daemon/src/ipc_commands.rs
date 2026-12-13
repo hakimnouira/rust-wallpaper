@@ -17,6 +17,52 @@ const ROTATION_AUTO_ENABLED_KEY: &str = "rotation.auto_cycle_enabled";
 const ROTATION_AUTO_INTERVAL_KEY: &str = "rotation.auto_cycle_interval_secs";
 const ROTATION_AUTO_SHUFFLE_KEY: &str = "rotation.auto_cycle_shuffle";
 const AUTOMATION_RULES_KEY: &str = "automation.rules_json";
+const LAYOUT_PROFILES_KEY: &str = "monitors.layout_profiles_json";
+const ACCESSIBILITY_KEY: &str = "accessibility.settings_json";
+const TRANSITION_KEY: &str = "playback.transition";
+const TRANSITION_DURATION_KEY: &str = "playback.transition_duration_ms";
+
+pub(super) fn load_layout_profiles(
+    library: &WallpaperLibrary,
+) -> Vec<wallpaper_core::MonitorLayoutProfile> {
+    library
+        .get_setting(LAYOUT_PROFILES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_layout_profiles(
+    library: &WallpaperLibrary,
+    profiles: &[wallpaper_core::MonitorLayoutProfile],
+) -> Result<(), String> {
+    let json = serde_json::to_string(profiles).map_err(|e| e.to_string())?;
+    library
+        .set_setting(LAYOUT_PROFILES_KEY, &json)
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn load_accessibility_settings(
+    library: &WallpaperLibrary,
+) -> wallpaper_core::AccessibilitySettings {
+    library
+        .get_setting(ACCESSIBILITY_KEY)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_accessibility_settings(
+    library: &WallpaperLibrary,
+    settings: &wallpaper_core::AccessibilitySettings,
+) -> Result<(), String> {
+    let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+    library
+        .set_setting(ACCESSIBILITY_KEY, &json)
+        .map_err(|e| e.to_string())
+}
 
 pub(super) fn load_automation_rules(library: &WallpaperLibrary) -> Vec<wallpaper_core::AutomationRule> {
     library
@@ -71,6 +117,19 @@ pub(super) fn load_playback_settings(library: &WallpaperLibrary) -> PlaybackSett
             ADAPTIVE_RESOURCE_MODE_KEY,
             default.adaptive_resource_mode,
         ),
+        transition: library
+            .get_setting(TRANSITION_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str(&format!("\"{v}\"")).ok())
+            .unwrap_or(default.transition),
+        transition_duration_ms: library
+            .get_setting(TRANSITION_DURATION_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u32>().ok())
+            .map(|ms| ms.clamp(50, 2000))
+            .unwrap_or(default.transition_duration_ms),
     }
 }
 
@@ -85,6 +144,13 @@ fn persist_playback_settings(library: &WallpaperLibrary, settings: PlaybackSetti
     ] {
         let _ = library.set_setting(key, if value { "1" } else { "0" });
     }
+    if let Ok(tr_json) = serde_json::to_string(&settings.transition) {
+        let _ = library.set_setting(TRANSITION_KEY, tr_json.trim_matches('"'));
+    }
+    let _ = library.set_setting(
+        TRANSITION_DURATION_KEY,
+        &settings.transition_duration_ms.to_string(),
+    );
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -407,6 +473,9 @@ pub(super) struct DaemonCache {
     pub last_comparison: Option<wallpaper_protocol::ProfileComparisonResult>,
     pub automation_rules: Vec<wallpaper_core::AutomationRule>,
     pub active_automation_rule: Option<String>,
+    pub layout_profiles: Vec<wallpaper_core::MonitorLayoutProfile>,
+    pub active_topology_signature: String,
+    pub accessibility: wallpaper_core::AccessibilitySettings,
 }
 
 impl DaemonCache {
@@ -427,6 +496,8 @@ impl DaemonCache {
             .unwrap_or(900);
         let auto_cycle_shuffle = load_bool(library, ROTATION_AUTO_SHUFFLE_KEY, true);
         let automation_rules = load_automation_rules(library);
+        let layout_profiles = load_layout_profiles(library);
+        let accessibility = load_accessibility_settings(library);
 
         Self {
             monitors: Vec::new(),
@@ -453,6 +524,9 @@ impl DaemonCache {
             last_comparison: None,
             automation_rules,
             active_automation_rule: None,
+            layout_profiles,
+            active_topology_signature: String::new(),
+            accessibility,
         }
     }
 
@@ -603,6 +677,13 @@ fn build_player_status_items(
     items
 }
 
+pub(super) fn assigned_source(runtime: &RuntimeSupervisor, device: &str) -> Option<PathBuf> {
+    let reg = runtime.lifecycle.registry();
+    let desc = reg.descriptor_for_device(device)?;
+    reg.desired(&desc.id)
+        .map(|(assignment, _)| assignment.video_path.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_wallpaper_by_id(
     wallpaper_id: wallpaper_core::WallpaperId,
@@ -627,6 +708,13 @@ fn apply_wallpaper_by_id(
         })?;
     let _playback_guard =
         wallpaper_core::storage_cleanup::ActivePathGuard::global(&wallpaper.metadata.source);
+
+    let pb_settings = runtime.runtime.playback_settings();
+    if pb_settings.transition != wallpaper_core::WallpaperTransition::None {
+        manager.pause_all();
+        let pause_ms = pb_settings.transition_duration_ms.clamp(60, 450) as u64;
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+    }
 
     let is_span = monitor.as_deref().is_some_and(|m| {
         m.eq_ignore_ascii_case(wallpaper_windows::SPAN_DEVICE_NAME)
@@ -988,6 +1076,7 @@ pub(super) fn dispatch_ipc(
             let mut _extracted_guard = None;
             let mut import_path = path.clone();
             let mut import_title = title.clone();
+            let mut pack_manifest: Option<wallpaper_core::WallpaperPackManifest> = None;
             if wallpaper_core::is_zip_file(std::path::Path::new(&path)) {
                 let local_app_data = std::env::var_os("LOCALAPPDATA")
                     .map(PathBuf::from)
@@ -995,30 +1084,66 @@ pub(super) fn dispatch_ipc(
                 let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
                 let _staging_guard =
                     wallpaper_core::storage_cleanup::ActivePathGuard::global(&downloads_dir);
-                match wallpaper_core::extract_wallpaper_from_zip(
-                    std::path::Path::new(&path),
-                    &downloads_dir,
-                    title.as_deref(),
-                ) {
-                    Ok(extracted) => {
-                        _extracted_guard =
-                            Some(wallpaper_core::storage_cleanup::ActivePathGuard::global(
-                                &extracted.media_path,
-                            ));
-                        import_path = extracted.media_path.to_string_lossy().to_string();
-                        if import_title
-                            .as_deref()
-                            .map(str::trim)
-                            .is_none_or(str::is_empty)
-                        {
-                            import_title = Some(extracted.title);
+                if wallpaper_core::read_pack_manifest_from_zip(std::path::Path::new(&path))
+                    .is_some()
+                {
+                    let pack_dir = downloads_dir.join(format!("pack_{}", uuid::Uuid::new_v4()));
+                    match wallpaper_core::extract_wallpaper_pack(std::path::Path::new(&path), &pack_dir)
+                    {
+                        Ok((entry, manifest)) => {
+                            _extracted_guard =
+                                Some(wallpaper_core::storage_cleanup::ActivePathGuard::global(&entry));
+                            import_path = entry.to_string_lossy().to_string();
+                            if import_title
+                                .as_deref()
+                                .map(str::trim)
+                                .is_none_or(str::is_empty)
+                            {
+                                import_title = Some(manifest.title.clone());
+                            }
+                            pack_manifest = Some(manifest);
                         }
+                        Err(error) => return failure(ErrorCode::InvalidRequest, error),
                     }
-                    Err(error) => return failure(ErrorCode::InvalidRequest, error.to_string()),
+                } else {
+                    match wallpaper_core::extract_wallpaper_from_zip(
+                        std::path::Path::new(&path),
+                        &downloads_dir,
+                        title.as_deref(),
+                    ) {
+                        Ok(extracted) => {
+                            _extracted_guard =
+                                Some(wallpaper_core::storage_cleanup::ActivePathGuard::global(
+                                    &extracted.media_path,
+                                ));
+                            import_path = extracted.media_path.to_string_lossy().to_string();
+                            if import_title
+                                .as_deref()
+                                .map(str::trim)
+                                .is_none_or(str::is_empty)
+                            {
+                                import_title = Some(extracted.title);
+                            }
+                        }
+                        Err(error) => return failure(ErrorCode::InvalidRequest, error.to_string()),
+                    }
                 }
             }
             match library.import_video(&import_path, import_title.as_deref(), None) {
                 Ok(wallpaper) => {
+                    if let Some(ref pack) = pack_manifest {
+                        let _ = library.update_config(wallpaper.id, &pack.config);
+                        let _ = library.update_organization(
+                            wallpaper.id,
+                            &pack.tags,
+                            pack.collection.as_deref(),
+                        );
+                        if let Some(ref sc_settings) = pack.scene_settings {
+                            if let Some(dir) = std::path::Path::new(&import_path).parent() {
+                                let _ = sc_settings.save_to_scene_dir(dir);
+                            }
+                        }
+                    }
                     info!(wallpaper_id = %wallpaper.id, source = %import_path, "Wallpaper imported through IPC");
                     let already_ready = wallpaper.metadata.processing_state
                         == wallpaper_core::ProcessingStatus::Completed
@@ -1686,6 +1811,12 @@ pub(super) fn dispatch_ipc(
                 profile_comparison: cache.last_comparison.clone(),
                 automation_rules: cache.automation_rules.clone(),
                 active_automation_rule: cache.active_automation_rule.clone(),
+                layout_profiles: cache.layout_profiles.clone(),
+                active_topology_signature: cache.active_topology_signature.clone(),
+                transition: playback_settings.transition,
+                transition_duration_ms: playback_settings.transition_duration_ms,
+                accessibility: cache.accessibility,
+                health_issue_count: collect_health_issues(library, runtime).len(),
             }))
         }
         Command::SetFavorite {
@@ -2263,9 +2394,389 @@ pub(super) fn dispatch_ipc(
                 Err(err) => return failure(ErrorCode::Internal, err.to_string()),
             }
         }
+        Command::GetLayoutProfiles => Response::LayoutProfiles(cache.layout_profiles.clone()),
+        Command::SaveLayoutProfile { name, auto_apply } => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return failure(
+                    ErrorCode::InvalidRequest,
+                    "Layout profile name is required".to_string(),
+                );
+            }
+            let sig = if cache.active_topology_signature.is_empty() {
+                let tuples: Vec<(String, u32, u32)> = cache
+                    .monitors
+                    .iter()
+                    .map(|m| (m.id.clone(), m.width, m.height))
+                    .collect();
+                wallpaper_core::compute_topology_signature(&tuples)
+            } else {
+                cache.active_topology_signature.clone()
+            };
+            let mut assignments = std::collections::BTreeMap::new();
+            let all_wps = library.list().unwrap_or_default();
+            for mon in &cache.monitors {
+                if let Some(src) = assigned_source(runtime, &mon.device_name) {
+                    if let Some(wp) = all_wps
+                        .iter()
+                        .find(|w| w.metadata.source.eq_ignore_ascii_case(&src.to_string_lossy()))
+                    {
+                        assignments.insert(mon.id.clone(), wp.id);
+                    }
+                }
+            }
+            let profile = wallpaper_core::MonitorLayoutProfile {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: trimmed.to_string(),
+                topology_signature: sig,
+                monitor_assignments: assignments,
+                auto_apply,
+            };
+            cache.layout_profiles.push(profile);
+            if let Err(err) = save_layout_profiles(library, &cache.layout_profiles) {
+                return failure(ErrorCode::Internal, err);
+            }
+            Response::LayoutProfiles(cache.layout_profiles.clone())
+        }
+        Command::ApplyLayoutProfile { id } => {
+            let Some(profile) = cache.layout_profiles.iter().find(|p| p.id == id).cloned() else {
+                return failure(ErrorCode::NotFound, format!("Layout profile '{id}' not found"));
+            };
+            for mon in &cache.monitors {
+                if let Some(&wp_id) = profile.monitor_assignments.get(&mon.id) {
+                    let _ = apply_wallpaper_by_id(
+                        wp_id,
+                        Some(mon.device_name.clone()),
+                        library,
+                        runtime,
+                        manager,
+                        known,
+                        now,
+                        active_benchmark,
+                    );
+                }
+            }
+            Response::Accepted
+        }
+        Command::DeleteLayoutProfile { id } => {
+            cache.layout_profiles.retain(|p| p.id != id);
+            if let Err(err) = save_layout_profiles(library, &cache.layout_profiles) {
+                return failure(ErrorCode::Internal, err);
+            }
+            Response::LayoutProfiles(cache.layout_profiles.clone())
+        }
+        Command::SetTransitionSettings {
+            transition,
+            duration_ms,
+        } => {
+            let mut settings = runtime.runtime.playback_settings();
+            settings.transition = transition;
+            settings.transition_duration_ms = duration_ms.clamp(50, 2000);
+            persist_playback_settings(library, settings);
+            runtime.runtime.set_playback_settings(settings);
+            Response::PlaybackSettings(settings)
+        }
+        Command::SetAccessibilitySettings { settings } => {
+            let mut clamped = settings;
+            clamped.motion_intensity = clamped.motion_intensity.clamp(0.0, 1.0);
+            if let Err(err) = save_accessibility_settings(library, &clamped) {
+                return failure(ErrorCode::Internal, err);
+            }
+            cache.accessibility = clamped;
+            if clamped.quick_pause_all {
+                manager.pause_all();
+            } else {
+                manager.resume_all();
+            }
+            let effective_fps = if clamped.reduced_motion {
+                Some(15)
+            } else if clamped.motion_intensity < 0.85 {
+                Some((60.0 * clamped.motion_intensity.max(0.2)).round() as u32)
+            } else {
+                load_extended_performance_settings(library).target_fps
+            };
+            let ext = load_extended_performance_settings(library);
+            let base_scale = effective_scene_render_scale(
+                runtime.runtime.policy().profile,
+                ext.scene_render_scale,
+                ext.quality,
+            );
+            for dev in known {
+                manager.apply_player_performance(dev, effective_fps, base_scale, ext.ram_budget_mb);
+            }
+            Response::Accepted
+        }
+        Command::SetWallpaperAudioRules {
+            wallpaper_id,
+            volume,
+            mute,
+            mute_on_battery,
+            mute_when_apps,
+        } => {
+            cache.invalidate_library();
+            match library.update_audio_rules(
+                wallpaper_id,
+                volume,
+                mute,
+                mute_on_battery,
+                mute_when_apps,
+            ) {
+                Ok(true) => {
+                    if let Ok(Some(wp)) = library.get(wallpaper_id) {
+                        for dev in known {
+                            if assigned_source(runtime, dev).is_some_and(|p| {
+                                p.to_string_lossy().eq_ignore_ascii_case(wp.source())
+                            }) {
+                                let _ = manager.set_mute_monitor(dev, wp.config.mute);
+                                let _ = manager.set_volume_monitor(dev, wp.config.volume);
+                            }
+                        }
+                    }
+                    Response::Accepted
+                }
+                Ok(false) => {
+                    return failure(ErrorCode::NotFound, "wallpaper not found".to_string())
+                }
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            }
+        }
+        Command::BulkUpdateWallpapers {
+            wallpaper_ids,
+            favorite,
+            add_tags,
+            set_collection,
+            delete,
+        } => {
+            cache.invalidate_library();
+            let mut updated = 0usize;
+            let mut deleted = 0usize;
+            for id in wallpaper_ids {
+                if delete {
+                    if library.delete(id).unwrap_or(false) {
+                        deleted += 1;
+                    }
+                    continue;
+                }
+                let mut touched = false;
+                if let Some(fav) = favorite {
+                    if library.set_favorite(id, fav).unwrap_or(false) {
+                        touched = true;
+                    }
+                }
+                if !add_tags.is_empty() || set_collection.is_some() {
+                    if let Ok(Some(wp)) = library.get(id) {
+                        let mut tags = wp.metadata.tags.clone();
+                        for t in &add_tags {
+                            let clean = t.trim();
+                            if !clean.is_empty()
+                                && !tags.iter().any(|e| e.eq_ignore_ascii_case(clean))
+                            {
+                                tags.push(clean.to_string());
+                            }
+                        }
+                        let coll = match &set_collection {
+                            Some(new_c) => new_c.clone(),
+                            None => wp.metadata.collection.clone(),
+                        };
+                        if library.update_organization(id, &tags, coll.as_deref()).unwrap_or(false) {
+                            touched = true;
+                        }
+                    }
+                }
+                if touched {
+                    updated += 1;
+                }
+            }
+            Response::BulkUpdated { updated, deleted }
+        }
+        Command::CreateCustomScene { spec } => {
+            cache.invalidate_library();
+            let local_app_data = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
+            let scenes_root = local_app_data.join("RustWallpaper").join("scenes");
+            let index_html = match wallpaper_core::create_custom_scene_bundle(&scenes_root, &spec) {
+                Ok(p) => p,
+                Err(err) => return failure(ErrorCode::Internal, err),
+            };
+            let title = if spec.title.trim().is_empty() {
+                None
+            } else {
+                Some(spec.title.trim())
+            };
+            let index_str = index_html.to_string_lossy().into_owned();
+            match library.import_video(&index_str, title, None) {
+                Ok(mut wp) => {
+                    if let Some(dir) = index_html.parent() {
+                        let thumb = dir.join("preview_thumb.jpg");
+                        if thumb.is_file() {
+                            wp.metadata.width = Some(1280);
+                            wp.metadata.height = Some(720);
+                            wp.metadata.thumbnail_path =
+                                Some(thumb.to_string_lossy().into_owned());
+                            let _ = library.update_metadata(wp.id, &wp.metadata);
+                        }
+                    }
+                    let _ = library.set_processing_state(
+                        wp.id,
+                        wallpaper_core::ProcessingStatus::Completed,
+                        None,
+                    );
+                    Response::Accepted
+                }
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            }
+        }
+        Command::ExportWallpaperPack {
+            wallpaper_id,
+            output_path,
+        } => {
+            let wp = match library.get(wallpaper_id) {
+                Ok(Some(w)) => w,
+                Ok(None) => return failure(ErrorCode::NotFound, "wallpaper not found".to_string()),
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            };
+            let scene_cfg = std::path::Path::new(wp.source())
+                .parent()
+                .filter(|p| p.join("scene_bundle.json").is_file())
+                .map(wallpaper_core::SceneUserSettings::load_from_scene_dir);
+            let out = std::path::Path::new(&output_path);
+            match wallpaper_core::export_wallpaper_pack(&wp, scene_cfg.as_ref(), out) {
+                Ok(bytes) => Response::PackExported {
+                    path: output_path,
+                    bytes,
+                },
+                Err(err) => return failure(ErrorCode::Internal, err),
+            }
+        }
+        Command::GetHealthIssues => {
+            Response::HealthIssues(collect_health_issues(library, runtime))
+        }
+        Command::RepairWallpaperPath {
+            wallpaper_id,
+            new_path,
+        } => {
+            cache.invalidate_library();
+            if !std::path::Path::new(&new_path).is_file() {
+                return failure(
+                    ErrorCode::InvalidRequest,
+                    format!("Selected file does not exist: {new_path}"),
+                );
+            }
+            match library.update_source_path(wallpaper_id, &new_path) {
+                Ok(true) => Response::HealthIssues(collect_health_issues(library, runtime)),
+                Ok(false) => return failure(ErrorCode::NotFound, "wallpaper not found".to_string()),
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            }
+        }
+        Command::ResetWallpaperSettings { wallpaper_id } => {
+            cache.invalidate_library();
+            match library.reset_config(wallpaper_id) {
+                Ok(true) => {
+                    if let Ok(Some(wp)) = library.get(wallpaper_id) {
+                        if let Some(dir) = std::path::Path::new(wp.source())
+                            .parent()
+                            .filter(|p| p.join("scene_bundle.json").is_file())
+                        {
+                            let def = wallpaper_core::SceneUserSettings::default();
+                            let _ = def.save_to_scene_dir(dir);
+                        }
+                    }
+                    Response::Accepted
+                }
+                Ok(false) => return failure(ErrorCode::NotFound, "wallpaper not found".to_string()),
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            }
+        }
+        Command::RetryWallpaper {
+            wallpaper_id,
+            monitor,
+        } => {
+            if let Some(id) = wallpaper_id {
+                let _ = apply_wallpaper_by_id(
+                    id,
+                    monitor,
+                    library,
+                    runtime,
+                    manager,
+                    known,
+                    now,
+                    active_benchmark,
+                );
+            } else if let Some(dev) = monitor {
+                if let Some(src) = assigned_source(runtime, &dev) {
+                    if let Ok(all) = library.list() {
+                        if let Some(wp) = all
+                            .iter()
+                            .find(|w| w.metadata.source.eq_ignore_ascii_case(&src.to_string_lossy()))
+                        {
+                            let _ = apply_wallpaper_by_id(
+                                wp.id,
+                                Some(dev),
+                                library,
+                                runtime,
+                                manager,
+                                known,
+                                now,
+                                active_benchmark,
+                            );
+                        }
+                    }
+                }
+            }
+            Response::HealthIssues(collect_health_issues(library, runtime))
+        }
     };
 
     ResponseEnvelope::new(request_id, result)
+}
+
+fn collect_health_issues(
+    library: &WallpaperLibrary,
+    runtime: &RuntimeSupervisor,
+) -> Vec<wallpaper_protocol::WallpaperHealthIssue> {
+    let mut issues = Vec::new();
+    if let Ok(wps) = library.list() {
+        for wp in wps {
+            if !std::path::Path::new(wp.source()).is_file() {
+                issues.push(wallpaper_protocol::WallpaperHealthIssue {
+                    wallpaper_id: Some(wp.id),
+                    title: wp.title().to_string(),
+                    monitor: None,
+                    kind: wallpaper_protocol::HealthIssueKind::MissingFile,
+                    reason: format!("Media file not found: {}", wp.source()),
+                    source_path: Some(wp.source().to_string()),
+                });
+            } else if wp.metadata.processing_state == wallpaper_core::ProcessingStatus::Failed {
+                issues.push(wallpaper_protocol::WallpaperHealthIssue {
+                    wallpaper_id: Some(wp.id),
+                    title: wp.title().to_string(),
+                    monitor: None,
+                    kind: wallpaper_protocol::HealthIssueKind::ProcessingFailed,
+                    reason: wp
+                        .metadata
+                        .processing_error
+                        .clone()
+                        .unwrap_or_else(|| "Metadata/thumbnail extraction failed".into()),
+                    source_path: Some(wp.source().to_string()),
+                });
+            }
+        }
+    }
+    for h in runtime.health() {
+        if !h.status.is_healthy() {
+            issues.push(wallpaper_protocol::WallpaperHealthIssue {
+                wallpaper_id: None,
+                title: format!("Display {}", h.device),
+                monitor: Some(h.device.clone()),
+                kind: wallpaper_protocol::HealthIssueKind::PlayerFault,
+                reason: format!("{:?}", h.status),
+                source_path: assigned_source(runtime, &h.device)
+                    .map(|p| p.to_string_lossy().to_string()),
+            });
+        }
+    }
+    issues
 }
 
 #[cfg(test)]
@@ -2282,6 +2793,7 @@ mod tests {
             pause_on_suspend: false,
             pause_on_battery: true,
             adaptive_resource_mode: true,
+            ..PlaybackSettings::default()
         };
         persist_playback_settings(&library, settings);
         let reloaded = load_playback_settings(&library);

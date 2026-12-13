@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use uuid::Uuid;
 use wallpaper_core::{
-    PerformanceProfile, PlaybackSettings, PlaybackState, VideoQuality, Wallpaper, WallpaperId,
-    WallpaperScaleMode,
+    AccessibilitySettings, MonitorLayoutProfile, PerformanceProfile, PlaybackSettings,
+    PlaybackState, SceneCreatorSpec, VideoQuality, Wallpaper, WallpaperId, WallpaperScaleMode,
+    WallpaperTransition,
 };
 
 /// Increment when an incompatible wire-contract change is made.
@@ -261,6 +262,72 @@ pub enum Command {
         tags: Vec<String>,
         collection: Option<String>,
     },
+    /// Monitor layout profiles (save, apply, delete, list).
+    GetLayoutProfiles,
+    SaveLayoutProfile {
+        name: String,
+        #[serde(default)]
+        auto_apply: bool,
+    },
+    ApplyLayoutProfile {
+        id: String,
+    },
+    DeleteLayoutProfile {
+        id: String,
+    },
+    /// Configure wallpaper switch transition style & duration.
+    SetTransitionSettings {
+        transition: WallpaperTransition,
+        duration_ms: u32,
+    },
+    /// Configure accessibility settings (reduced motion, lower contrast, motion intensity, quick pause).
+    SetAccessibilitySettings {
+        settings: AccessibilitySettings,
+    },
+    /// Configure per-wallpaper audio rules (default volume, mute, mute on battery, mute when apps active).
+    SetWallpaperAudioRules {
+        wallpaper_id: WallpaperId,
+        volume: u32,
+        mute: bool,
+        mute_on_battery: bool,
+        mute_when_apps: Vec<String>,
+    },
+    /// Apply bulk actions to multiple wallpapers at once.
+    BulkUpdateWallpapers {
+        wallpaper_ids: Vec<WallpaperId>,
+        #[serde(default)]
+        favorite: Option<bool>,
+        #[serde(default)]
+        add_tags: Vec<String>,
+        #[serde(default)]
+        set_collection: Option<Option<String>>,
+        #[serde(default)]
+        delete: bool,
+    },
+    /// Create a new custom procedural scene wallpaper and add it to the library.
+    CreateCustomScene {
+        spec: SceneCreatorSpec,
+    },
+    /// Export a shareable `.rwpack.zip` bundle for a wallpaper.
+    ExportWallpaperPack {
+        wallpaper_id: WallpaperId,
+        output_path: String,
+    },
+    /// Inspect wallpaper & player health issues and perform repairs.
+    GetHealthIssues,
+    RepairWallpaperPath {
+        wallpaper_id: WallpaperId,
+        new_path: String,
+    },
+    ResetWallpaperSettings {
+        wallpaper_id: WallpaperId,
+    },
+    RetryWallpaper {
+        #[serde(default)]
+        wallpaper_id: Option<WallpaperId>,
+        #[serde(default)]
+        monitor: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +477,42 @@ pub struct DashboardSnapshot {
     pub automation_rules: Vec<wallpaper_core::AutomationRule>,
     #[serde(default)]
     pub active_automation_rule: Option<String>,
+    #[serde(default)]
+    pub layout_profiles: Vec<MonitorLayoutProfile>,
+    #[serde(default)]
+    pub active_topology_signature: String,
+    #[serde(default)]
+    pub transition: WallpaperTransition,
+    #[serde(default = "default_snapshot_transition_ms")]
+    pub transition_duration_ms: u32,
+    #[serde(default)]
+    pub accessibility: AccessibilitySettings,
+    #[serde(default)]
+    pub health_issue_count: usize,
+}
+
+fn default_snapshot_transition_ms() -> u32 {
+    350
+}
+
+/// Classification of a wallpaper or player health issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthIssueKind {
+    MissingFile,
+    ProcessingFailed,
+    PlayerFault,
+}
+
+/// Actionable health issue shown in the Health & Repair screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WallpaperHealthIssue {
+    pub wallpaper_id: Option<WallpaperId>,
+    pub title: String,
+    pub monitor: Option<String>,
+    pub kind: HealthIssueKind,
+    pub reason: String,
+    pub source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +637,16 @@ pub enum Response {
     },
     AutomationRules(Vec<wallpaper_core::AutomationRule>),
     ImportPreview(wallpaper_core::ImportPreview),
+    LayoutProfiles(Vec<MonitorLayoutProfile>),
+    PackExported {
+        path: String,
+        bytes: u64,
+    },
+    HealthIssues(Vec<WallpaperHealthIssue>),
+    BulkUpdated {
+        updated: usize,
+        deleted: usize,
+    },
     Accepted,
     Error {
         code: ErrorCode,
@@ -663,6 +776,7 @@ mod tests {
             pause_on_suspend: false,
             pause_on_battery: false,
             adaptive_resource_mode: true,
+            ..PlaybackSettings::default()
         };
         let request = RequestEnvelope::new(Command::SetPlaybackSettings(settings));
         let encoded = serde_json::to_vec(&request).unwrap();
@@ -794,6 +908,12 @@ mod tests {
             profile_comparison: None,
             automation_rules: Vec::new(),
             active_automation_rule: None,
+            layout_profiles: Vec::new(),
+            active_topology_signature: String::new(),
+            transition: WallpaperTransition::None,
+            transition_duration_ms: 350,
+            accessibility: AccessibilitySettings::default(),
+            health_issue_count: 0,
         };
         let resp =
             ResponseEnvelope::new(Uuid::new_v4(), Response::DashboardSnapshot(Box::new(snap)));
@@ -835,5 +955,31 @@ mod tests {
         let o_enc = serde_json::to_vec(&org_req).unwrap();
         let o_dec: RequestEnvelope = serde_json::from_slice(&o_enc).unwrap();
         assert_eq!(o_dec, org_req);
+
+        let bulk_req = RequestEnvelope::new(Command::BulkUpdateWallpapers {
+            wallpaper_ids: vec![WallpaperId::new()],
+            favorite: Some(true),
+            add_tags: vec!["chill".into()],
+            set_collection: Some(Some("Favorites".into())),
+            delete: false,
+        });
+        let b_enc = serde_json::to_vec(&bulk_req).unwrap();
+        let b_dec: RequestEnvelope = serde_json::from_slice(&b_enc).unwrap();
+        assert_eq!(b_dec, bulk_req);
+
+        let health_resp = ResponseEnvelope::new(
+            Uuid::new_v4(),
+            Response::HealthIssues(vec![WallpaperHealthIssue {
+                wallpaper_id: Some(WallpaperId::new()),
+                title: "Missing Video".into(),
+                monitor: None,
+                kind: HealthIssueKind::MissingFile,
+                reason: "File not found on disk".into(),
+                source_path: Some("C:\\missing.mp4".into()),
+            }]),
+        );
+        let h_enc = serde_json::to_vec(&health_resp).unwrap();
+        let h_dec: ResponseEnvelope = serde_json::from_slice(&h_enc).unwrap();
+        assert_eq!(h_dec, health_resp);
     }
 }
