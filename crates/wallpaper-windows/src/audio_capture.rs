@@ -10,6 +10,8 @@ use std::time::Duration;
 
 pub const NUM_BARS: usize = 24;
 const FFT_SIZE: usize = 256;
+const BANDS_16: usize = 16;
+const BANDS_WINDOW: usize = 1024;
 
 struct CaptureControl {
     enabled: bool,
@@ -19,6 +21,7 @@ struct CaptureControl {
 pub struct AudioVisualizerCapture {
     control: Arc<(Mutex<CaptureControl>, Condvar)>,
     bars: Arc<Mutex<Vec<f32>>>,
+    bands_16: Arc<Mutex<[f32; BANDS_16]>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -38,19 +41,39 @@ impl AudioVisualizerCapture {
             Condvar::new(),
         ));
         let bars = Arc::new(Mutex::new(vec![0.0f32; NUM_BARS]));
+        let bands_16 = Arc::new(Mutex::new([0.0f32; BANDS_16]));
         let ctrl_bg = Arc::clone(&control);
         let bars_bg = Arc::clone(&bars);
+        let bands_16_bg = Arc::clone(&bands_16);
 
         let thread = thread::Builder::new()
             .name("rw-wasapi-fft".into())
-            .spawn(move || run_capture_loop(ctrl_bg, bars_bg))
+            .spawn(move || run_capture_loop(ctrl_bg, bars_bg, bands_16_bg))
             .ok();
 
         Self {
             control,
             bars,
+            bands_16,
             thread,
         }
+    }
+
+    pub fn start() -> Self {
+        let capture = Self::new();
+        capture.set_enabled(true);
+        capture
+    }
+
+    pub fn stop(&self) {
+        self.set_enabled(false);
+    }
+
+    pub fn latest_bands(&self) -> [f32; BANDS_16] {
+        self.bands_16
+            .lock()
+            .map(|b| *b)
+            .unwrap_or([0.0f32; BANDS_16])
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -61,6 +84,9 @@ impl AudioVisualizerCapture {
                 if !enabled {
                     if let Ok(mut b) = self.bars.lock() {
                         b.fill(0.0);
+                    }
+                    if let Ok(mut b16) = self.bands_16.lock() {
+                        *b16 = [0.0f32; BANDS_16];
                     }
                 }
                 cv.notify_all();
@@ -90,21 +116,16 @@ impl Drop for AudioVisualizerCapture {
     }
 }
 
-/// Computes `NUM_BARS` normalized frequency magnitudes (`0.0..=1.0`) from `FFT_SIZE` mono samples.
-pub fn compute_spectrum_bars(samples: &[f32]) -> Vec<f32> {
-    let mut re = [0.0f32; FFT_SIZE];
-    let mut im = [0.0f32; FFT_SIZE];
-    let n = samples.len().min(FFT_SIZE);
-    for i in 0..n {
-        // Hann window
-        let win = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE as f32 - 1.0)).cos());
-        re[i] = samples[i] * win;
-    }
+/// In-place iterative Cooley-Tukey Radix-2 FFT (`re.len() == im.len()`, power of two).
+fn radix2_fft(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    debug_assert_eq!(n, im.len());
+    debug_assert!(n.is_power_of_two());
 
     // Bit-reversal permutation
     let mut j = 0usize;
-    for i in 1..FFT_SIZE {
-        let mut bit = FFT_SIZE >> 1;
+    for i in 1..n {
+        let mut bit = n >> 1;
         while j & bit != 0 {
             j ^= bit;
             bit >>= 1;
@@ -116,13 +137,13 @@ pub fn compute_spectrum_bars(samples: &[f32]) -> Vec<f32> {
         }
     }
 
-    // Iterative Cooley-Tukey Radix-2 FFT
+    // Iterative butterfly stages
     let mut len = 2usize;
-    while len <= FFT_SIZE {
+    while len <= n {
         let half = len / 2;
         let angle = -2.0 * PI / (len as f32);
         let (w_sin, w_cos) = angle.sin_cos();
-        for start in (0..FFT_SIZE).step_by(len) {
+        for start in (0..n).step_by(len) {
             let mut wr = 1.0f32;
             let mut wi = 0.0f32;
             for k in 0..half {
@@ -141,6 +162,36 @@ pub fn compute_spectrum_bars(samples: &[f32]) -> Vec<f32> {
         }
         len <<= 1;
     }
+}
+
+/// Evaluates the single-frequency Goertzel DFT magnitude on already-windowed samples.
+fn goertzel_magnitude(windowed: &[f32], freq_hz: f32, sample_rate: f32) -> f32 {
+    let omega = 2.0 * PI * freq_hz / sample_rate;
+    let coeff = 2.0 * omega.cos();
+    let mut s_prev = 0.0f32;
+    let mut s_prev2 = 0.0f32;
+    for &x in windowed {
+        let s = x + coeff * s_prev - s_prev2;
+        s_prev2 = s_prev;
+        s_prev = s;
+    }
+    (s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2)
+        .max(0.0)
+        .sqrt()
+}
+
+/// Computes `NUM_BARS` normalized frequency magnitudes (`0.0..=1.0`) from `FFT_SIZE` mono samples.
+pub fn compute_spectrum_bars(samples: &[f32]) -> Vec<f32> {
+    let mut re = [0.0f32; FFT_SIZE];
+    let mut im = [0.0f32; FFT_SIZE];
+    let n = samples.len().min(FFT_SIZE);
+    for i in 0..n {
+        // Hann window
+        let win = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE as f32 - 1.0)).cos());
+        re[i] = samples[i] * win;
+    }
+
+    radix2_fft(&mut re, &mut im);
 
     // Group lower-to-mid 96 bins logarithmically into 24 bars
     let max_bin = 96usize;
@@ -162,8 +213,84 @@ pub fn compute_spectrum_bars(samples: &[f32]) -> Vec<f32> {
     out
 }
 
+/// Computes 16 log-spaced frequency band energies (40 Hz..14 kHz), normalized `0.0..=1.0`,
+/// using a Hann-windowed Radix-2 DFT with Goertzel refinement for narrow low-frequency bands.
+pub fn compute_16_bands(samples: &[f32], sample_rate: u32) -> [f32; BANDS_16] {
+    let mut out = [0.0f32; BANDS_16];
+    if samples.is_empty() || sample_rate == 0 {
+        return out;
+    }
+
+    let used_n = samples.len().min(4096);
+    let slice = &samples[samples.len() - used_n..];
+    let fft_len = (used_n.saturating_mul(2)).next_power_of_two().clamp(512, 4096);
+    let sr = sample_rate as f32;
+    let nyquist = sr * 0.5;
+    let denom = (used_n as f32 - 1.0).max(1.0);
+    let norm_scale = (used_n as f32 * 0.25).max(1.0);
+
+    let mut re = vec![0.0f32; fft_len];
+    let mut im = vec![0.0f32; fft_len];
+    for (idx, &x) in slice.iter().enumerate() {
+        let win = if used_n > 1 {
+            0.5 * (1.0 - (2.0 * PI * idx as f32 / denom).cos())
+        } else {
+            1.0
+        };
+        re[idx] = x * win;
+    }
+    let windowed = re[..used_n].to_vec();
+
+    radix2_fft(&mut re, &mut im);
+
+    let f_min = 40.0f32;
+    let f_max = 14_000.0f32;
+    let ratio = f_max / f_min;
+    let half_fft = fft_len / 2;
+
+    for (i, slot) in out.iter_mut().enumerate() {
+        let f_lo = f_min * ratio.powf(i as f32 / BANDS_16 as f32);
+        let f_hi = f_min * ratio.powf((i + 1) as f32 / BANDS_16 as f32);
+        if f_lo >= nyquist {
+            continue;
+        }
+        let eff_hi = f_hi.min(nyquist * 0.999);
+        let k_start = ((f_lo * fft_len as f32) / sr).ceil().max(1.0) as usize;
+        let k_end = ((eff_hi * fft_len as f32) / sr).floor() as usize;
+
+        let mut peak_mag = 0.0f32;
+        if k_start <= k_end && k_start < half_fft {
+            let hi_bin = k_end.min(half_fft - 1);
+            for k in k_start..=hi_bin {
+                let mag = (re[k] * re[k] + im[k] * im[k]).sqrt();
+                if mag > peak_mag {
+                    peak_mag = mag;
+                }
+            }
+        }
+        // For narrow low-frequency bands (< 2 FFT bins), also probe exact geometric band center via Goertzel.
+        if k_end < k_start || (k_end - k_start) < 2 {
+            let f_mid = (f_lo * eff_hi).sqrt();
+            if f_mid < nyquist {
+                let g_mag = goertzel_magnitude(&windowed, f_mid, sr);
+                if g_mag > peak_mag {
+                    peak_mag = g_mag;
+                }
+            }
+        }
+
+        let norm = peak_mag / norm_scale;
+        *slot = norm.powf(0.7).clamp(0.0, 1.0);
+    }
+    out
+}
+
 #[cfg(windows)]
-fn run_capture_loop(control: Arc<(Mutex<CaptureControl>, Condvar)>, bars: Arc<Mutex<Vec<f32>>>) {
+fn run_capture_loop(
+    control: Arc<(Mutex<CaptureControl>, Condvar)>,
+    bars: Arc<Mutex<Vec<f32>>>,
+    bands_16: Arc<Mutex<[f32; BANDS_16]>>,
+) {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
     unsafe {
@@ -172,7 +299,10 @@ fn run_capture_loop(control: Arc<(Mutex<CaptureControl>, Condvar)>, bars: Arc<Mu
 
     let mut ring = vec![0.0f32; FFT_SIZE];
     let mut ring_pos = 0usize;
+    let mut ring_16 = vec![0.0f32; BANDS_WINDOW];
+    let mut ring_16_pos = 0usize;
     let mut smoothed = vec![0.0f32; NUM_BARS];
+    let mut smoothed_16 = [0.0f32; BANDS_16];
 
     loop {
         {
@@ -186,8 +316,19 @@ fn run_capture_loop(control: Arc<(Mutex<CaptureControl>, Condvar)>, bars: Arc<Mu
             }
         }
 
-        let session_res: Result<(), ()> =
-            unsafe { run_wasapi_session(&control, &bars, &mut ring, &mut ring_pos, &mut smoothed) };
+        let session_res: Result<(), ()> = unsafe {
+            run_wasapi_session(
+                &control,
+                &bars,
+                &bands_16,
+                &mut ring,
+                &mut ring_pos,
+                &mut ring_16,
+                &mut ring_16_pos,
+                &mut smoothed,
+                &mut smoothed_16,
+            )
+        };
 
         if session_res.is_err() {
             thread::sleep(Duration::from_millis(250));
@@ -201,7 +342,7 @@ fn run_capture_loop(control: Arc<(Mutex<CaptureControl>, Condvar)>, bars: Arc<Mu
 
 #[cfg(windows)]
 unsafe fn activate_process_excluding_loopback_client(
-) -> Result<(windows::Win32::Media::Audio::IAudioClient, usize, u16), ()> {
+) -> Result<(windows::Win32::Media::Audio::IAudioClient, usize, u16, u32), ()> {
     use windows::core::{implement, Interface, HRESULT, PROPVARIANT};
     use windows::Win32::Media::Audio::{
         ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
@@ -328,16 +469,26 @@ unsafe fn activate_process_excluding_loopback_client(
         )
         .map_err(|_| ())?;
 
-    Ok((client, wfx.nBlockAlign as usize, wfx.wBitsPerSample))
+    Ok((
+        client,
+        wfx.nBlockAlign as usize,
+        wfx.wBitsPerSample,
+        wfx.nSamplesPerSec,
+    ))
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn run_wasapi_session(
     control: &Arc<(Mutex<CaptureControl>, Condvar)>,
     bars: &Arc<Mutex<Vec<f32>>>,
+    bands_16: &Arc<Mutex<[f32; BANDS_16]>>,
     ring: &mut [f32],
     ring_pos: &mut usize,
+    ring_16: &mut [f32],
+    ring_16_pos: &mut usize,
     smoothed: &mut [f32],
+    smoothed_16: &mut [f32; BANDS_16],
 ) -> Result<(), ()> {
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
@@ -345,7 +496,7 @@ unsafe fn run_wasapi_session(
     };
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
-    let (audio_client, block_align, bits) =
+    let (audio_client, block_align, bits, sample_rate) =
         if let Ok(proc_client) = activate_process_excluding_loopback_client() {
             proc_client
         } else {
@@ -358,6 +509,7 @@ unsafe fn run_wasapi_session(
             let mix_fmt_ptr: *mut WAVEFORMATEX = client.GetMixFormat().map_err(|_| ())?;
             let align = (*mix_fmt_ptr).nBlockAlign.max(4) as usize;
             let sample_bits = (*mix_fmt_ptr).wBitsPerSample;
+            let rate = (*mix_fmt_ptr).nSamplesPerSec.max(8000);
 
             let init_res = client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -369,7 +521,7 @@ unsafe fn run_wasapi_session(
             );
             CoTaskMemFree(Some(mix_fmt_ptr as *const _));
             init_res.map_err(|_| ())?;
-            (client, align, sample_bits)
+            (client, align, sample_bits, rate)
         };
 
     let capture: IAudioCaptureClient = audio_client.GetService().map_err(|_| ())?;
@@ -407,6 +559,8 @@ unsafe fn run_wasapi_session(
                         };
                         ring[*ring_pos] = sample;
                         *ring_pos = (*ring_pos + 1) % FFT_SIZE;
+                        ring_16[*ring_16_pos] = sample;
+                        *ring_16_pos = (*ring_16_pos + 1) % BANDS_WINDOW;
                     }
                 }
                 let _ = capture.ReleaseBuffer(num_frames);
@@ -423,14 +577,29 @@ unsafe fn run_wasapi_session(
             for i in 0..NUM_BARS {
                 smoothed[i] = smoothed[i] * 0.55 + next[i] * 0.45;
             }
+
+            let mut ordered_16 = [0.0f32; BANDS_WINDOW];
+            for i in 0..BANDS_WINDOW {
+                ordered_16[i] = ring_16[(*ring_16_pos + i) % BANDS_WINDOW];
+            }
+            let next_16 = compute_16_bands(&ordered_16, sample_rate);
+            for i in 0..BANDS_16 {
+                smoothed_16[i] = smoothed_16[i] * 0.55 + next_16[i] * 0.45;
+            }
         } else {
             for v in smoothed.iter_mut() {
+                *v *= 0.84;
+            }
+            for v in smoothed_16.iter_mut() {
                 *v *= 0.84;
             }
         }
 
         if let Ok(mut b) = bars.lock() {
             *b = smoothed.to_owned();
+        }
+        if let Ok(mut b16) = bands_16.lock() {
+            *b16 = *smoothed_16;
         }
 
         thread::sleep(Duration::from_millis(24));
@@ -441,7 +610,12 @@ unsafe fn run_wasapi_session(
 }
 
 #[cfg(not(windows))]
-fn run_capture_loop(_control: Arc<(Mutex<CaptureControl>, Condvar)>, _bars: Arc<Mutex<Vec<f32>>>) {}
+fn run_capture_loop(
+    _control: Arc<(Mutex<CaptureControl>, Condvar)>,
+    _bars: Arc<Mutex<Vec<f32>>>,
+    _bands_16: Arc<Mutex<[f32; BANDS_16]>>,
+) {
+}
 
 #[cfg(test)]
 mod tests {
@@ -461,6 +635,40 @@ mod tests {
         let bars = compute_spectrum_bars(&sine);
         assert_eq!(bars.len(), NUM_BARS);
         assert!(bars.iter().any(|&v| v > 0.25));
+    }
+
+    #[test]
+    fn compute_16_bands_silence_and_frequency_separation() {
+        let silence = [0.0f32; BANDS_WINDOW];
+        let silent_bands = compute_16_bands(&silence, 48_000);
+        assert!(silent_bands.iter().all(|&v| v == 0.0));
+
+        let empty_bands = compute_16_bands(&[], 48_000);
+        assert!(empty_bands.iter().all(|&v| v == 0.0));
+
+        let mut low_sine = [0.0f32; BANDS_WINDOW];
+        for (i, s) in low_sine.iter_mut().enumerate() {
+            *s = (2.0 * PI * 80.0 * (i as f32 / 48_000.0)).sin();
+        }
+        let low_bands = compute_16_bands(&low_sine, 48_000);
+        let low_energy: f32 = low_bands[..4].iter().sum();
+        let low_high_leak: f32 = low_bands[10..].iter().sum();
+        assert!(
+            low_energy > 0.8 && low_energy > low_high_leak * 4.0,
+            "expected low-frequency peak in bands 0..4, got {low_bands:?}"
+        );
+
+        let mut high_sine = [0.0f32; BANDS_WINDOW];
+        for (i, s) in high_sine.iter_mut().enumerate() {
+            *s = (2.0 * PI * 6_000.0 * (i as f32 / 48_000.0)).sin();
+        }
+        let high_bands = compute_16_bands(&high_sine, 48_000);
+        let high_energy: f32 = high_bands[10..].iter().sum();
+        let high_low_leak: f32 = high_bands[..4].iter().sum();
+        assert!(
+            high_energy > 0.8 && high_energy > high_low_leak * 4.0,
+            "expected high-frequency peak in bands 10..16, got {high_bands:?}"
+        );
     }
 
     #[cfg(windows)]

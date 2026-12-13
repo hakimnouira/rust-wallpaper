@@ -23,7 +23,7 @@ pub mod web_player;
 pub mod widget_overlay;
 pub mod window;
 
-pub use audio_capture::AudioVisualizerCapture;
+pub use audio_capture::{compute_16_bands, AudioVisualizerCapture};
 pub use autostart::{
     get_autostart_command, get_autostart_delay_secs, is_autostart_enabled, set_autostart,
     set_autostart_for, set_autostart_with_options,
