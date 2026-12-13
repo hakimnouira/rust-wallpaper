@@ -428,6 +428,36 @@ impl MpvProcess {
     }
 }
 
+/// Lightweight cloneable handle for queuing non-blocking MPV property updates from background threads.
+#[derive(Clone)]
+pub struct MpvPropertySender {
+    command_tx: SyncSender<MpvCommand>,
+}
+
+impl MpvPropertySender {
+    /// Queues a non-blocking `brightness` property update (`-100..=100`).
+    pub fn set_brightness(&self, val: i32) -> Result<(), MpvError> {
+        self.command_tx
+            .try_send(MpvCommand {
+                command: vec![
+                    json!("set_property"),
+                    json!("brightness"),
+                    json!(val.clamp(-100, 100)),
+                ],
+                state_on_success: None,
+                probe_result: None,
+                state_command_guard: None,
+                reply: None,
+            })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => MpvError::Player("MPV command queue is full".into()),
+                TrySendError::Disconnected(_) => {
+                    MpvError::IpcConnectionFailed("MPV command worker stopped".into())
+                }
+            })
+    }
+}
+
 /// Supervised MPV player instance controlling an embedded video stream.
 pub struct MpvPlayer {
     child: MpvProcess,
@@ -578,6 +608,46 @@ impl MpvPlayer {
             if rotation > 0 {
                 cmd_args.push(format!("--video-rotate={rotation}"));
             }
+        }
+
+        // Color grading & A-B loop trim
+        if launch_cfg.config.brightness != 0 {
+            cmd_args.push(format!(
+                "--brightness={}",
+                launch_cfg.config.brightness.clamp(-100, 100)
+            ));
+        }
+        if launch_cfg.config.contrast != 0 {
+            cmd_args.push(format!(
+                "--contrast={}",
+                launch_cfg.config.contrast.clamp(-100, 100)
+            ));
+        }
+        if launch_cfg.config.saturation != 0 {
+            cmd_args.push(format!(
+                "--saturation={}",
+                launch_cfg.config.saturation.clamp(-100, 100)
+            ));
+        }
+        if launch_cfg.config.gamma != 0 {
+            cmd_args.push(format!(
+                "--gamma={}",
+                launch_cfg.config.gamma.clamp(-100, 100)
+            ));
+        }
+        if let Some(a) = launch_cfg
+            .config
+            .ab_loop_a_secs
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            cmd_args.push(format!("--ab-loop-a={a:.3}"));
+        }
+        if let Some(b) = launch_cfg
+            .config
+            .ab_loop_b_secs
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            cmd_args.push(format!("--ab-loop-b={b:.3}"));
         }
 
         // Framerate limit: avoid CPU-copying `--vf=fps` when hardware decoding is enabled
@@ -1388,6 +1458,8 @@ impl MpvPlayer {
         let _ = self.set_speed(cfg.playback_speed_pct);
         let _ = self.set_scale_mode(cfg.scale_mode);
         let _ = self.queue_property_command("video-rotate", json!(cfg.video_rotation.unwrap_or(0)));
+        let _ = self.set_video_eq(cfg.brightness, cfg.contrast, cfg.saturation, cfg.gamma);
+        let _ = self.set_ab_loop(cfg.ab_loop_a_secs, cfg.ab_loop_b_secs);
         self.volume = cfg.volume;
         self.muted = cfg.mute;
         self.launch_config = cfg.clone();
@@ -1409,6 +1481,46 @@ impl MpvPlayer {
         };
         self.queue_property_command("panscan", json!(panscan))?;
         self.queue_property_command("keepaspect", json!(keepaspect))
+    }
+
+    /// Returns a cloneable handle for queuing non-blocking property updates from background threads.
+    pub fn property_sender(&self) -> MpvPropertySender {
+        MpvPropertySender {
+            command_tx: self.command_tx.clone(),
+        }
+    }
+
+    /// Dynamically updates video color grading (`brightness`, `contrast`, `saturation`, `gamma` in `-100..=100`).
+    pub fn set_video_eq(
+        &self,
+        brightness: i32,
+        contrast: i32,
+        saturation: i32,
+        gamma: i32,
+    ) -> Result<(), MpvError> {
+        self.queue_property_command("brightness", json!(brightness.clamp(-100, 100)))?;
+        self.queue_property_command("contrast", json!(contrast.clamp(-100, 100)))?;
+        self.queue_property_command("saturation", json!(saturation.clamp(-100, 100)))?;
+        self.queue_property_command("gamma", json!(gamma.clamp(-100, 100)))
+    }
+
+    /// Dynamically updates A-B loop trim points (`None` clears the point with `"no"`).
+    pub fn set_ab_loop(&self, a: Option<f64>, b: Option<f64>) -> Result<(), MpvError> {
+        let a_val = match a.filter(|v| v.is_finite() && *v >= 0.0) {
+            Some(v) => json!(v),
+            None => json!("no"),
+        };
+        let b_val = match b.filter(|v| v.is_finite() && *v >= 0.0) {
+            Some(v) => json!(v),
+            None => json!("no"),
+        };
+        self.queue_property_command("ab-loop-a", a_val)?;
+        self.queue_property_command("ab-loop-b", b_val)
+    }
+
+    /// Dynamically overrides MPV brightness (`-100..=100`), used for non-blocking fade transitions.
+    pub fn set_brightness_override(&self, val: i32) -> Result<(), MpvError> {
+        self.queue_property_command("brightness", json!(val.clamp(-100, 100)))
     }
 
     /// Samples current CPU utilization percentage of the MPV child process.

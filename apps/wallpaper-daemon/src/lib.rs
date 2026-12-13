@@ -295,6 +295,14 @@ pub fn run_daemon_with_options(
         for (device, error) in &initial_report.start_failures {
             warn!(%device, %error, "Initial wallpaper assignment failed; lifecycle will retry");
         }
+        if daemon_cache.accessibility.quick_pause_all {
+            manager.pause_all();
+        }
+        manager.apply_accessibility_overrides(
+            daemon_cache.accessibility.reduced_motion,
+            daemon_cache.accessibility.lower_contrast,
+            daemon_cache.accessibility.motion_intensity,
+        );
 
         let mut listener = start_listener_with_retry();
         let mut last_listener_report = listener.as_ref().map(|l| l.registration_report());
@@ -313,9 +321,10 @@ pub fn run_daemon_with_options(
                 .is_some_and(|w| w.enabled),
         );
         audio_capture.set_enabled(
-            widgets_config
-                .get(wallpaper_core::DesktopWidgetKind::AudioVisualizer)
-                .is_some_and(|w| w.enabled),
+            daemon_cache.audio_visualizer_enabled
+                || widgets_config
+                    .get(wallpaper_core::DesktopWidgetKind::AudioVisualizer)
+                    .is_some_and(|w| w.enabled),
         );
         desktop_recovery::recover_on_startup(
             &app_data_dir,
@@ -1346,6 +1355,16 @@ pub fn run_daemon_with_options(
             {
                 last_viz_tick = now;
                 let bars = audio_capture.bars();
+                let bands = audio_capture.latest_bands();
+                manager.push_audio_bands(bands);
+                if daemon_cache.audio_visualizer_enabled {
+                    daemon_cache.audio_bands = bands
+                        .iter()
+                        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+                        .collect();
+                } else {
+                    daemon_cache.audio_bands.clear();
+                }
                 if let Ok(mut guard) = shared_stats.write() {
                     guard.audio_bars = bars;
                     widget_overlay.update_single_widget(

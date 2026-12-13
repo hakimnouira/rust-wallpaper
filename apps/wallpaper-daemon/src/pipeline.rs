@@ -238,6 +238,12 @@ impl ExtractionPipeline {
 
                         match library.update_metadata(wallpaper_id, &updated_meta) {
                             Ok(true) => {
+                                if let Some(palette) =
+                                    wallpaper_core::extract_palette_from_image(&thumb_path)
+                                {
+                                    let _ = library
+                                        .update_dominant_color(wallpaper_id, palette.dominant_rgb);
+                                }
                                 info!(
                                     %wallpaper_id,
                                     width = ?updated_meta.width,

@@ -89,6 +89,12 @@ fn color_to_colorref(r: u8, g: u8, b: u8) -> windows::Win32::Foundation::COLORRE
     windows::Win32::Foundation::COLORREF(r as u32 | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
+struct SceneFadeRamp {
+    started_at: std::time::Instant,
+    duration_ms: u32,
+    start_alpha: f32,
+}
+
 pub struct WallpaperManager {
     host: DesktopHost,
     windows: HashMap<String, WallpaperWindow>,
@@ -99,6 +105,9 @@ pub struct WallpaperManager {
     active_sources: HashMap<String, (PathBuf, PlaybackConfig)>,
     backoffs: HashMap<String, ProcessBackoff>,
     disconnected_failed_players: HashSet<String>,
+    mpv_transition_cancels: HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    scene_fade_ramps: std::sync::Mutex<HashMap<String, SceneFadeRamp>>,
+    accessibility_overrides: (bool, bool, f32),
     #[doc(hidden)]
     test_monitors: Option<Vec<crate::MonitorInfo>>,
     #[doc(hidden)]
@@ -121,6 +130,9 @@ impl WallpaperManager {
             active_sources: HashMap::new(),
             backoffs: HashMap::new(),
             disconnected_failed_players: HashSet::new(),
+            mpv_transition_cancels: HashMap::new(),
+            scene_fade_ramps: std::sync::Mutex::new(HashMap::new()),
+            accessibility_overrides: (false, false, 1.0),
             test_monitors: None,
             lifecycle_recorder: None,
         };
@@ -128,6 +140,43 @@ impl WallpaperManager {
         manager.attach_all_monitors()?;
         manager.pump_messages();
         Ok(manager)
+    }
+
+    /// Creates a headless manager instance for unit/integration tests without touching Win32 desktop hosts.
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn init_headless_for_test() -> Self {
+        let host = DesktopHost {
+            hwnd: windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+            kind: crate::desktop_host::DesktopHostKind::WorkerW,
+            rect: windows::Win32::Foundation::RECT::default(),
+            shell_view_hwnd: None,
+            diagnostics: crate::desktop_host::DesktopHostDiagnostics {
+                progman_hwnd: 0,
+                shell_container_hwnd: None,
+                shell_view_hwnd: None,
+                workerw_windows: Vec::new(),
+                selected_host_hwnd: 0,
+                host_kind: crate::desktop_host::DesktopHostKind::WorkerW,
+                host_rect: (0, 0, 1920, 1080),
+            },
+        };
+        Self {
+            host,
+            windows: HashMap::new(),
+            players: HashMap::new(),
+            static_players: HashMap::new(),
+            web_players: HashMap::new(),
+            scene_players: HashMap::new(),
+            active_sources: HashMap::new(),
+            backoffs: HashMap::new(),
+            disconnected_failed_players: HashSet::new(),
+            mpv_transition_cancels: HashMap::new(),
+            scene_fade_ramps: std::sync::Mutex::new(HashMap::new()),
+            accessibility_overrides: (false, false, 1.0),
+            test_monitors: None,
+            lifecycle_recorder: None,
+        }
     }
 
     /// Attaches or synchronizes wallpaper windows for all detected monitors.
@@ -1051,6 +1100,10 @@ impl WallpaperManager {
             device.to_string(),
             (scene_dir.join("index.html"), config.clone()),
         );
+        let (reduced_motion, lower_contrast, motion_intensity) = self.accessibility_overrides;
+        if reduced_motion || lower_contrast || (motion_intensity - 1.0).abs() > f32::EPSILON {
+            player.set_accessibility_overrides(reduced_motion, lower_contrast, motion_intensity);
+        }
         self.scene_players.insert(device.to_string(), player);
         info!(
             device = %device,
@@ -1549,6 +1602,161 @@ impl WallpaperManager {
         Ok(())
     }
 
+    /// Applies per-monitor video color grading (`brightness`, `contrast`, `saturation`, `gamma`)
+    /// and A-B loop trim points (`ab_a`, `ab_b`) to any running MPV player on `device`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_video_grading_and_trim(
+        &mut self,
+        device: &str,
+        brightness: i32,
+        contrast: i32,
+        saturation: i32,
+        gamma: i32,
+        ab_a: Option<f64>,
+        ab_b: Option<f64>,
+    ) {
+        if let Some(player) = self.players.get(device) {
+            let _ = player.set_video_eq(brightness, contrast, saturation, gamma);
+            let _ = player.set_ab_loop(ab_a, ab_b);
+        }
+        if let Some((_, ref mut cfg)) = self.active_sources.get_mut(device) {
+            cfg.brightness = brightness.clamp(-100, 100);
+            cfg.contrast = contrast.clamp(-100, 100);
+            cfg.saturation = saturation.clamp(-100, 100);
+            cfg.gamma = gamma.clamp(-100, 100);
+            cfg.ab_loop_a_secs = ab_a.filter(|v| v.is_finite() && *v >= 0.0);
+            cfg.ab_loop_b_secs = ab_b.filter(|v| v.is_finite() && *v >= 0.0);
+        }
+    }
+
+    /// Starts a non-blocking per-monitor Fade/Dim transition on `device` using a background
+    /// ramp thread for MPV brightness and smooth per-frame fade steps for native scenes.
+    /// Never freezes unrelated monitors or blocks IPC.
+    pub fn start_monitor_transition(
+        &mut self,
+        device: &str,
+        transition: wallpaper_core::WallpaperTransition,
+        duration_ms: u32,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use wallpaper_core::WallpaperTransition;
+
+        if let Some(prev_cancel) = self.mpv_transition_cancels.remove(device) {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        if let Ok(mut ramps) = self.scene_fade_ramps.lock() {
+            ramps.remove(device);
+        }
+
+        let target_brightness = self
+            .active_sources
+            .get(device)
+            .map(|(_, cfg)| cfg.brightness.clamp(-100, 100))
+            .unwrap_or(0);
+
+        let (start_brightness, start_alpha) = match transition {
+            WallpaperTransition::None => {
+                if let Some(player) = self.players.get(device) {
+                    let _ = player.set_brightness_override(target_brightness);
+                }
+                if let Some(scene) = self.scene_players.get(device) {
+                    scene.set_fade_level(1.0);
+                }
+                return;
+            }
+            WallpaperTransition::Fade => (-100, 0.0f32),
+            WallpaperTransition::Dim => ((-55 + target_brightness).clamp(-100, 100), 0.35f32),
+            WallpaperTransition::BriefPause => ((-35 + target_brightness).clamp(-100, 100), 0.65f32),
+        };
+
+        let duration_ms = duration_ms.clamp(50, 2000);
+
+        if let Some(player) = self.players.get(device) {
+            let _ = player.set_brightness_override(start_brightness);
+            let sender = player.property_sender();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_bg = Arc::clone(&cancel);
+            self.mpv_transition_cancels
+                .insert(device.to_string(), cancel);
+
+            let _ = std::thread::Builder::new()
+                .name("rw-mpv-transition".into())
+                .spawn(move || {
+                    let steps = (duration_ms / 16).max(3);
+                    let step_sleep =
+                        std::time::Duration::from_millis((duration_ms / steps).max(8) as u64);
+                    for step in 1..=steps {
+                        if cancel_bg.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(step_sleep);
+                        if cancel_bg.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let t = step as f32 / steps as f32;
+                        let eased = t * (2.0 - t);
+                        let val = (start_brightness as f32
+                            + (target_brightness - start_brightness) as f32 * eased)
+                            .round() as i32;
+                        if sender.set_brightness(val).is_err() {
+                            return;
+                        }
+                    }
+                });
+        }
+
+        if let Some(scene) = self.scene_players.get(device) {
+            scene.set_fade_level(start_alpha);
+            if let Ok(mut ramps) = self.scene_fade_ramps.lock() {
+                ramps.insert(
+                    device.to_string(),
+                    SceneFadeRamp {
+                        started_at: std::time::Instant::now(),
+                        duration_ms,
+                        start_alpha,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Applies accessibility overrides (`reduced_motion`, `lower_contrast`, `motion_intensity`)
+    /// across all active scene and video players.
+    pub fn apply_accessibility_overrides(
+        &mut self,
+        reduced_motion: bool,
+        lower_contrast: bool,
+        motion_intensity: f32,
+    ) {
+        let clamped_intensity = motion_intensity.clamp(0.0, 2.0);
+        self.accessibility_overrides = (reduced_motion, lower_contrast, clamped_intensity);
+        for scene in self.scene_players.values() {
+            scene.set_accessibility_overrides(reduced_motion, lower_contrast, clamped_intensity);
+        }
+        for (device, player) in &self.players {
+            let base_contrast = self
+                .active_sources
+                .get(device)
+                .map(|(_, cfg)| cfg.contrast)
+                .unwrap_or(0);
+            let effective_contrast = if lower_contrast {
+                base_contrast.saturating_sub(20).clamp(-100, 100)
+            } else {
+                base_contrast.clamp(-100, 100)
+            };
+            let _ =
+                player.queue_property_command("contrast", serde_json::json!(effective_contrast));
+        }
+    }
+
+    /// Pushes 16 normalized audio spectrum bands (`0.0..=1.0`) to all active scene players.
+    pub fn push_audio_bands(&mut self, bands: [f32; 16]) {
+        for scene in self.scene_players.values() {
+            scene.set_audio_bands(bands);
+        }
+    }
+
     /// Checks if a player for a specific monitor is running and recovers if crashed.
     pub fn check_and_recover_players(&mut self) {
         let devices: Vec<String> = self.windows.keys().cloned().collect();
@@ -1758,6 +1966,31 @@ impl WallpaperManager {
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+            }
+        }
+
+        if let Ok(mut ramps) = self.scene_fade_ramps.lock() {
+            if !ramps.is_empty() {
+                let now = std::time::Instant::now();
+                let mut done = Vec::new();
+                for (dev, ramp) in ramps.iter() {
+                    if let Some(scene) = self.scene_players.get(dev) {
+                        let elapsed =
+                            now.saturating_duration_since(ramp.started_at).as_secs_f32() * 1000.0;
+                        let t = (elapsed / ramp.duration_ms.max(1) as f32).clamp(0.0, 1.0);
+                        let eased = t * (2.0 - t);
+                        let alpha = ramp.start_alpha + (1.0 - ramp.start_alpha) * eased;
+                        scene.set_fade_level(alpha);
+                        if t >= 1.0 {
+                            done.push(dev.clone());
+                        }
+                    } else {
+                        done.push(dev.clone());
+                    }
+                }
+                for dev in done {
+                    ramps.remove(&dev);
                 }
             }
         }
@@ -2099,6 +2332,9 @@ mod tests {
             active_sources: HashMap::new(),
             backoffs: HashMap::new(),
             disconnected_failed_players: HashSet::new(),
+            mpv_transition_cancels: HashMap::new(),
+            scene_fade_ramps: std::sync::Mutex::new(HashMap::new()),
+            accessibility_overrides: (false, false, 1.0),
             test_monitors: None,
             lifecycle_recorder: None,
         };

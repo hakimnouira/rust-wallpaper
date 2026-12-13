@@ -21,6 +21,8 @@ const LAYOUT_PROFILES_KEY: &str = "monitors.layout_profiles_json";
 const ACCESSIBILITY_KEY: &str = "accessibility.settings_json";
 const TRANSITION_KEY: &str = "playback.transition";
 const TRANSITION_DURATION_KEY: &str = "playback.transition_duration_ms";
+const AUDIO_VISUALIZER_ENABLED_KEY: &str = "audio_visualizer_enabled";
+const AUTO_ACCENT_SYNC_KEY: &str = "auto_accent_sync";
 
 pub(super) fn load_layout_profiles(
     library: &WallpaperLibrary,
@@ -476,6 +478,10 @@ pub(super) struct DaemonCache {
     pub layout_profiles: Vec<wallpaper_core::MonitorLayoutProfile>,
     pub active_topology_signature: String,
     pub accessibility: wallpaper_core::AccessibilitySettings,
+    pub audio_visualizer_enabled: bool,
+    pub auto_accent_sync: bool,
+    pub active_accent_rgb: Option<[u8; 3]>,
+    pub audio_bands: Vec<u8>,
 }
 
 impl DaemonCache {
@@ -498,6 +504,8 @@ impl DaemonCache {
         let automation_rules = load_automation_rules(library);
         let layout_profiles = load_layout_profiles(library);
         let accessibility = load_accessibility_settings(library);
+        let audio_visualizer_enabled = load_bool(library, AUDIO_VISUALIZER_ENABLED_KEY, false);
+        let auto_accent_sync = load_bool(library, AUTO_ACCENT_SYNC_KEY, false);
 
         Self {
             monitors: Vec::new(),
@@ -527,6 +535,10 @@ impl DaemonCache {
             layout_profiles,
             active_topology_signature: String::new(),
             accessibility,
+            audio_visualizer_enabled,
+            auto_accent_sync,
+            active_accent_rgb: None,
+            audio_bands: Vec::new(),
         }
     }
 
@@ -710,11 +722,7 @@ fn apply_wallpaper_by_id(
         wallpaper_core::storage_cleanup::ActivePathGuard::global(&wallpaper.metadata.source);
 
     let pb_settings = runtime.runtime.playback_settings();
-    if pb_settings.transition != wallpaper_core::WallpaperTransition::None {
-        manager.pause_all();
-        let pause_ms = pb_settings.transition_duration_ms.clamp(60, 450) as u64;
-        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
-    }
+    let acc = load_accessibility_settings(library);
 
     let is_span = monitor.as_deref().is_some_and(|m| {
         m.eq_ignore_ascii_case(wallpaper_windows::SPAN_DEVICE_NAME)
@@ -741,6 +749,18 @@ fn apply_wallpaper_by_id(
                     format!("could not apply spanned wallpaper: {e}"),
                 )
             })?;
+        manager.apply_accessibility_overrides(
+            acc.reduced_motion,
+            acc.lower_contrast,
+            acc.motion_intensity,
+        );
+        if pb_settings.transition != wallpaper_core::WallpaperTransition::None {
+            manager.start_monitor_transition(
+                wallpaper_windows::SPAN_DEVICE_NAME,
+                pb_settings.transition,
+                pb_settings.transition_duration_ms,
+            );
+        }
         return Ok(());
     }
 
@@ -791,6 +811,20 @@ fn apply_wallpaper_by_id(
         runtime.runtime.set_user_paused(Some(device), false);
     }
     runtime.reconcile(manager, now);
+    for device in &targets {
+        if pb_settings.transition != wallpaper_core::WallpaperTransition::None {
+            manager.start_monitor_transition(
+                device,
+                pb_settings.transition,
+                pb_settings.transition_duration_ms,
+            );
+        }
+    }
+    manager.apply_accessibility_overrides(
+        acc.reduced_motion,
+        acc.lower_contrast,
+        acc.motion_intensity,
+    );
     let unix_now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1817,6 +1851,16 @@ pub(super) fn dispatch_ipc(
                 transition_duration_ms: playback_settings.transition_duration_ms,
                 accessibility: cache.accessibility,
                 health_issue_count: collect_health_issues(library, runtime).len(),
+                audio_visualizer_enabled: cache.audio_visualizer_enabled,
+                auto_accent_sync: cache.auto_accent_sync,
+                active_accent_rgb: if cache.auto_accent_sync {
+                    cache
+                        .active_accent_rgb
+                        .or_else(|| resolve_active_accent_rgb(library, runtime, known))
+                } else {
+                    None
+                },
+                audio_bands: cache.audio_bands.clone(),
             }))
         }
         Command::SetFavorite {
@@ -1873,7 +1917,7 @@ pub(super) fn dispatch_ipc(
                 .get(wallpaper_core::DesktopWidgetKind::AudioVisualizer)
                 .is_some_and(|w| w.enabled);
             media_monitor.set_enabled(media_enabled);
-            audio_capture.set_enabled(viz_enabled);
+            audio_capture.set_enabled(viz_enabled || cache.audio_visualizer_enabled);
 
             let city = widgets_config
                 .widgets
@@ -2504,6 +2548,11 @@ pub(super) fn dispatch_ipc(
             for dev in known {
                 manager.apply_player_performance(dev, effective_fps, base_scale, ext.ram_budget_mb);
             }
+            manager.apply_accessibility_overrides(
+                clamped.reduced_motion,
+                clamped.lower_contrast,
+                clamped.motion_intensity,
+            );
             Response::Accepted
         }
         Command::SetWallpaperAudioRules {
@@ -2726,9 +2775,172 @@ pub(super) fn dispatch_ipc(
             }
             Response::HealthIssues(collect_health_issues(library, runtime))
         }
+        Command::SetWallpaperGrading {
+            wallpaper_id,
+            brightness,
+            contrast,
+            saturation,
+            gamma,
+            ab_loop_a_secs,
+            ab_loop_b_secs,
+        } => {
+            cache.invalidate_library();
+            match library.update_video_grading_and_trim(
+                wallpaper_id,
+                brightness,
+                contrast,
+                saturation,
+                gamma,
+                ab_loop_a_secs,
+                ab_loop_b_secs,
+            ) {
+                Ok(true) => {
+                    if let Ok(Some(wp)) = library.get(wallpaper_id) {
+                        for dev in known {
+                            if assigned_source(runtime, dev).is_some_and(|p| {
+                                p.to_string_lossy().eq_ignore_ascii_case(wp.source())
+                            }) {
+                                manager.apply_video_grading_and_trim(
+                                    dev,
+                                    brightness,
+                                    contrast,
+                                    saturation,
+                                    gamma,
+                                    ab_loop_a_secs,
+                                    ab_loop_b_secs,
+                                );
+                            }
+                        }
+                    }
+                    Response::Accepted
+                }
+                Ok(false) => {
+                    return failure(ErrorCode::NotFound, "wallpaper not found".to_string())
+                }
+                Err(err) => return failure(ErrorCode::Internal, err.to_string()),
+            }
+        }
+        Command::ExportDiagnosticsBundle { output_path } => {
+            let mut active_wallpapers = Vec::new();
+            for dev in known {
+                if let Some(src) = assigned_source(runtime, dev) {
+                    active_wallpapers.push(format!("{dev}: {}", src.display()));
+                }
+            }
+            let issues = collect_health_issues(library, runtime);
+            let recent_errors: Vec<String> = issues
+                .iter()
+                .map(|i| format!("{:?}: {}", i.kind, i.reason))
+                .collect();
+            let mut extra = std::collections::BTreeMap::new();
+            extra.insert("health_issue_count".into(), issues.len().to_string());
+            extra.insert(
+                "audio_visualizer_enabled".into(),
+                cache.audio_visualizer_enabled.to_string(),
+            );
+            extra.insert("auto_accent_sync".into(), cache.auto_accent_sync.to_string());
+
+            let unix_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let report = wallpaper_core::DiagnosticsReport {
+                generated_at_utc: format!("{unix_secs}"),
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                os_info: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+                profile: format!("{:?}", runtime.runtime.policy().profile),
+                monitors: known.to_vec(),
+                active_wallpapers,
+                recent_errors,
+                extra,
+            };
+            let mut log_files = Vec::new();
+            if let Some(logs_dir) = crate::logging::logs_dir() {
+                if let Ok(entries) = std::fs::read_dir(logs_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            log_files.push(p);
+                        }
+                    }
+                }
+            }
+            match wallpaper_core::export_diagnostics_bundle(
+                std::path::Path::new(&output_path),
+                &report,
+                &log_files,
+            ) {
+                Ok(bytes) => Response::DiagnosticsExported {
+                    path: output_path,
+                    bytes,
+                },
+                Err(err) => return failure(ErrorCode::Internal, err),
+            }
+        }
+        Command::SetAudioVisualizerEnabled { enabled } => {
+            cache.audio_visualizer_enabled = enabled;
+            let _ = library.set_setting(
+                AUDIO_VISUALIZER_ENABLED_KEY,
+                if enabled { "1" } else { "0" },
+            );
+            if !enabled {
+                cache.audio_bands.clear();
+                manager.push_audio_bands([0.0; 16]);
+            }
+            let widget_viz = widgets_config
+                .get(wallpaper_core::DesktopWidgetKind::AudioVisualizer)
+                .is_some_and(|w| w.enabled);
+            audio_capture.set_enabled(enabled || widget_viz);
+            Response::Accepted
+        }
+        Command::SetAutoAccentSync { enabled } => {
+            cache.auto_accent_sync = enabled;
+            let _ = library.set_setting(AUTO_ACCENT_SYNC_KEY, if enabled { "1" } else { "0" });
+            cache.active_accent_rgb = if enabled {
+                resolve_active_accent_rgb(library, runtime, known)
+            } else {
+                None
+            };
+            Response::Accepted
+        }
     };
 
     ResponseEnvelope::new(request_id, result)
+}
+
+fn resolve_active_accent_rgb(
+    library: &WallpaperLibrary,
+    runtime: &RuntimeSupervisor,
+    known: &[String],
+) -> Option<[u8; 3]> {
+    let wps = library.list().ok()?;
+    for dev in known {
+        let Some(src) = assigned_source(runtime, dev) else {
+            continue;
+        };
+        let src_str = src.to_string_lossy();
+        if let Some(wp) = wps
+            .iter()
+            .find(|w| w.metadata.source.eq_ignore_ascii_case(&src_str))
+        {
+            if let Some(rgb) = wp.metadata.dominant_color {
+                return Some(rgb);
+            }
+            if let Some(ref thumb) = wp.metadata.thumbnail_path {
+                if let Some(pal) =
+                    wallpaper_core::extract_palette_from_image(std::path::Path::new(thumb))
+                {
+                    let _ = library.update_dominant_color(wp.id, pal.dominant_rgb);
+                    return Some(pal.accent_rgb);
+                }
+            }
+            if let Some(pal) = wallpaper_core::extract_palette_from_image(&src) {
+                let _ = library.update_dominant_color(wp.id, pal.dominant_rgb);
+                return Some(pal.accent_rgb);
+            }
+        }
+    }
+    None
 }
 
 fn collect_health_issues(
@@ -2842,5 +3054,344 @@ mod tests {
         assert_eq!(summary.median_ram_mb, 125);
         assert_eq!(summary.peak_ram_mb, 140);
         assert!(summary.p95_cpu_percent >= 5.5 && summary.p95_cpu_percent <= 6.0);
+    }
+
+    struct TestDispatchHarness {
+        root: PathBuf,
+        library: WallpaperLibrary,
+        pipeline: crate::pipeline::ExtractionPipeline,
+        runtime: RuntimeSupervisor,
+        manager: WallpaperManager,
+        known: Vec<String>,
+        active_benchmark: Option<ActiveBenchmark>,
+        cache: DaemonCache,
+        widgets_config: wallpaper_core::WidgetOverlaySettings,
+        widget_overlay: wallpaper_windows::WidgetOverlayManager,
+        system_stats: std::sync::Arc<std::sync::RwLock<wallpaper_core::SystemStats>>,
+        telemetry_sampler: wallpaper_core::TelemetrySampler,
+        media_monitor: wallpaper_windows::MediaSessionMonitor,
+        audio_capture: wallpaper_windows::AudioVisualizerCapture,
+        icon_policy: DesktopIconPolicy,
+        desktop_shell: wallpaper_windows::DesktopShellManager,
+    }
+
+    impl TestDispatchHarness {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "rw_ipc_test_{}_{}_{}",
+                name,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let library = WallpaperLibrary::in_memory().unwrap();
+            let pipeline = crate::pipeline::ExtractionPipeline::start(library.clone(), root.join("thumbs"));
+            let assignment_store =
+                SqliteAssignmentStore::open(root.join("assignments.db")).unwrap();
+            let registry = MonitorRegistry::new(Box::new(assignment_store), None);
+            let lifecycle = MonitorLifecycle::new(registry);
+            let runtime_state = RuntimeState::new(PlaybackPolicy::for_profile(
+                PerformanceProfile::Balanced,
+            ));
+            let runtime = RuntimeSupervisor::new(
+                runtime_state,
+                lifecycle,
+                HealthPolicy::default(),
+            );
+            let manager = WallpaperManager::init_headless_for_test();
+            let mut cache = DaemonCache::load(&library);
+            cache.monitors = vec![wallpaper_protocol::MonitorInfo {
+                id: "mon-1".into(),
+                device_name: r"\\.\DISPLAY1".into(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+            }];
+            let icon_policy = DesktopIconPolicy::load(&library);
+            Self {
+                root,
+                library,
+                pipeline,
+                runtime,
+                manager,
+                known: vec![r"\\.\DISPLAY1".into()],
+                active_benchmark: None,
+                cache,
+                widgets_config: wallpaper_core::WidgetOverlaySettings::default(),
+                widget_overlay: wallpaper_windows::WidgetOverlayManager::new(),
+                system_stats: std::sync::Arc::new(std::sync::RwLock::new(
+                    wallpaper_core::SystemStats::default(),
+                )),
+                telemetry_sampler: wallpaper_core::TelemetrySampler::new(),
+                media_monitor: wallpaper_windows::MediaSessionMonitor::new(),
+                audio_capture: wallpaper_windows::AudioVisualizerCapture::new(),
+                icon_policy,
+                desktop_shell: wallpaper_windows::DesktopShellManager::new(),
+            }
+        }
+
+        fn send(&mut self, command: wallpaper_protocol::Command) -> wallpaper_protocol::Response {
+            let req = wallpaper_protocol::RequestEnvelope::new(command);
+            let env = dispatch_ipc(
+                req,
+                &self.library,
+                &self.pipeline,
+                &mut self.runtime,
+                &mut self.manager,
+                &self.known,
+                Instant::now(),
+                &mut self.active_benchmark,
+                &mut self.cache,
+                &mut self.widgets_config,
+                &mut self.widget_overlay,
+                &self.system_stats,
+                &mut self.telemetry_sampler,
+                &self.media_monitor,
+                &self.audio_capture,
+                &mut self.icon_policy,
+                &mut self.desktop_shell,
+            );
+            env.result
+        }
+
+        fn add_test_wallpaper(&self, title: &str, filename: &str) -> wallpaper_core::Wallpaper {
+            let file_path = self.root.join(filename);
+            std::fs::write(&file_path, b"dummy media bytes").unwrap();
+            let wp = wallpaper_core::Wallpaper::new(
+                title.to_string(),
+                file_path.to_string_lossy().to_string(),
+                wallpaper_core::WallpaperKind::Video,
+            );
+            self.library.insert(&wp).unwrap();
+            wp
+        }
+    }
+
+    impl Drop for TestDispatchHarness {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn bulk_update_wallpapers_updates_and_deletes() {
+        let mut h = TestDispatchHarness::new("bulk");
+        let w1 = h.add_test_wallpaper("One", "one.mp4");
+        let w2 = h.add_test_wallpaper("Two", "two.mp4");
+
+        let resp = h.send(wallpaper_protocol::Command::BulkUpdateWallpapers {
+            wallpaper_ids: vec![w1.id, w2.id],
+            favorite: Some(true),
+            add_tags: vec!["scenic".into(), "4k".into()],
+            set_collection: Some(Some("Nature".into())),
+            delete: false,
+        });
+        assert!(matches!(
+            resp,
+            wallpaper_protocol::Response::BulkUpdated {
+                updated: 2,
+                deleted: 0
+            }
+        ));
+
+        let loaded1 = h.library.get(w1.id).unwrap().unwrap();
+        assert!(loaded1.metadata.is_favorite);
+        assert_eq!(loaded1.metadata.collection.as_deref(), Some("Nature"));
+        assert!(loaded1.metadata.tags.contains(&"scenic".to_string()));
+
+        let del_resp = h.send(wallpaper_protocol::Command::BulkUpdateWallpapers {
+            wallpaper_ids: vec![w1.id],
+            favorite: None,
+            add_tags: vec![],
+            set_collection: None,
+            delete: true,
+        });
+        assert!(matches!(
+            del_resp,
+            wallpaper_protocol::Response::BulkUpdated {
+                updated: 0,
+                deleted: 1
+            }
+        ));
+        assert!(h.library.get(w1.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn layout_profiles_save_list_apply_and_delete() {
+        let mut h = TestDispatchHarness::new("layouts");
+        let resp = h.send(wallpaper_protocol::Command::SaveLayoutProfile {
+            name: "Desk Setup".into(),
+            auto_apply: true,
+        });
+        let saved_id = match resp {
+            wallpaper_protocol::Response::LayoutProfiles(list) => {
+                assert_eq!(list.len(), 1);
+                assert_eq!(list[0].name, "Desk Setup");
+                assert!(list[0].auto_apply);
+                list[0].id.clone()
+            }
+            other => panic!("unexpected response: {other:?}"),
+        };
+
+        let listed = h.send(wallpaper_protocol::Command::GetLayoutProfiles);
+        assert!(matches!(
+            listed,
+            wallpaper_protocol::Response::LayoutProfiles(ref v) if v.len() == 1
+        ));
+
+        let applied = h.send(wallpaper_protocol::Command::ApplyLayoutProfile {
+            id: saved_id.clone(),
+        });
+        assert!(matches!(applied, wallpaper_protocol::Response::Accepted));
+
+        let deleted = h.send(wallpaper_protocol::Command::DeleteLayoutProfile { id: saved_id });
+        assert!(matches!(
+            deleted,
+            wallpaper_protocol::Response::LayoutProfiles(ref v) if v.is_empty()
+        ));
+    }
+
+    #[test]
+    fn health_issues_detects_missing_file_and_repairs_path() {
+        let mut h = TestDispatchHarness::new("health");
+        let wp = h.add_test_wallpaper("Broken", "missing.mp4");
+        std::fs::remove_file(wp.source()).unwrap();
+
+        let issues = match h.send(wallpaper_protocol::Command::GetHealthIssues) {
+            wallpaper_protocol::Response::HealthIssues(v) => v,
+            other => panic!("unexpected response: {other:?}"),
+        };
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].wallpaper_id, Some(wp.id));
+        assert_eq!(
+            issues[0].kind,
+            wallpaper_protocol::HealthIssueKind::MissingFile
+        );
+
+        let replacement = h.root.join("repaired.mp4");
+        std::fs::write(&replacement, b"valid").unwrap();
+        let after = match h.send(wallpaper_protocol::Command::RepairWallpaperPath {
+            wallpaper_id: wp.id,
+            new_path: replacement.to_string_lossy().to_string(),
+        }) {
+            wallpaper_protocol::Response::HealthIssues(v) => v,
+            other => panic!("unexpected response: {other:?}"),
+        };
+        assert!(after.is_empty());
+        let reloaded = h.library.get(wp.id).unwrap().unwrap();
+        assert_eq!(reloaded.source(), replacement.to_string_lossy());
+    }
+
+    #[test]
+    fn rwpack_zip_export_and_import_roundtrip() {
+        let mut h = TestDispatchHarness::new("rwpack");
+        let wp = h.add_test_wallpaper("Pack Source", "pack_video.mp4");
+        let out_zip = h.root.join("export.rwpack.zip");
+
+        let exported = h.send(wallpaper_protocol::Command::ExportWallpaperPack {
+            wallpaper_id: wp.id,
+            output_path: out_zip.to_string_lossy().to_string(),
+        });
+        match exported {
+            wallpaper_protocol::Response::PackExported { path, bytes } => {
+                assert!(bytes > 0);
+                assert!(std::path::Path::new(&path).is_file());
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+
+        let imported = h.send(wallpaper_protocol::Command::ImportWallpaper {
+            path: out_zip.to_string_lossy().to_string(),
+            title: Some("Imported Pack".into()),
+            replace_existing: false,
+        });
+        assert!(matches!(imported, wallpaper_protocol::Response::Accepted));
+        let all = h.library.list().unwrap();
+        assert!(all.iter().any(|w| w.title() == "Imported Pack"));
+    }
+
+    #[test]
+    fn audio_rules_and_grading_trim_persist_via_ipc() {
+        let mut h = TestDispatchHarness::new("grading");
+        let wp = h.add_test_wallpaper("Graded", "graded.mp4");
+
+        let audio_resp = h.send(wallpaper_protocol::Command::SetWallpaperAudioRules {
+            wallpaper_id: wp.id,
+            volume: 35,
+            mute: false,
+            mute_on_battery: true,
+            mute_when_apps: vec!["discord.exe".into()],
+        });
+        assert!(matches!(audio_resp, wallpaper_protocol::Response::Accepted));
+
+        let grade_resp = h.send(wallpaper_protocol::Command::SetWallpaperGrading {
+            wallpaper_id: wp.id,
+            brightness: 12,
+            contrast: -8,
+            saturation: 20,
+            gamma: 5,
+            ab_loop_a_secs: Some(1.5),
+            ab_loop_b_secs: Some(9.0),
+        });
+        assert!(matches!(grade_resp, wallpaper_protocol::Response::Accepted));
+
+        let loaded = h.library.get(wp.id).unwrap().unwrap();
+        assert_eq!(loaded.config.volume, 35);
+        assert!(loaded.config.mute_on_battery);
+        assert_eq!(loaded.config.mute_when_apps, vec!["discord.exe".to_string()]);
+        assert_eq!(loaded.config.brightness, 12);
+        assert_eq!(loaded.config.contrast, -8);
+        assert_eq!(loaded.config.saturation, 20);
+        assert_eq!(loaded.config.gamma, 5);
+        assert_eq!(loaded.config.ab_loop_a_secs, Some(1.5));
+        assert_eq!(loaded.config.ab_loop_b_secs, Some(9.0));
+    }
+
+    #[test]
+    fn accessibility_visualizer_accent_sync_and_diagnostics_export() {
+        let mut h = TestDispatchHarness::new("diag");
+        let acc = wallpaper_core::AccessibilitySettings {
+            reduced_motion: true,
+            lower_contrast: true,
+            motion_intensity: 0.4,
+            quick_pause_all: false,
+        };
+        assert!(matches!(
+            h.send(wallpaper_protocol::Command::SetAccessibilitySettings { settings: acc }),
+            wallpaper_protocol::Response::Accepted
+        ));
+        assert!(matches!(
+            h.send(wallpaper_protocol::Command::SetAudioVisualizerEnabled { enabled: true }),
+            wallpaper_protocol::Response::Accepted
+        ));
+        assert!(matches!(
+            h.send(wallpaper_protocol::Command::SetAutoAccentSync { enabled: true }),
+            wallpaper_protocol::Response::Accepted
+        ));
+
+        let snap = match h.send(wallpaper_protocol::Command::GetDashboardSnapshot) {
+            wallpaper_protocol::Response::DashboardSnapshot(s) => s,
+            other => panic!("unexpected response: {other:?}"),
+        };
+        assert!(snap.accessibility.reduced_motion);
+        assert!(snap.accessibility.lower_contrast);
+        assert!(snap.audio_visualizer_enabled);
+        assert!(snap.auto_accent_sync);
+
+        let diag_zip = h.root.join("diag.zip");
+        match h.send(wallpaper_protocol::Command::ExportDiagnosticsBundle {
+            output_path: diag_zip.to_string_lossy().to_string(),
+        }) {
+            wallpaper_protocol::Response::DiagnosticsExported { path, bytes } => {
+                assert!(bytes > 0);
+                assert!(std::path::Path::new(&path).is_file());
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
     }
 }
