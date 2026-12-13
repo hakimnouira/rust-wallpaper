@@ -1,5 +1,6 @@
-//! Offline library recommendations based on favorites, tags, collections, aspect ratios, and recent plays.
+//! Offline library recommendations based on favorites, tags, collections, color palette, aspect ratios, and recent plays.
 
+use crate::palette::color_distance;
 use crate::{Wallpaper, WallpaperId};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ pub fn recommend_wallpapers(
     let mut preferred_tags: HashMap<String, u32> = HashMap::new();
     let mut preferred_collections: HashMap<String, u32> = HashMap::new();
     let mut preferred_kinds: HashMap<String, u32> = HashMap::new();
+    let mut preferred_colors: Vec<([u8; 3], u32)> = Vec::new();
     let has_non_favorite = library.iter().any(|w| !w.metadata.is_favorite);
 
     for wp in library {
@@ -65,6 +67,9 @@ pub fn recommend_wallpapers(
             if !c.is_empty() {
                 *preferred_collections.entry(c).or_default() += weight;
             }
+        }
+        if let Some(rgb) = wp.metadata.dominant_color {
+            preferred_colors.push((rgb, weight));
         }
         let kind_key = format!("{:?}", wp.kind);
         *preferred_kinds.entry(kind_key).or_default() += weight;
@@ -95,6 +100,26 @@ pub fn recommend_wallpapers(
             if let Some(&w) = preferred_collections.get(&c) {
                 score += 18 * w.min(3);
                 reasons.push(format!("collection '{col}'"));
+            }
+        }
+
+        if let Some(rgb) = wp.metadata.dominant_color {
+            let mut best_color_score: u32 = 0;
+            for &(pref_rgb, weight) in &preferred_colors {
+                let dist = color_distance(rgb, pref_rgb);
+                if dist < 110.0 {
+                    let similarity = (1.0 - dist / 110.0).clamp(0.0, 1.0);
+                    let pts = (similarity * 8.0 * weight.min(3) as f32).round() as u32;
+                    if pts > best_color_score {
+                        best_color_score = pts;
+                    }
+                }
+            }
+            if best_color_score > 0 {
+                score += best_color_score;
+                if best_color_score >= 8 {
+                    reasons.push("color palette".into());
+                }
             }
         }
 
@@ -171,5 +196,24 @@ mod tests {
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[0].wallpaper_id, candidate.id);
         assert!(recs[0].score > recs[1].score);
+    }
+
+    #[test]
+    fn recommends_visually_similar_color_palette() {
+        let mut fav = Wallpaper::new("Ocean Dusk", "ocean.mp4", WallpaperKind::Video);
+        fav.metadata.is_favorite = true;
+        fav.metadata.dominant_color = Some([25, 90, 210]);
+
+        let mut similar = Wallpaper::new("Deep Blue", "blue.mp4", WallpaperKind::Video);
+        similar.metadata.dominant_color = Some([32, 100, 200]);
+
+        let mut contrasting = Wallpaper::new("Bright Sun", "sun.mp4", WallpaperKind::Video);
+        contrasting.metadata.dominant_color = Some([245, 210, 20]);
+
+        let recs = recommend_wallpapers(&[fav, similar.clone(), contrasting.clone()], None, 2);
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0].wallpaper_id, similar.id);
+        assert!(recs[0].score > recs[1].score);
+        assert!(recs[0].reason.contains("color palette"));
     }
 }

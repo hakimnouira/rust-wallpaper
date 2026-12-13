@@ -85,7 +85,7 @@ pub struct MonitorDescriptor {
 }
 
 /// A wallpaper and how to play it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Assignment {
     pub video_path: PathBuf,
     pub config: PlaybackConfig,

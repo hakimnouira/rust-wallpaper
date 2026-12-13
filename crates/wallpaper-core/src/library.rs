@@ -156,6 +156,13 @@ impl WallpaperLibrary {
             ("last_played_at", "ALTER TABLE wallpapers ADD COLUMN last_played_at INTEGER;"),
             ("mute_on_battery", "ALTER TABLE wallpapers ADD COLUMN mute_on_battery INTEGER NOT NULL DEFAULT 0;"),
             ("mute_when_apps_json", "ALTER TABLE wallpapers ADD COLUMN mute_when_apps_json TEXT NOT NULL DEFAULT '[]';"),
+            ("dominant_color_rgb", "ALTER TABLE wallpapers ADD COLUMN dominant_color_rgb TEXT;"),
+            ("brightness", "ALTER TABLE wallpapers ADD COLUMN brightness INTEGER NOT NULL DEFAULT 0;"),
+            ("contrast", "ALTER TABLE wallpapers ADD COLUMN contrast INTEGER NOT NULL DEFAULT 0;"),
+            ("saturation", "ALTER TABLE wallpapers ADD COLUMN saturation INTEGER NOT NULL DEFAULT 0;"),
+            ("gamma", "ALTER TABLE wallpapers ADD COLUMN gamma INTEGER NOT NULL DEFAULT 0;"),
+            ("ab_loop_a_secs", "ALTER TABLE wallpapers ADD COLUMN ab_loop_a_secs REAL;"),
+            ("ab_loop_b_secs", "ALTER TABLE wallpapers ADD COLUMN ab_loop_b_secs REAL;"),
         ];
 
         for (col_name, sql) in migrations {
@@ -254,13 +261,19 @@ impl WallpaperLibrary {
             ProcessingStatus::Failed => "failed",
         };
 
+        let dominant_color_rgb = wp
+            .metadata
+            .dominant_color
+            .map(|[r, g, b]| format!("{r},{g},{b}"));
+
         conn.execute(
             r#"
             INSERT INTO wallpapers (
                 id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                 file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+                source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode,
+                dominant_color_rgb, brightness, contrast, saturation, gamma, ab_loop_a_secs, ab_loop_b_secs
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 source = excluded.source,
@@ -286,7 +299,14 @@ impl WallpaperLibrary {
                 video_rotation = COALESCE(excluded.video_rotation, wallpapers.video_rotation),
                 is_favorite = excluded.is_favorite,
                 playback_speed_pct = excluded.playback_speed_pct,
-                scale_mode = excluded.scale_mode;
+                scale_mode = excluded.scale_mode,
+                dominant_color_rgb = COALESCE(excluded.dominant_color_rgb, wallpapers.dominant_color_rgb),
+                brightness = excluded.brightness,
+                contrast = excluded.contrast,
+                saturation = excluded.saturation,
+                gamma = excluded.gamma,
+                ab_loop_a_secs = excluded.ab_loop_a_secs,
+                ab_loop_b_secs = excluded.ab_loop_b_secs;
             "#,
             params![
                 wp.id.to_string(),
@@ -319,6 +339,13 @@ impl WallpaperLibrary {
                 if wp.metadata.is_favorite { 1 } else { 0 },
                 wp.config.playback_speed_pct.clamp(25, 200),
                 wp.config.scale_mode.as_str(),
+                dominant_color_rgb,
+                wp.config.brightness.clamp(-100, 100),
+                wp.config.contrast.clamp(-100, 100),
+                wp.config.saturation.clamp(-100, 100),
+                wp.config.gamma.clamp(-100, 100),
+                wp.config.ab_loop_a_secs.filter(|v| v.is_finite() && *v >= 0.0),
+                wp.config.ab_loop_b_secs.filter(|v| v.is_finite() && *v >= 0.0),
             ],
         )?;
         Ok(())
@@ -331,7 +358,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json, dominant_color_rgb, brightness, contrast, saturation, gamma, ab_loop_a_secs, ab_loop_b_secs
             FROM wallpapers WHERE id = ?1;
             "#,
         )?;
@@ -350,7 +377,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json, dominant_color_rgb, brightness, contrast, saturation, gamma, ab_loop_a_secs, ab_loop_b_secs
             FROM wallpapers ORDER BY created_at DESC;
             "#,
         )?;
@@ -370,7 +397,7 @@ impl WallpaperLibrary {
             r#"
             SELECT id, title, source, kind, duration_secs, width, height, aspect_ratio, fps, codec,
                    file_size, resolution_category, processing_state, processing_error, thumbnail_path,
-                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json
+                   source_mtime, loop_playback, mute, volume, hwdec, peak_ram_mb, peak_cpu_percent, video_rotation, is_favorite, playback_speed_pct, scale_mode, tags_json, collection, last_played_at, mute_on_battery, mute_when_apps_json, dominant_color_rgb, brightness, contrast, saturation, gamma, ab_loop_a_secs, ab_loop_b_secs
             FROM wallpapers
             WHERE processing_state IN ('pending', 'processing')
             ORDER BY created_at ASC;
@@ -724,6 +751,17 @@ impl WallpaperLibrary {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let dominant_color: Option<[u8; 3]> = row
+            .get::<_, Option<String>>(31)
+            .ok()
+            .flatten()
+            .and_then(|s| parse_rgb_string(&s));
+        let brightness: i32 = row.get::<_, i32>(32).unwrap_or(0).clamp(-100, 100);
+        let contrast: i32 = row.get::<_, i32>(33).unwrap_or(0).clamp(-100, 100);
+        let saturation: i32 = row.get::<_, i32>(34).unwrap_or(0).clamp(-100, 100);
+        let gamma: i32 = row.get::<_, i32>(35).unwrap_or(0).clamp(-100, 100);
+        let ab_loop_a_secs: Option<f64> = row.get::<_, Option<f64>>(36).ok().flatten();
+        let ab_loop_b_secs: Option<f64> = row.get::<_, Option<f64>>(37).ok().flatten();
 
         let id = id_str.parse::<WallpaperId>().map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -777,6 +815,7 @@ impl WallpaperLibrary {
                 tags,
                 collection,
                 last_played_at,
+                dominant_color,
             },
             config: PlaybackConfig {
                 loop_playback: loop_playback != 0,
@@ -788,6 +827,12 @@ impl WallpaperLibrary {
                 scale_mode,
                 mute_on_battery: mute_on_battery != 0,
                 mute_when_apps,
+                brightness,
+                contrast,
+                saturation,
+                gamma,
+                ab_loop_a_secs,
+                ab_loop_b_secs,
                 ..Default::default()
             },
         })
@@ -839,7 +884,7 @@ impl WallpaperLibrary {
             serde_json::to_string(&cfg.mute_when_apps).unwrap_or_else(|_| "[]".to_string());
         let conn = self.conn.lock().unwrap();
         let affected = conn.execute(
-            "UPDATE wallpapers SET loop_playback = ?2, mute = ?3, volume = ?4, playback_speed_pct = ?5, scale_mode = ?6, video_rotation = ?7, mute_on_battery = ?8, mute_when_apps_json = ?9 WHERE id = ?1;",
+            "UPDATE wallpapers SET loop_playback = ?2, mute = ?3, volume = ?4, playback_speed_pct = ?5, scale_mode = ?6, video_rotation = ?7, mute_on_battery = ?8, mute_when_apps_json = ?9, brightness = ?10, contrast = ?11, saturation = ?12, gamma = ?13, ab_loop_a_secs = ?14, ab_loop_b_secs = ?15 WHERE id = ?1;",
             params![
                 id.to_string(),
                 if cfg.loop_playback { 1i64 } else { 0i64 },
@@ -850,6 +895,57 @@ impl WallpaperLibrary {
                 cfg.video_rotation,
                 if cfg.mute_on_battery { 1i64 } else { 0i64 },
                 apps_json,
+                cfg.brightness.clamp(-100, 100),
+                cfg.contrast.clamp(-100, 100),
+                cfg.saturation.clamp(-100, 100),
+                cfg.gamma.clamp(-100, 100),
+                cfg.ab_loop_a_secs.filter(|v| v.is_finite() && *v >= 0.0),
+                cfg.ab_loop_b_secs.filter(|v| v.is_finite() && *v >= 0.0),
+            ],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Updates the extracted dominant RGB color for a wallpaper.
+    pub fn update_dominant_color(
+        &self,
+        id: WallpaperId,
+        rgb: impl Into<Option<[u8; 3]>>,
+    ) -> Result<bool, LibraryError> {
+        let encoded = rgb.into().map(|[r, g, b]| format!("{r},{g},{b}"));
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE wallpapers SET dominant_color_rgb = ?2 WHERE id = ?1;",
+            params![id.to_string(), encoded],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// Updates video color grading (`brightness`, `contrast`, `saturation`, `gamma`) and A-B loop trim points.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_video_grading_and_trim(
+        &self,
+        id: WallpaperId,
+        brightness: i32,
+        contrast: i32,
+        saturation: i32,
+        gamma: i32,
+        ab_loop_a_secs: Option<f64>,
+        ab_loop_b_secs: Option<f64>,
+    ) -> Result<bool, LibraryError> {
+        let clean_a = ab_loop_a_secs.filter(|v| v.is_finite() && *v >= 0.0);
+        let clean_b = ab_loop_b_secs.filter(|v| v.is_finite() && *v >= 0.0);
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute(
+            "UPDATE wallpapers SET brightness = ?2, contrast = ?3, saturation = ?4, gamma = ?5, ab_loop_a_secs = ?6, ab_loop_b_secs = ?7 WHERE id = ?1;",
+            params![
+                id.to_string(),
+                brightness.clamp(-100, 100),
+                contrast.clamp(-100, 100),
+                saturation.clamp(-100, 100),
+                gamma.clamp(-100, 100),
+                clean_a,
+                clean_b,
             ],
         )?;
         Ok(affected > 0)
@@ -1055,6 +1151,20 @@ impl WallpaperLibrary {
         let affected = conn.execute("DELETE FROM playlists WHERE id = ?1;", params![id])?;
         Ok(affected > 0)
     }
+}
+
+fn parse_rgb_string(raw: &str) -> Option<[u8; 3]> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('[') {
+        if let Ok(arr) = serde_json::from_str::<[u8; 3]>(trimmed) {
+            return Some(arr);
+        }
+    }
+    let mut parts = trimmed.split(',').map(|p| p.trim().parse::<u8>().ok());
+    let r = parts.next()??;
+    let g = parts.next()??;
+    let b = parts.next()??;
+    Some([r, g, b])
 }
 
 /// Normalizes a wallpaper source path into a canonical comparison key.
@@ -1374,5 +1484,37 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn persists_dominant_color_and_video_grading_ab_loop() {
+        let lib = WallpaperLibrary::in_memory().unwrap();
+        let wp = Wallpaper::new("Graded Clip", "clip.mp4", WallpaperKind::Video);
+        lib.insert(&wp).unwrap();
+
+        assert!(lib.update_dominant_color(wp.id, [34, 128, 210]).unwrap());
+        assert!(lib
+            .update_video_grading_and_trim(wp.id, 15, -10, 25, 5, Some(2.5), Some(14.0))
+            .unwrap());
+
+        let loaded = lib.get(wp.id).unwrap().unwrap();
+        assert_eq!(loaded.metadata.dominant_color, Some([34, 128, 210]));
+        assert_eq!(loaded.config.brightness, 15);
+        assert_eq!(loaded.config.contrast, -10);
+        assert_eq!(loaded.config.saturation, 25);
+        assert_eq!(loaded.config.gamma, 5);
+        assert_eq!(loaded.config.ab_loop_a_secs, Some(2.5));
+        assert_eq!(loaded.config.ab_loop_b_secs, Some(14.0));
+
+        // Verify update_config persists changes too
+        let mut updated_cfg = loaded.config.clone();
+        updated_cfg.brightness = -20;
+        updated_cfg.ab_loop_a_secs = None;
+        updated_cfg.ab_loop_b_secs = None;
+        assert!(lib.update_config(wp.id, &updated_cfg).unwrap());
+        let reloaded = lib.get(wp.id).unwrap().unwrap();
+        assert_eq!(reloaded.config.brightness, -20);
+        assert_eq!(reloaded.config.ab_loop_a_secs, None);
+        assert_eq!(reloaded.config.ab_loop_b_secs, None);
     }
 }

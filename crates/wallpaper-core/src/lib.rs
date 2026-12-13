@@ -2,6 +2,7 @@
 
 pub mod adaptive;
 pub mod automation;
+pub mod diagnostics;
 pub mod filter;
 pub mod health;
 pub mod icon_packs;
@@ -10,6 +11,7 @@ pub mod layout_profiles;
 pub mod library;
 pub mod monitors;
 pub mod online;
+pub mod palette;
 pub mod recommendations;
 pub mod registration;
 pub mod runtime;
@@ -33,9 +35,13 @@ pub use filter::{
     StatusFilter, WallpaperKindFilter,
 };
 pub use import_preview::{inspect_import_candidate, ImportPreview};
+pub use diagnostics::{
+    export_diagnostics_bundle, sanitize_diagnostic_text, DiagnosticsReport,
+};
 pub use layout_profiles::{
     compute_topology_signature, find_matching_profile, MonitorLayoutProfile,
 };
+pub use palette::{color_distance, extract_palette_from_image, WallpaperPalette};
 pub use recommendations::{recommend_wallpapers, WallpaperRecommendation};
 pub use scene_creator::{create_custom_scene_bundle, SceneCreatorSpec, ScenePattern};
 pub use setup_export::{
@@ -235,7 +241,7 @@ fn default_playback_speed_pct() -> u32 {
 }
 
 /// Playback configuration settings for a wallpaper instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackConfig {
     pub loop_playback: bool,
     pub mute: bool,
@@ -257,6 +263,18 @@ pub struct PlaybackConfig {
     pub mute_on_battery: bool,
     #[serde(default)]
     pub mute_when_apps: Vec<String>,
+    #[serde(default)]
+    pub brightness: i32,
+    #[serde(default)]
+    pub contrast: i32,
+    #[serde(default)]
+    pub saturation: i32,
+    #[serde(default)]
+    pub gamma: i32,
+    #[serde(default)]
+    pub ab_loop_a_secs: Option<f64>,
+    #[serde(default)]
+    pub ab_loop_b_secs: Option<f64>,
 }
 
 impl Default for PlaybackConfig {
@@ -274,6 +292,12 @@ impl Default for PlaybackConfig {
             scale_mode: WallpaperScaleMode::Fill,
             mute_on_battery: false,
             mute_when_apps: Vec::new(),
+            brightness: 0,
+            contrast: 0,
+            saturation: 0,
+            gamma: 0,
+            ab_loop_a_secs: None,
+            ab_loop_b_secs: None,
         }
     }
 }
@@ -392,6 +416,8 @@ pub struct WallpaperMetadata {
     pub collection: Option<String>,
     #[serde(default)]
     pub last_played_at: Option<i64>,
+    #[serde(default)]
+    pub dominant_color: Option<[u8; 3]>,
 }
 
 impl WallpaperMetadata {
@@ -582,6 +608,7 @@ impl Wallpaper {
                 tags: Vec::new(),
                 collection: None,
                 last_played_at: None,
+                dominant_color: None,
             },
             config: PlaybackConfig::default(),
         }

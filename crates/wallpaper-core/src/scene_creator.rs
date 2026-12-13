@@ -1,11 +1,13 @@
 //! Procedural live-scene creator that generates a native OpenGL & HTML scene bundle.
 
 use crate::scene_pkg::{
-    write_scene_html_wrapper, CompiledObject, CompiledSceneBundle, SceneUserSettings,
+    write_scene_html_wrapper, CompiledEffect, CompiledObject, CompiledParticle,
+    CompiledSceneBundle, SceneUserSettings,
 };
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,15 +21,17 @@ pub enum ScenePattern {
     NeonGrid,
     SunsetGradient,
     MinimalPulse,
+    AudioVisualizer,
 }
 
 impl ScenePattern {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Aurora,
         Self::Starfield,
         Self::NeonGrid,
         Self::SunsetGradient,
         Self::MinimalPulse,
+        Self::AudioVisualizer,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,6 +41,7 @@ impl ScenePattern {
             Self::NeonGrid => "Neon Horizon Grid",
             Self::SunsetGradient => "Sunset Gradient",
             Self::MinimalPulse => "Minimal Pulse",
+            Self::AudioVisualizer => "Audio Visualizer",
         }
     }
 }
@@ -65,6 +70,10 @@ pub struct SceneCreatorSpec {
     pub effect_intensity: f32,
     #[serde(default = "default_true")]
     pub parallax_enabled: bool,
+    #[serde(default)]
+    pub include_clock: bool,
+    #[serde(default)]
+    pub audio_reactive: bool,
 }
 
 fn default_primary() -> [u8; 3] {
@@ -94,6 +103,8 @@ impl Default for SceneCreatorSpec {
             effect_speed: 1.0,
             effect_intensity: 1.0,
             parallax_enabled: true,
+            include_clock: false,
+            audio_reactive: false,
         }
     }
 }
@@ -139,6 +150,17 @@ fn render_procedural_bg(spec: &SceneCreatorSpec, width: u32, height: u32) -> Rgb
                     let dist = (dx * dx + dy * dy).sqrt();
                     (1.0 - dist * 1.65).clamp(0.05, 1.0)
                 }
+                ScenePattern::AudioVisualizer => {
+                    let bar_phase = (nx * 32.0).fract();
+                    let bar_idx = (nx * 32.0).floor();
+                    let bar_height = 0.22 + ((bar_idx * 1.73).sin().abs()) * 0.45;
+                    let in_bar = bar_phase > 0.18 && bar_phase < 0.82 && (1.0 - ny) < bar_height;
+                    if in_bar {
+                        0.92
+                    } else {
+                        ((1.0 - ny) * 0.25).clamp(0.04, 0.35)
+                    }
+                }
             };
 
             let r = lerp_u8(r2 / 4, r1, mix);
@@ -148,6 +170,174 @@ fn render_procedural_bg(spec: &SceneCreatorSpec, width: u32, height: u32) -> Rgb
         }
     }
     img
+}
+
+fn make_effect(kind: &str, params: Vec<(&str, Value)>) -> CompiledEffect {
+    let mut map = HashMap::new();
+    for (k, v) in params {
+        map.insert(k.to_string(), v);
+    }
+    CompiledEffect {
+        kind: kind.to_string(),
+        textures: Vec::new(),
+        params: map,
+        combos: HashMap::new(),
+    }
+}
+
+fn build_pattern_effects(spec: &SceneCreatorSpec) -> Vec<CompiledEffect> {
+    let speed = spec.effect_speed.clamp(0.25, 2.5);
+    let intensity = spec.effect_intensity.clamp(0.0, 2.0);
+    let audio_reactive = spec.audio_reactive || spec.pattern == ScenePattern::AudioVisualizer;
+
+    let mut effects = match spec.pattern {
+        ScenePattern::Aurora => vec![
+            make_effect(
+                "waterwaves",
+                vec![
+                    ("speed", json!(0.65 * speed)),
+                    ("strength", json!(0.35 * intensity)),
+                    ("scale", json!(2.4)),
+                ],
+            ),
+            make_effect(
+                "pulse",
+                vec![
+                    ("speed", json!(0.5 * speed)),
+                    ("amount", json!(0.22 * intensity)),
+                    ("audio_reactive", json!(audio_reactive)),
+                ],
+            ),
+        ],
+        ScenePattern::Starfield => vec![make_effect(
+            "scroll",
+            vec![
+                ("speed_x", json!(0.04 * speed)),
+                ("speed_y", json!(0.015 * speed)),
+            ],
+        )],
+        ScenePattern::NeonGrid => vec![
+            make_effect(
+                "scroll",
+                vec![
+                    ("speed_x", json!(0.0)),
+                    ("speed_y", json!(0.18 * speed)),
+                ],
+            ),
+            make_effect(
+                "pulse",
+                vec![
+                    ("speed", json!(1.1 * speed)),
+                    ("amount", json!(0.3 * intensity)),
+                    ("audio_reactive", json!(audio_reactive)),
+                ],
+            ),
+        ],
+        ScenePattern::SunsetGradient => vec![
+            make_effect(
+                "lightshafts",
+                vec![
+                    ("speed", json!(0.35 * speed)),
+                    ("intensity", json!(0.45 * intensity)),
+                ],
+            ),
+            make_effect(
+                "gradient_fade",
+                vec![("fadeStart", json!(0.2)), ("startAlpha", json!(0.85))],
+            ),
+        ],
+        ScenePattern::MinimalPulse => vec![make_effect(
+            "pulse",
+            vec![
+                ("speed", json!(0.75 * speed)),
+                ("amount", json!(0.28 * intensity)),
+                ("audio_reactive", json!(audio_reactive)),
+            ],
+        )],
+        ScenePattern::AudioVisualizer => vec![
+            make_effect(
+                "pulse",
+                vec![
+                    ("speed", json!(1.4 * speed)),
+                    ("amount", json!(0.55 * intensity)),
+                    ("audio_reactive", json!(true)),
+                ],
+            ),
+            make_effect(
+                "color_gradient",
+                vec![
+                    (
+                        "colorstart",
+                        json!(format!(
+                            "{} {} {}",
+                            spec.primary_color[0] as f32 / 255.0,
+                            spec.primary_color[1] as f32 / 255.0,
+                            spec.primary_color[2] as f32 / 255.0
+                        )),
+                    ),
+                    ("audio_reactive", json!(true)),
+                ],
+            ),
+        ],
+    };
+
+    if audio_reactive && !effects.iter().any(|e| e.kind == "pulse") {
+        effects.push(make_effect(
+            "pulse",
+            vec![
+                ("speed", json!(1.2 * speed)),
+                ("amount", json!(0.35 * intensity)),
+                ("audio_reactive", json!(true)),
+            ],
+        ));
+    }
+    effects
+}
+
+fn build_pattern_particles(
+    spec: &SceneCreatorSpec,
+    width: u32,
+    height: u32,
+) -> Vec<CompiledParticle> {
+    let speed = spec.effect_speed.clamp(0.25, 2.5);
+    let intensity = spec.effect_intensity.clamp(0.1, 2.0);
+    let primary = [
+        spec.primary_color[0] as f32 / 255.0,
+        spec.primary_color[1] as f32 / 255.0,
+        spec.primary_color[2] as f32 / 255.0,
+    ];
+    let secondary = [
+        spec.secondary_color[0] as f32 / 255.0,
+        spec.secondary_color[1] as f32 / 255.0,
+        spec.secondary_color[2] as f32 / 255.0,
+    ];
+
+    let (name, rate, lifetime, gravity, size_min, size_max, color) = match spec.pattern {
+        ScenePattern::Aurora => ("Aurora Motes", 14.0, 5.5, [6.0, 18.0], 4.0, 14.0, primary),
+        ScenePattern::Starfield => ("Twinkling Stars", 22.0, 6.0, [0.0, 4.0], 2.0, 6.0, [0.95, 0.97, 1.0]),
+        ScenePattern::NeonGrid => ("Neon Sparks", 18.0, 3.8, [0.0, 36.0], 3.0, 10.0, primary),
+        ScenePattern::SunsetGradient => ("Warm Dust", 12.0, 6.5, [8.0, 10.0], 3.0, 11.0, secondary),
+        ScenePattern::MinimalPulse => ("Ambient Orbs", 8.0, 5.0, [0.0, 12.0], 6.0, 18.0, primary),
+        ScenePattern::AudioVisualizer => ("Spectrum Sparks", 32.0, 2.6, [0.0, 65.0], 3.0, 12.0, primary),
+    };
+
+    vec![CompiledParticle {
+        name: name.to_string(),
+        texture: None,
+        texture_size: None,
+        rate: (rate * intensity).clamp(2.0, 120.0),
+        lifetime,
+        speed_min: 12.0 * speed,
+        speed_max: 48.0 * speed,
+        gravity,
+        size_min,
+        size_max,
+        alpha: (0.65 * intensity).clamp(0.15, 1.0),
+        color,
+        blending: "additive".to_string(),
+        emitter_origin: [width as f32 / 2.0, height as f32 / 2.0],
+        emitter_size: [width as f32, height as f32],
+    }]
 }
 
 /// Generates a complete scene folder (background image, preview, bundle JSON, settings, and HTML wrapper)
@@ -184,6 +374,66 @@ pub fn create_custom_scene_bundle(
         spec.title.trim().to_string()
     };
 
+    let effects = build_pattern_effects(spec);
+    let particles = build_pattern_particles(spec, width, height);
+    let mut objects = vec![CompiledObject {
+        id: 1,
+        parent: None,
+        kind: "image".into(),
+        name: title.clone(),
+        visible: true,
+        origin: [width as f32 / 2.0, height as f32 / 2.0, 0.0],
+        size: Some([width as f32, height as f32]),
+        scale: [1.0, 1.0, 1.0],
+        angles: [0.0, 0.0, 0.0],
+        alpha: 1.0,
+        color: [1.0, 1.0, 1.0],
+        blending: "normal".into(),
+        texture: Some("bg.png".into()),
+        texture_size: Some([width, height]),
+        font_family: None,
+        pointsize: 0.0,
+        horizontalalign: "center".into(),
+        verticalalign: "center".into(),
+        padding: [0.0, 0.0],
+        spacing: [0.0, 0.0],
+        text_value: None,
+        text_script: None,
+        text_script_props: json!({}),
+        text_binding: None,
+        effects,
+    }];
+
+    if spec.include_clock {
+        objects.push(CompiledObject {
+            id: 2,
+            parent: None,
+            kind: "text".into(),
+            name: "Clock".into(),
+            visible: true,
+            origin: [width as f32 / 2.0, height as f32 * 0.56, 0.0],
+            size: Some([width as f32 * 0.45, 140.0]),
+            scale: [1.0, 1.0, 1.0],
+            angles: [0.0, 0.0, 0.0],
+            alpha: 0.94,
+            color: [1.0, 1.0, 1.0],
+            blending: "normal".into(),
+            texture: None,
+            texture_size: None,
+            font_family: Some("Segoe UI".into()),
+            pointsize: 84.0,
+            horizontalalign: "center".into(),
+            verticalalign: "center".into(),
+            padding: [0.0, 0.0],
+            spacing: [4.0, 0.0],
+            text_value: Some("12:00".into()),
+            text_script: None,
+            text_script_props: json!({}),
+            text_binding: Some("time_hhmm".into()),
+            effects: Vec::new(),
+        });
+    }
+
     let bundle = CompiledSceneBundle {
         width,
         height,
@@ -194,36 +444,10 @@ pub fn create_custom_scene_bundle(
         ],
         parallax: spec.parallax_enabled,
         parallax_amount: if spec.parallax_enabled { 0.45 } else { 0.0 },
-        has_clock: false,
+        has_clock: spec.include_clock,
         fonts: Vec::new(),
-        objects: vec![CompiledObject {
-            id: 1,
-            parent: None,
-            kind: "image".into(),
-            name: title.clone(),
-            visible: true,
-            origin: [width as f32 / 2.0, height as f32 / 2.0, 0.0],
-            size: Some([width as f32, height as f32]),
-            scale: [1.0, 1.0, 1.0],
-            angles: [0.0, 0.0, 0.0],
-            alpha: 1.0,
-            color: [1.0, 1.0, 1.0],
-            blending: "normal".into(),
-            texture: Some("bg.png".into()),
-            texture_size: Some([width, height]),
-            font_family: None,
-            pointsize: 0.0,
-            horizontalalign: "center".into(),
-            verticalalign: "center".into(),
-            padding: [0.0, 0.0],
-            spacing: [0.0, 0.0],
-            text_value: None,
-            text_script: None,
-            text_script_props: json!({}),
-            text_binding: None,
-            effects: Vec::new(),
-        }],
-        particles: Vec::new(),
+        objects,
+        particles,
         audio: Vec::new(),
     };
 
@@ -255,7 +479,8 @@ pub fn create_custom_scene_bundle(
         "width": width,
         "height": height,
         "title": title,
-        "has_clock": false,
+        "has_clock": spec.include_clock,
+        "audio_reactive": spec.audio_reactive || spec.pattern == ScenePattern::AudioVisualizer,
         "preview": "preview_thumb.jpg"
     });
     fs::write(
@@ -292,6 +517,35 @@ mod tests {
                 .unwrap();
         assert_eq!(parsed.width, 1280);
         assert_eq!(parsed.objects.len(), 1);
+        assert!(!parsed.has_clock);
+        assert!(!parsed.objects[0].effects.is_empty());
+        assert!(!parsed.particles.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn creates_audio_visualizer_scene_with_clock_and_particles() {
+        let root = std::env::temp_dir().join(format!("rw_scene_audio_{}", uuid::Uuid::new_v4()));
+        let spec = SceneCreatorSpec {
+            title: "Beat Sync".into(),
+            pattern: ScenePattern::AudioVisualizer,
+            include_clock: true,
+            audio_reactive: true,
+            ..Default::default()
+        };
+        let index_html = create_custom_scene_bundle(&root, &spec).unwrap();
+        let dir = index_html.parent().unwrap();
+
+        let parsed: CompiledSceneBundle =
+            serde_json::from_str(&fs::read_to_string(dir.join("scene_bundle.json")).unwrap())
+                .unwrap();
+        assert!(parsed.has_clock);
+        assert_eq!(parsed.objects.len(), 2);
+        assert!(parsed.objects[0].effects.iter().any(|e| e.kind == "pulse"));
+        assert!(parsed.particles.iter().any(|p| p.name == "Spectrum Sparks"));
+        let clock = parsed.objects.iter().find(|o| o.kind == "text").unwrap();
+        assert_eq!(clock.text_binding.as_deref(), Some("time_hhmm"));
+
         let _ = fs::remove_dir_all(&root);
     }
 }
