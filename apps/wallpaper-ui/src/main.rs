@@ -80,6 +80,10 @@ mod desktop {
         pending_import_preview: Option<wallpaper_core::ImportPreview>,
         setup_restore_notice: Option<String>,
         last_cleanup_notice: Option<String>,
+        audio_visualizer_enabled: bool,
+        auto_accent_sync: bool,
+        active_accent_rgb: Option<[u8; 3]>,
+        audio_bands: Vec<u8>,
         last_updated: Option<Instant>,
     }
 
@@ -358,6 +362,15 @@ mod desktop {
         pub(crate) compare_mode: wallpaper_protocol::ComparisonMode,
         pub(crate) compare_warmup_secs: u64,
         pub(crate) compare_repeats: u32,
+        pub(crate) grading_editing_id: Option<WallpaperId>,
+        pub(crate) grade_brightness: i32,
+        pub(crate) grade_contrast: i32,
+        pub(crate) grade_saturation: i32,
+        pub(crate) grade_gamma: i32,
+        pub(crate) trim_a_text: String,
+        pub(crate) trim_b_text: String,
+        auto_accent_base_theme: Option<UiTheme>,
+        last_auto_accent_rgb: Option<[u8; 3]>,
         screenshot_runner: Option<ScreenshotRunner>,
     }
 
@@ -547,6 +560,15 @@ mod desktop {
                 compare_mode: wallpaper_protocol::ComparisonMode::RenderQuality,
                 compare_warmup_secs: 1,
                 compare_repeats: 2,
+                grading_editing_id: None,
+                grade_brightness: 0,
+                grade_contrast: 0,
+                grade_saturation: 0,
+                grade_gamma: 0,
+                trim_a_text: String::new(),
+                trim_b_text: String::new(),
+                auto_accent_base_theme: None,
+                last_auto_accent_rgb: None,
                 screenshot_runner: capture_screenshots.map(ScreenshotRunner::new),
             }
         }
@@ -1055,6 +1077,34 @@ mod desktop {
                 if let Some(ref msg) = snapshot.last_cleanup_notice {
                     self.notice = msg.clone();
                 }
+            }
+
+            // Dynamically tint theme accent color when Auto-Accent UI Theme Sync is enabled.
+            if snapshot.auto_accent_sync {
+                if let Some([r, g, b]) = snapshot.active_accent_rgb {
+                    let base = self
+                        .auto_accent_base_theme
+                        .get_or_insert_with(|| self.theme.clone())
+                        .clone();
+                    if self.last_auto_accent_rgb != Some([r, g, b]) {
+                        let (_, bg, dark) = base.colors();
+                        self.theme.preset = theme::ThemePreset::Custom;
+                        self.theme.accent = format!("#{r:02X}{g:02X}{b:02X}");
+                        self.theme.background =
+                            format!("#{:02X}{:02X}{:02X}", bg.r(), bg.g(), bg.b());
+                        self.theme.dark_mode = dark;
+                        self.theme.apply(ctx);
+                        self.last_auto_accent_rgb = Some([r, g, b]);
+                    }
+                } else if let Some(base) = self.auto_accent_base_theme.take() {
+                    self.theme = base;
+                    self.theme.apply(ctx);
+                    self.last_auto_accent_rgb = None;
+                }
+            } else if let Some(base) = self.auto_accent_base_theme.take() {
+                self.theme = base;
+                self.theme.apply(ctx);
+                self.last_auto_accent_rgb = None;
             }
 
             // Keep tray menu labels & profile checkmarks in sync with runtime state
@@ -2106,6 +2156,16 @@ mod desktop {
                                             *state = Arc::new(next);
                                         }
                                     }
+                                    Ok(Response::DiagnosticsExported { path, bytes }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(format!(
+                                                "Exported diagnostics bundle to {path} ({}).",
+                                                format_file_size(bytes)
+                                            ));
+                                            *state = Arc::new(next);
+                                        }
+                                    }
                                     Ok(_) => {}
                                     Err(error) => {
                                         if let Ok(mut state) = snapshot.lock() {
@@ -2205,6 +2265,10 @@ mod desktop {
                                                 .lock()
                                                 .ok()
                                                 .and_then(|s| s.last_cleanup_notice.clone()),
+                                            audio_visualizer_enabled: dash.audio_visualizer_enabled,
+                                            auto_accent_sync: dash.auto_accent_sync,
+                                            active_accent_rgb: dash.active_accent_rgb,
+                                            audio_bands: dash.audio_bands,
                                             last_updated: Some(Instant::now()),
                                         };
                                         if let Ok(mut state) = snapshot.lock() {
@@ -2306,6 +2370,16 @@ mod desktop {
                                             let mut next = (**state).clone();
                                             next.setup_restore_notice = Some(format!(
                                                 "Bulk update complete: {updated} updated, {deleted} deleted."
+                                            ));
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::DiagnosticsExported { path, bytes }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.setup_restore_notice = Some(format!(
+                                                "Exported diagnostics bundle to {path} ({}).",
+                                                format_file_size(bytes)
                                             ));
                                             *state = Arc::new(next);
                                         }

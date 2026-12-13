@@ -176,7 +176,7 @@ impl DesktopApp {
             }
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .button("Trim RAM Now")
                     .on_hover_text("Flush UI GPU textures, clear icon cache, and trim UI + daemon working sets")
@@ -208,6 +208,27 @@ impl DesktopApp {
                         self.send(Command::CleanupStorage, "Cleaning unused temp & orphaned files…");
                     } else {
                         self.notice = "Daemon is not connected.".into();
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        snapshot.connected,
+                        egui::Button::new("Export Diagnostics / Support Bundle (.zip)…"),
+                    )
+                    .on_hover_text("Export logs, configuration, and system diagnostics into a ZIP bundle")
+                    .clicked()
+                {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("rustwallpaper-diagnostics.zip")
+                        .add_filter("ZIP Archive", &["zip"])
+                        .save_file()
+                    {
+                        self.send(
+                            Command::ExportDiagnosticsBundle {
+                                output_path: path.display().to_string(),
+                            },
+                            "Exporting diagnostics bundle…",
+                        );
                     }
                 }
                 ui.small("Tip: Minimizing to Tray also flushes all UI GPU textures automatically.");
@@ -1482,6 +1503,95 @@ impl DesktopApp {
                 "Updated accessibility settings.",
             );
         }
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label("Audio Visualizer & Dynamic Accent Sync");
+        ui.small("Capture system audio for reactive scenes/widgets and tint the UI accent from the active wallpaper.");
+        ui.add_space(4.0);
+        let mut vis_enabled = snapshot.audio_visualizer_enabled;
+        if ui
+            .checkbox(&mut vis_enabled, "Audio-Reactive Visualizer")
+            .changed()
+        {
+            self.send(
+                Command::SetAudioVisualizerEnabled {
+                    enabled: vis_enabled,
+                },
+                if vis_enabled {
+                    "Enabled audio-reactive visualizer."
+                } else {
+                    "Disabled audio-reactive visualizer."
+                },
+            );
+        }
+        if snapshot.audio_visualizer_enabled {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(220.0, 36.0), egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(
+                rect,
+                4.0,
+                if self.theme.dark_mode {
+                    egui::Color32::from_rgb(18, 20, 26)
+                } else {
+                    egui::Color32::from_rgb(232, 236, 242)
+                },
+            );
+            let bar_count = 16usize;
+            let pad = 4.0;
+            let gap = 2.0;
+            let bar_w = ((rect.width() - pad * 2.0 - gap * (bar_count as f32 - 1.0))
+                / bar_count as f32)
+                .max(2.0);
+            let max_h = (rect.height() - pad * 2.0).max(4.0);
+            let accent = accent_color(&self.theme);
+            for i in 0..bar_count {
+                let level = snapshot
+                    .audio_bands
+                    .get(i)
+                    .copied()
+                    .unwrap_or(0) as f32
+                    / 255.0;
+                let h = (max_h * level).max(2.0);
+                let x = rect.left() + pad + i as f32 * (bar_w + gap);
+                let bar_rect = egui::Rect::from_min_max(
+                    egui::pos2(x, rect.bottom() - pad - h),
+                    egui::pos2(x + bar_w, rect.bottom() - pad),
+                );
+                painter.rect_filled(bar_rect, 1.5, accent);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(80));
+        }
+
+        ui.horizontal(|ui| {
+            let mut accent_sync = snapshot.auto_accent_sync;
+            if ui
+                .checkbox(&mut accent_sync, "Auto-Accent UI Theme Sync")
+                .changed()
+            {
+                self.send(
+                    Command::SetAutoAccentSync {
+                        enabled: accent_sync,
+                    },
+                    if accent_sync {
+                        "Enabled auto-accent UI theme sync."
+                    } else {
+                        "Disabled auto-accent UI theme sync."
+                    },
+                );
+            }
+            if let Some([r, g, b]) = snapshot.active_accent_rgb {
+                let (swatch_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    swatch_rect,
+                    4.0,
+                    egui::Color32::from_rgb(r, g, b),
+                );
+                ui.small(format!("#{r:02X}{g:02X}{b:02X}"));
+            }
+        });
 
         ui.separator();
         ui.label("About Rust Wallpaper");

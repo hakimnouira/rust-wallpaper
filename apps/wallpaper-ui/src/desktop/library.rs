@@ -1534,6 +1534,105 @@ impl DesktopApp {
                                 ui.separator();
                             }
 
+                            // Video Color Grading & A-B Loop Trim
+                            if self.grading_editing_id != Some(wp.id) {
+                                self.grading_editing_id = Some(wp.id);
+                                self.grade_brightness = wp.config.brightness;
+                                self.grade_contrast = wp.config.contrast;
+                                self.grade_saturation = wp.config.saturation;
+                                self.grade_gamma = wp.config.gamma;
+                                self.trim_a_text = wp
+                                    .config
+                                    .ab_loop_a_secs
+                                    .map(|v| format!("{v:.2}"))
+                                    .unwrap_or_default();
+                                self.trim_b_text = wp
+                                    .config
+                                    .ab_loop_b_secs
+                                    .map(|v| format!("{v:.2}"))
+                                    .unwrap_or_default();
+                            }
+                            ui.strong("🎨 Video Color Grading & A-B Loop Trim");
+                            ui.add(
+                                egui::Slider::new(&mut self.grade_brightness, -50..=50)
+                                    .text("Brightness"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut self.grade_contrast, -50..=50)
+                                    .text("Contrast"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut self.grade_saturation, -50..=50)
+                                    .text("Saturation"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut self.grade_gamma, -50..=50).text("Gamma"),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.small("Loop Start (s):");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.trim_a_text)
+                                        .hint_text("0.0")
+                                        .desired_width(60.0),
+                                );
+                                ui.small("Loop End (s):");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.trim_b_text)
+                                        .hint_text("end")
+                                        .desired_width(60.0),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Apply Grading & Trim").clicked() {
+                                    let ab_loop_a_secs = self
+                                        .trim_a_text
+                                        .trim()
+                                        .parse::<f64>()
+                                        .ok()
+                                        .filter(|v| v.is_finite() && *v >= 0.0);
+                                    let ab_loop_b_secs = self
+                                        .trim_b_text
+                                        .trim()
+                                        .parse::<f64>()
+                                        .ok()
+                                        .filter(|v| v.is_finite() && *v >= 0.0);
+                                    self.send(
+                                        Command::SetWallpaperGrading {
+                                            wallpaper_id: wp.id,
+                                            brightness: self.grade_brightness,
+                                            contrast: self.grade_contrast,
+                                            saturation: self.grade_saturation,
+                                            gamma: self.grade_gamma,
+                                            ab_loop_a_secs,
+                                            ab_loop_b_secs,
+                                        },
+                                        "Applied video color grading & A-B loop trim.",
+                                    );
+                                }
+                                if ui.small_button("Reset Grading").clicked() {
+                                    self.grade_brightness = 0;
+                                    self.grade_contrast = 0;
+                                    self.grade_saturation = 0;
+                                    self.grade_gamma = 0;
+                                    self.trim_a_text.clear();
+                                    self.trim_b_text.clear();
+                                    self.send(
+                                        Command::SetWallpaperGrading {
+                                            wallpaper_id: wp.id,
+                                            brightness: 0,
+                                            contrast: 0,
+                                            saturation: 0,
+                                            gamma: 0,
+                                            ab_loop_a_secs: None,
+                                            ab_loop_b_secs: None,
+                                        },
+                                        "Reset video color grading & A-B loop trim.",
+                                    );
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.separator();
+
                             // Per-Wallpaper Audio Rules & Shareable Pack Export
                             if self.audio_rules_editing_id != Some(wp.id) {
                                 self.audio_rules_editing_id = Some(wp.id);
@@ -2796,6 +2895,32 @@ impl DesktopApp {
                     let pulse = 1.0 + (t * 1.5).sin() * 0.15 * spec.effect_intensity;
                     painter.circle_filled(rect.center(), 56.0 * pulse, primary);
                 }
+                wallpaper_core::ScenePattern::AudioVisualizer => {
+                    let bar_count = 16usize;
+                    let pad_x = 16.0;
+                    let usable_w = (rect.width() - pad_x * 2.0).max(32.0);
+                    let gap = 4.0;
+                    let bar_w = ((usable_w - gap * (bar_count as f32 - 1.0)) / bar_count as f32)
+                        .max(2.0);
+                    let base_y = rect.bottom() - 18.0;
+                    let max_h = (rect.height() - 42.0).max(20.0);
+                    for i in 0..bar_count {
+                        let level = if let Some(&band) = snapshot.audio_bands.get(i) {
+                            (band as f32 / 255.0).max(0.08)
+                        } else {
+                            let wave = (t * 3.2 + i as f32 * 0.55).sin() * 0.5 + 0.5;
+                            (0.15 + wave * 0.75 * spec.effect_intensity.clamp(0.2, 1.5))
+                                .clamp(0.08, 1.0)
+                        };
+                        let h = max_h * level;
+                        let x = rect.left() + pad_x + i as f32 * (bar_w + gap);
+                        let bar_rect = egui::Rect::from_min_max(
+                            egui::pos2(x, base_y - h),
+                            egui::pos2(x + bar_w, base_y),
+                        );
+                        painter.rect_filled(bar_rect, 3.0, primary);
+                    }
+                }
             }
             cols[0].ctx().request_repaint_after(Duration::from_millis(40));
 
@@ -2842,6 +2967,10 @@ impl DesktopApp {
                     .text("Effect Intensity"),
             );
             cols[1].checkbox(&mut self.scene_creator_spec.parallax_enabled, "Cursor Parallax");
+            cols[1].horizontal(|ui| {
+                ui.checkbox(&mut self.scene_creator_spec.include_clock, "Include Live Clock");
+                ui.checkbox(&mut self.scene_creator_spec.audio_reactive, "Audio Reactive");
+            });
             cols[1].add_space(6.0);
             if cols[1]
                 .add_enabled(
