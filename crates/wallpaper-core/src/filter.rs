@@ -342,7 +342,10 @@ impl LibraryQuery {
             || self.favorites_only
             || self.kind != WallpaperKindFilter::All
             || self.tag.as_deref().is_some_and(|t| !t.trim().is_empty())
-            || self.collection.as_deref().is_some_and(|c| !c.trim().is_empty())
+            || self
+                .collection
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
             || self.recently_played_only
     }
 

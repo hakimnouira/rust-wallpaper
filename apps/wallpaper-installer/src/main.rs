@@ -350,8 +350,12 @@ fn validate_install_dir_with_env(
                 candidate.display()
             ));
         }
-        let mut entries = std::fs::read_dir(&candidate)
-            .map_err(|e| format!("Cannot inspect install directory '{}': {e}", candidate.display()))?;
+        let mut entries = std::fs::read_dir(&candidate).map_err(|e| {
+            format!(
+                "Cannot inspect install directory '{}': {e}",
+                candidate.display()
+            )
+        })?;
         if entries.next().is_some() && !has_valid_install_marker(&candidate) {
             return Err(format!(
                 "Directory '{}' is not empty and does not belong to an existing RustWallpaper installation. Choose an empty directory or a dedicated 'RustWallpaper' subfolder.",
@@ -388,7 +392,8 @@ fn write_install_manifest(
     files: &[String],
     directories: &[String],
 ) -> Result<(), String> {
-    let canonical_root = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    let canonical_root =
+        std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
     let canonical_str = strip_verbatim_prefix(&canonical_root)
         .to_string_lossy()
         .into_owned();
@@ -416,8 +421,12 @@ fn write_install_manifest(
     json.push_str("}\n");
 
     let manifest_path = target_dir.join(INSTALL_MANIFEST_FILE);
-    std::fs::write(&manifest_path, json)
-        .map_err(|e| format!("Failed to write install manifest '{}': {e}", manifest_path.display()))
+    std::fs::write(&manifest_path, json).map_err(|e| {
+        format!(
+            "Failed to write install manifest '{}': {e}",
+            manifest_path.display()
+        )
+    })
 }
 
 fn collect_relative_entries(
@@ -948,7 +957,12 @@ fn execute_installation(
         create_shortcut(&dest_main_exe, &start_menu_shortcut, icon_opt, &target_dir)?;
 
         let uninstall_shortcut = programs_dir.join("Uninstall RustWallpaper.lnk");
-        create_shortcut(&dest_uninstaller_exe, &uninstall_shortcut, icon_opt, &target_dir)?;
+        create_shortcut(
+            &dest_uninstaller_exe,
+            &uninstall_shortcut,
+            icon_opt,
+            &target_dir,
+        )?;
     }
 
     // 7. Register Uninstaller in Windows Add/Remove Programs
@@ -1030,7 +1044,12 @@ fn execute_installation(
     owned_files.insert(INSTALL_MANIFEST_FILE.into());
     let file_list: Vec<String> = owned_files.into_iter().collect();
     let dir_list: Vec<String> = owned_dirs.into_iter().collect();
-    write_install_manifest(&target_dir, env!("CARGO_PKG_VERSION"), &file_list, &dir_list)?;
+    write_install_manifest(
+        &target_dir,
+        env!("CARGO_PKG_VERSION"),
+        &file_list,
+        &dir_list,
+    )?;
 
     let _ = tx.send((1.0, "Installation complete!".into()));
     Ok(dest_main_exe)
@@ -1050,11 +1069,11 @@ impl eframe::App for InstallerApp {
                     self.step = InstallStep::Failed;
                 } else if pct >= 1.0 {
                     if self.auto_update {
-                        let target_exe =
-                            PathBuf::from(&self.install_dir).join("RustWallpaper.exe");
+                        let target_exe = PathBuf::from(&self.install_dir).join("RustWallpaper.exe");
                         if let Err(error) = std::process::Command::new(&target_exe).spawn() {
-                            self.progress_status =
-                                format!("Updated, but could not relaunch RustWallpaper.exe: {error}");
+                            self.progress_status = format!(
+                                "Updated, but could not relaunch RustWallpaper.exe: {error}"
+                            );
                             self.step = InstallStep::Finished;
                         } else {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1397,7 +1416,10 @@ mod tests {
             ("PROGRAMDATA".into(), r"C:\ProgramData".into()),
             ("USERPROFILE".into(), r"C:\Users\Alice".into()),
             ("APPDATA".into(), r"C:\Users\Alice\AppData\Roaming".into()),
-            ("LOCALAPPDATA".into(), r"C:\Users\Alice\AppData\Local".into()),
+            (
+                "LOCALAPPDATA".into(),
+                r"C:\Users\Alice\AppData\Local".into(),
+            ),
         ]
     }
 

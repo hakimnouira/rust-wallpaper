@@ -97,10 +97,7 @@ impl DesktopApp {
                 if snapshot.extension_status.registered {
                     ui.colored_label(success_color(&self.theme), "● Extension Ready");
                 } else {
-                    ui.colored_label(
-                        warning_color(&self.theme),
-                        "● Extension Not Registered",
-                    );
+                    ui.colored_label(warning_color(&self.theme), "● Extension Not Registered");
                 }
             });
         });

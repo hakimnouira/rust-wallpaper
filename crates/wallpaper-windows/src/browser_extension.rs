@@ -326,7 +326,11 @@ pub fn register_browser_extension(custom_crx_path: Option<&Path>) -> Result<(), 
                     EXTENSION_ID,
                     &policy_update_url,
                 );
-                let _ = set_reg_values(root, policy_root, &[("ExtensionSettings", &merged_settings)]);
+                let _ = set_reg_values(
+                    root,
+                    policy_root,
+                    &[("ExtensionSettings", &merged_settings)],
+                );
 
                 // ExtensionInstallForcelist — preserve unrelated entries & existing indices
                 let forcelist_key = format!(r"{policy_root}\ExtensionInstallForcelist");
@@ -1457,7 +1461,10 @@ mod tests {
                 "1".to_string(),
                 "otherext123;https://clients2.google.com/service/update2/crx".to_string(),
             ),
-            ("3".to_string(), "anotherext;https://example.com/u".to_string()),
+            (
+                "3".to_string(),
+                "anotherext;https://example.com/u".to_string(),
+            ),
         ];
 
         let (to_set, to_delete) = merge_forcelist_entries(
@@ -1476,11 +1483,7 @@ mod tests {
             )]
         );
 
-        let after_register = vec![
-            existing[0].clone(),
-            to_set[0].clone(),
-            existing[1].clone(),
-        ];
+        let after_register = vec![existing[0].clone(), to_set[0].clone(), existing[1].clone()];
         let removals = filter_forcelist_removals(&after_register, EXTENSION_ID);
         assert_eq!(removals, vec!["2".to_string()]);
     }
@@ -1494,7 +1497,9 @@ mod tests {
         let required = scoped_install_sources(
             "file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx",
         );
-        assert!(!required.iter().any(|s| s == "<all_urls>" || s == "file:///*"));
+        assert!(!required
+            .iter()
+            .any(|s| s == "<all_urls>" || s == "file:///*"));
 
         let to_set = merge_install_sources(&existing, &required);
         assert_eq!(to_set.len(), 2);

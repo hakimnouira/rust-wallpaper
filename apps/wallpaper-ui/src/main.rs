@@ -1696,13 +1696,15 @@ mod desktop {
                             };
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(boot_lbl).size(11.5).color(
-                                        if self.autostart_enabled {
-                                            success_color(&self.theme)
-                                        } else {
-                                            primary_text(&self.theme)
-                                        },
-                                    ))
+                                    egui::Button::new(
+                                        egui::RichText::new(boot_lbl).size(11.5).color(
+                                            if self.autostart_enabled {
+                                                success_color(&self.theme)
+                                            } else {
+                                                primary_text(&self.theme)
+                                            },
+                                        ),
+                                    )
                                     .fill(if self.autostart_enabled {
                                         if dark {
                                             egui::Color32::from_rgb(20, 48, 36)
@@ -1742,13 +1744,15 @@ mod desktop {
                             };
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(icons_lbl).size(11.5).color(
-                                        if snapshot.desktop_icons_hidden {
-                                            accent
-                                        } else {
-                                            primary_text(&self.theme)
-                                        },
-                                    ))
+                                    egui::Button::new(
+                                        egui::RichText::new(icons_lbl).size(11.5).color(
+                                            if snapshot.desktop_icons_hidden {
+                                                accent
+                                            } else {
+                                                primary_text(&self.theme)
+                                            },
+                                        ),
+                                    )
                                     .fill(if snapshot.desktop_icons_hidden {
                                         soft_accent(&self.theme)
                                     } else {
@@ -1860,7 +1864,9 @@ mod desktop {
                                         .rounding(egui::Rounding::same(14.0))
                                         .min_size(egui::vec2(0.0, 26.0)),
                                     )
-                                    .on_hover_text("Open Settings to download and install the update")
+                                    .on_hover_text(
+                                        "Open Settings to download and install the update",
+                                    )
                                     .clicked()
                                 {
                                     self.page = Page::Settings;
@@ -1903,9 +1909,9 @@ mod desktop {
                                     let count = paths.len();
                                     if count == 1 {
                                         let path_str = paths[0].display().to_string();
-                                        let _ = self.commands.send(Command::PreviewImport {
-                                            path: path_str,
-                                        });
+                                        let _ = self
+                                            .commands
+                                            .send(Command::PreviewImport { path: path_str });
                                         self.notice = "Inspecting wallpaper before import…".into();
                                         self.page = Page::Library;
                                     } else if count > 1 {
@@ -1931,10 +1937,7 @@ mod desktop {
                                 } else {
                                     egui::Color32::from_rgb(226, 233, 242)
                                 })
-                                .stroke(egui::Stroke::new(
-                                    1.0_f32,
-                                    chip_stroke(&self.theme, false),
-                                ))
+                                .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)))
                                 .rounding(egui::Rounding::same(8.0))
                                 .inner_margin(egui::Margin::symmetric(10.0, 4.0))
                                 .show(ui, |ui| {

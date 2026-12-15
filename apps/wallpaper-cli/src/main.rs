@@ -55,10 +55,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let items: Vec<String> = args
-        .into_iter()
-        .map(|s| s.as_ref().to_string())
-        .collect();
+    let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
     let Some((subcommand, rest)) = items.split_first() else {
         return Err(format!("Missing command.\n\n{}", usage()));
     };
@@ -86,7 +83,11 @@ where
             let muted = match state.trim().to_ascii_lowercase().as_str() {
                 "on" => true,
                 "off" => false,
-                _ => return Err(format!("Invalid mute state '{state}': expected 'on' or 'off'")),
+                _ => {
+                    return Err(format!(
+                        "Invalid mute state '{state}': expected 'on' or 'off'"
+                    ))
+                }
             };
             let monitor = parse_optional_single("mute", rest)?;
             Ok(CliCommand::Mute { muted, monitor })
@@ -94,9 +95,7 @@ where
         "set-profile" => {
             let arg = parse_required_single("set-profile", rest)?;
             let profile = PerformanceProfile::parse(&arg).ok_or_else(|| {
-                format!(
-                    "Invalid profile '{arg}': expected eco, balanced, performance, or custom"
-                )
+                format!("Invalid profile '{arg}': expected eco, balanced, performance, or custom")
             })?;
             Ok(CliCommand::SetProfile { profile })
         }
@@ -202,10 +201,7 @@ async fn run_command(cmd: CliCommand) -> Result<String, String> {
             if ready.is_empty() {
                 return Err("No ready wallpapers in library".into());
             }
-            let current_source = snapshot
-                .players
-                .iter()
-                .find_map(|p| p.source.as_deref());
+            let current_source = snapshot.players.iter().find_map(|p| p.source.as_deref());
             let next_idx = current_source
                 .and_then(|src| ready.iter().position(|w| w.source() == src))
                 .map(|idx| (idx + 1) % ready.len())
@@ -220,7 +216,10 @@ async fn run_command(cmd: CliCommand) -> Result<String, String> {
                 },
             )
             .await?;
-            Ok(format!("Switched to wallpaper '{}' ({})", title, next_wp.id))
+            Ok(format!(
+                "Switched to wallpaper '{}' ({})",
+                title, next_wp.id
+            ))
         }
         CliCommand::Pause { monitor } => {
             send_command(&mut client, Command::Pause { monitor }).await?;
@@ -232,7 +231,12 @@ async fn run_command(cmd: CliCommand) -> Result<String, String> {
         }
         CliCommand::Mute { muted, monitor } => {
             send_command(&mut client, Command::SetMute { monitor, muted }).await?;
-            Ok(if muted { "Audio muted" } else { "Audio unmuted" }.into())
+            Ok(if muted {
+                "Audio muted"
+            } else {
+                "Audio unmuted"
+            }
+            .into())
         }
         CliCommand::SetProfile { profile } => {
             send_command(&mut client, Command::SetProfile { profile }).await?;
@@ -247,7 +251,11 @@ async fn run_command(cmd: CliCommand) -> Result<String, String> {
                 .iter()
                 .find(|p| p.id == target)
                 .or_else(|| profiles.iter().find(|p| p.name == target))
-                .or_else(|| profiles.iter().find(|p| p.name.eq_ignore_ascii_case(&target)))
+                .or_else(|| {
+                    profiles
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(&target))
+                })
                 .ok_or_else(|| format!("Layout profile '{target}' not found"))?;
             let id = matched.id.clone();
             let name = matched.name.clone();
@@ -275,9 +283,9 @@ async fn run_command(cmd: CliCommand) -> Result<String, String> {
             )
             .await?;
             match resp {
-                Response::DiagnosticsExported { path, bytes } => {
-                    Ok(format!("Exported diagnostics bundle to {path} ({bytes} bytes)"))
-                }
+                Response::DiagnosticsExported { path, bytes } => Ok(format!(
+                    "Exported diagnostics bundle to {path} ({bytes} bytes)"
+                )),
                 _ => Ok("Diagnostics export requested".into()),
             }
         }

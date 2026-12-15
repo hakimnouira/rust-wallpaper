@@ -111,7 +111,9 @@ impl Default for SceneCreatorSpec {
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     let t = t.clamp(0.0, 1.0);
-    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+    (a as f32 + (b as f32 - a as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 fn render_procedural_bg(spec: &SceneCreatorSpec, width: u32, height: u32) -> RgbImage {
@@ -143,7 +145,9 @@ fn render_procedural_bg(spec: &SceneCreatorSpec, width: u32, height: u32) -> Rgb
                         (1.0 - (ny - 0.55).abs() * 2.0).clamp(0.08, 0.7)
                     }
                 }
-                ScenePattern::SunsetGradient => (1.0 - ny * 0.85 + (nx - 0.5).abs() * 0.1).clamp(0.0, 1.0),
+                ScenePattern::SunsetGradient => {
+                    (1.0 - ny * 0.85 + (nx - 0.5).abs() * 0.1).clamp(0.0, 1.0)
+                }
                 ScenePattern::MinimalPulse => {
                     let dx = nx - 0.5;
                     let dy = ny - 0.5;
@@ -219,10 +223,7 @@ fn build_pattern_effects(spec: &SceneCreatorSpec) -> Vec<CompiledEffect> {
         ScenePattern::NeonGrid => vec![
             make_effect(
                 "scroll",
-                vec![
-                    ("speed_x", json!(0.0)),
-                    ("speed_y", json!(0.18 * speed)),
-                ],
+                vec![("speed_x", json!(0.0)), ("speed_y", json!(0.18 * speed))],
             ),
             make_effect(
                 "pulse",
@@ -314,11 +315,27 @@ fn build_pattern_particles(
 
     let (name, rate, lifetime, gravity, size_min, size_max, color) = match spec.pattern {
         ScenePattern::Aurora => ("Aurora Motes", 14.0, 5.5, [6.0, 18.0], 4.0, 14.0, primary),
-        ScenePattern::Starfield => ("Twinkling Stars", 22.0, 6.0, [0.0, 4.0], 2.0, 6.0, [0.95, 0.97, 1.0]),
+        ScenePattern::Starfield => (
+            "Twinkling Stars",
+            22.0,
+            6.0,
+            [0.0, 4.0],
+            2.0,
+            6.0,
+            [0.95, 0.97, 1.0],
+        ),
         ScenePattern::NeonGrid => ("Neon Sparks", 18.0, 3.8, [0.0, 36.0], 3.0, 10.0, primary),
         ScenePattern::SunsetGradient => ("Warm Dust", 12.0, 6.5, [8.0, 10.0], 3.0, 11.0, secondary),
         ScenePattern::MinimalPulse => ("Ambient Orbs", 8.0, 5.0, [0.0, 12.0], 6.0, 18.0, primary),
-        ScenePattern::AudioVisualizer => ("Spectrum Sparks", 32.0, 2.6, [0.0, 65.0], 3.0, 12.0, primary),
+        ScenePattern::AudioVisualizer => (
+            "Spectrum Sparks",
+            32.0,
+            2.6,
+            [0.0, 65.0],
+            3.0,
+            12.0,
+            primary,
+        ),
     };
 
     vec![CompiledParticle {

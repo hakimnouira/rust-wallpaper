@@ -380,12 +380,8 @@ fn extract_zip_to_staging(
             return Err(IconPackImportError::ArchiveTooLarge(total_bytes));
         }
         let dest = staging_dir.join(&rel);
-        let written = stream_zip_entry_to_disk(
-            &mut file,
-            entry,
-            &dest,
-            remaining.min(MAX_ENTRY_BYTES),
-        )?;
+        let written =
+            stream_zip_entry_to_disk(&mut file, entry, &dest, remaining.min(MAX_ENTRY_BYTES))?;
         total_bytes = total_bytes.saturating_add(written);
     }
     Ok(())
@@ -452,7 +448,9 @@ fn validate_tar_listing_output(listing: &str) -> Result<(), IconPackImportError>
             t.len() == 10
                 && t.as_bytes()[4] == b'-'
                 && t.as_bytes()[7] == b'-'
-                && t.bytes().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+                && t.bytes()
+                    .enumerate()
+                    .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
         };
 
         let (size_opt, path_start_opt) = if let Some(m) = tokens_with_idx
@@ -490,9 +488,7 @@ fn validate_tar_listing_output(listing: &str) -> Result<(), IconPackImportError>
             return Err(IconPackImportError::ArchiveTooLarge(total_bytes));
         }
 
-        let path_raw = path_start_opt
-            .map(|idx| line[idx..].trim())
-            .unwrap_or("");
+        let path_raw = path_start_opt.map(|idx| line[idx..].trim()).unwrap_or("");
         let trimmed = path_raw.trim_end_matches(['/', '\\']);
         if !trimmed.is_empty() {
             sanitize_entry_rel_path(trimmed)?;
@@ -594,7 +590,9 @@ fn run_bounded_listing_command(
             let _ = child.wait();
             let _ = stdout_handle.join();
             let _ = stderr_handle.join();
-            return Err(IconPackImportError::ArchiveTooLarge(max_stdout_bytes as u64));
+            return Err(IconPackImportError::ArchiveTooLarge(
+                max_stdout_bytes as u64,
+            ));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -622,7 +620,9 @@ fn run_bounded_listing_command(
     let stdout_bytes = stdout_handle.join().unwrap_or_default();
     let stderr_bytes = stderr_handle.join().unwrap_or_default();
     if stdout_overflow.load(Ordering::Acquire) {
-        return Err(IconPackImportError::ArchiveTooLarge(max_stdout_bytes as u64));
+        return Err(IconPackImportError::ArchiveTooLarge(
+            max_stdout_bytes as u64,
+        ));
     }
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
@@ -1483,7 +1483,8 @@ mod tests {
 
         // Excessive entry count (> 10_000)
         let names: Vec<String> = (0..10_005).map(|i| format!("i{i}.ico")).collect();
-        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), b"x" as &[u8])).collect();
+        let entries: Vec<(&str, &[u8])> =
+            names.iter().map(|n| (n.as_str(), b"x" as &[u8])).collect();
         let many_zip = temp_base.join("many.zip");
         fs::write(&many_zip, build_test_zip(&entries)).unwrap();
         let err_many = import_icon_pack_archive_in_dir(&root_dir, &many_zip, None, None, false)
@@ -1559,7 +1560,9 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
         // Excessive entry count (> 10_000)
         let mut many = String::new();
         for i in 0..10_002 {
-            many.push_str(&format!("-rw-r--r--  0 0      0          10 Dec 12 09:00 f{i}.ico\n"));
+            many.push_str(&format!(
+                "-rw-r--r--  0 0      0          10 Dec 12 09:00 f{i}.ico\n"
+            ));
         }
         assert!(matches!(
             validate_tar_listing_output(&many),
@@ -1592,9 +1595,15 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
         };
         let started = std::time::Instant::now();
         let err = run_monitored_extraction_command(cmd, &temp_base, &limits).unwrap_err();
-        assert!(matches!(err, IconPackImportError::ArchiveTooLarge(_)), "{err:?}");
+        assert!(
+            matches!(err, IconPackImportError::ArchiveTooLarge(_)),
+            "{err:?}"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(15));
-        assert!(!done_marker.exists(), "process was not killed before completion");
+        assert!(
+            !done_marker.exists(),
+            "process was not killed before completion"
+        );
 
         let _ = fs::remove_dir_all(&temp_base);
     }
@@ -1615,7 +1624,10 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
         };
         let started = std::time::Instant::now();
         let err = run_monitored_extraction_command(cmd, &temp_base, &limits).unwrap_err();
-        assert!(matches!(err, IconPackImportError::ExtractorFailed(_)), "{err:?}");
+        assert!(
+            matches!(err, IconPackImportError::ExtractorFailed(_)),
+            "{err:?}"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
 
         let _ = fs::remove_dir_all(&temp_base);
@@ -1630,13 +1642,11 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
             "-Command",
             "1..5000 | ForEach-Object { Write-Output ('line_' + $_) }",
         ]);
-        let err = run_bounded_listing_command(
-            cmd,
-            std::time::Duration::from_secs(10),
-            512,
-            1024,
-        )
-        .unwrap_err();
-        assert!(matches!(err, IconPackImportError::ArchiveTooLarge(512)), "{err:?}");
+        let err = run_bounded_listing_command(cmd, std::time::Duration::from_secs(10), 512, 1024)
+            .unwrap_err();
+        assert!(
+            matches!(err, IconPackImportError::ArchiveTooLarge(512)),
+            "{err:?}"
+        );
     }
 }

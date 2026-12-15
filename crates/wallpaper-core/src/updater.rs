@@ -195,7 +195,10 @@ fn validate_github_repo(repo: &str) -> Result<&str, String> {
 }
 
 /// Queries GitHub Releases API for the latest release of `repo` (`owner/repo`).
-pub fn check_github_release(repo: &str, current_version: &str) -> Result<UpdateCheckResult, String> {
+pub fn check_github_release(
+    repo: &str,
+    current_version: &str,
+) -> Result<UpdateCheckResult, String> {
     let repo = validate_github_repo(repo)?;
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     if !is_allowed_update_url(&url) {
@@ -238,7 +241,9 @@ fn part_path_for(dest_path: &Path) -> PathBuf {
 /// before atomically renaming to `dest_path`.
 pub fn download_update_asset(url: &str, dest_path: &Path) -> Result<u64, String> {
     if !is_allowed_update_url(url) {
-        return Err(format!("Refusing update download from disallowed URL: {url}"));
+        return Err(format!(
+            "Refusing update download from disallowed URL: {url}"
+        ));
     }
 
     let agent = ureq::AgentBuilder::new()
@@ -397,12 +402,22 @@ mod tests {
         assert!(!is_allowed_update_url(
             "http://github.com/hakimnouira/rust-wallpaper/releases/latest"
         ));
-        assert!(!is_allowed_update_url("https://evil.com/RustWallpaper-Setup.exe"));
+        assert!(!is_allowed_update_url(
+            "https://evil.com/RustWallpaper-Setup.exe"
+        ));
         assert!(!is_allowed_update_url("https://evil-github.com/asset.exe"));
-        assert!(!is_allowed_update_url("https://github.com.evil.com/asset.exe"));
-        assert!(!is_allowed_update_url("https://evilgithubusercontent.com/asset.exe"));
-        assert!(!is_allowed_update_url("https://githubusercontent.com/asset.exe"));
-        assert!(!is_allowed_update_url("https://github.com@evil.com/asset.exe"));
+        assert!(!is_allowed_update_url(
+            "https://github.com.evil.com/asset.exe"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://evilgithubusercontent.com/asset.exe"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://githubusercontent.com/asset.exe"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com@evil.com/asset.exe"
+        ));
         assert!(!is_allowed_update_url("file:///C:/temp/setup.exe"));
         assert!(!is_allowed_update_url("not a url"));
     }

@@ -66,7 +66,9 @@ pub(super) fn save_accessibility_settings(
         .map_err(|e| e.to_string())
 }
 
-pub(super) fn load_automation_rules(library: &WallpaperLibrary) -> Vec<wallpaper_core::AutomationRule> {
+pub(super) fn load_automation_rules(
+    library: &WallpaperLibrary,
+) -> Vec<wallpaper_core::AutomationRule> {
     library
         .get_setting(AUTOMATION_RULES_KEY)
         .ok()
@@ -181,11 +183,7 @@ pub(super) fn load_extended_performance_settings(
     };
     let scene_render_scale = match library.get_setting(SCENE_RENDER_SCALE_KEY) {
         Ok(Some(value)) if value.trim().is_empty() => None,
-        Ok(Some(value)) => value
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .map(|v| v.clamp(0.5, 1.0)),
+        Ok(Some(value)) => value.trim().parse::<f32>().ok().map(|v| v.clamp(0.5, 1.0)),
         _ => None,
     };
     ExtendedPerformanceSettings {
@@ -206,10 +204,15 @@ pub(super) fn comparison_profile_knobs(
 ) -> (Option<u32>, f32, wallpaper_core::VideoQuality, Option<u32>) {
     match mode {
         wallpaper_protocol::ComparisonMode::RenderQuality => match profile {
-            PerformanceProfile::Eco => (Some(30), 0.75, wallpaper_core::VideoQuality::Fast, Some(32)),
-            PerformanceProfile::Balanced => {
-                (Some(60), 0.85, wallpaper_core::VideoQuality::Balanced, Some(64))
+            PerformanceProfile::Eco => {
+                (Some(30), 0.75, wallpaper_core::VideoQuality::Fast, Some(32))
             }
+            PerformanceProfile::Balanced => (
+                Some(60),
+                0.85,
+                wallpaper_core::VideoQuality::Balanced,
+                Some(64),
+            ),
             PerformanceProfile::Performance => {
                 (None, 1.0, wallpaper_core::VideoQuality::High, Some(128))
             }
@@ -328,7 +331,12 @@ fn median_u64(vals: &[u64]) -> u64 {
 }
 
 impl ProfileSampleAccumulator {
-    pub fn new(profile: PerformanceProfile, startup_ms: u64, warmup_secs: u64, now: Instant) -> Self {
+    pub fn new(
+        profile: PerformanceProfile,
+        startup_ms: u64,
+        warmup_secs: u64,
+        now: Instant,
+    ) -> Self {
         Self {
             profile,
             started_at: now,
@@ -360,7 +368,11 @@ impl ProfileSampleAccumulator {
         self.ram_samples_mb.push(ram_mb);
     }
 
-    pub fn finish(&self, duration_secs: u64, repeats: u32) -> wallpaper_protocol::ProfileBenchmarkSample {
+    pub fn finish(
+        &self,
+        duration_secs: u64,
+        repeats: u32,
+    ) -> wallpaper_protocol::ProfileBenchmarkSample {
         let avg_fps = if self.fps_samples.is_empty() {
             None
         } else {
@@ -373,11 +385,7 @@ impl ProfileSampleAccumulator {
             let sum: f64 = self.cpu_samples.iter().map(|&v| v as f64).sum();
             ((sum / self.cpu_samples.len() as f64) * 10.0).round() as f32 / 10.0
         };
-        let peak_cpu = self
-            .cpu_samples
-            .iter()
-            .copied()
-            .fold(0.0_f32, f32::max);
+        let peak_cpu = self.cpu_samples.iter().copied().fold(0.0_f32, f32::max);
         let avg_ram = if self.ram_samples_mb.is_empty() {
             0
         } else {
@@ -1097,9 +1105,10 @@ pub(super) fn dispatch_ipc(
             cache.invalidate_library();
             if replace_existing {
                 if let Ok(existing) = library.list() {
-                    if let Ok(preview) =
-                        wallpaper_core::inspect_import_candidate(std::path::Path::new(&path), &existing)
-                    {
+                    if let Ok(preview) = wallpaper_core::inspect_import_candidate(
+                        std::path::Path::new(&path),
+                        &existing,
+                    ) {
                         if let Some(dup_id) = preview.duplicate_wallpaper_id {
                             let _ = library.delete(dup_id);
                         }
@@ -1122,11 +1131,14 @@ pub(super) fn dispatch_ipc(
                     .is_some()
                 {
                     let pack_dir = downloads_dir.join(format!("pack_{}", uuid::Uuid::new_v4()));
-                    match wallpaper_core::extract_wallpaper_pack(std::path::Path::new(&path), &pack_dir)
-                    {
+                    match wallpaper_core::extract_wallpaper_pack(
+                        std::path::Path::new(&path),
+                        &pack_dir,
+                    ) {
                         Ok((entry, manifest)) => {
-                            _extracted_guard =
-                                Some(wallpaper_core::storage_cleanup::ActivePathGuard::global(&entry));
+                            _extracted_guard = Some(
+                                wallpaper_core::storage_cleanup::ActivePathGuard::global(&entry),
+                            );
                             import_path = entry.to_string_lossy().to_string();
                             if import_title
                                 .as_deref()
@@ -2282,14 +2294,19 @@ pub(super) fn dispatch_ipc(
             let backup: wallpaper_core::SetupBackup = match serde_json::from_str(&json) {
                 Ok(b) => b,
                 Err(err) => {
-                    return failure(ErrorCode::InvalidRequest, format!("Invalid setup JSON: {err}"))
+                    return failure(
+                        ErrorCode::InvalidRequest,
+                        format!("Invalid setup JSON: {err}"),
+                    )
                 }
             };
             let mut warnings = Vec::new();
             let wallpapers = cache.wallpapers_or_refresh(library).unwrap_or_default();
 
             persist_playback_settings(library, backup.playback_settings);
-            runtime.runtime.set_playback_settings(backup.playback_settings);
+            runtime
+                .runtime
+                .set_playback_settings(backup.playback_settings);
             runtime.runtime.set_profile(backup.profile);
             let _ = library.set_setting(
                 "performance_profile",
@@ -2306,7 +2323,10 @@ pub(super) fn dispatch_ipc(
             );
             let _ = library.set_setting(
                 "ram_budget_mb",
-                &backup.ram_budget_mb.map(|v| v.to_string()).unwrap_or_default(),
+                &backup
+                    .ram_budget_mb
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
             );
             let _ = library.set_setting(
                 TOTAL_RAM_BUDGET_KEY,
@@ -2339,7 +2359,10 @@ pub(super) fn dispatch_ipc(
                     if let Some(id) = wallpaper_core::match_portable_wallpaper(t, f, &wallpapers) {
                         item_ids.push(id);
                     } else {
-                        warnings.push(format!("Playlist '{}' skipped missing item '{t}' ({f})", ppl.name));
+                        warnings.push(format!(
+                            "Playlist '{}' skipped missing item '{t}' ({f})",
+                            ppl.name
+                        ));
                     }
                 }
                 let mut pl = wallpaper_core::WallpaperPlaylist::new(
@@ -2461,10 +2484,11 @@ pub(super) fn dispatch_ipc(
             let all_wps = library.list().unwrap_or_default();
             for mon in &cache.monitors {
                 if let Some(src) = assigned_source(runtime, &mon.device_name) {
-                    if let Some(wp) = all_wps
-                        .iter()
-                        .find(|w| w.metadata.source.eq_ignore_ascii_case(&src.to_string_lossy()))
-                    {
+                    if let Some(wp) = all_wps.iter().find(|w| {
+                        w.metadata
+                            .source
+                            .eq_ignore_ascii_case(&src.to_string_lossy())
+                    }) {
                         assignments.insert(mon.id.clone(), wp.id);
                     }
                 }
@@ -2484,7 +2508,10 @@ pub(super) fn dispatch_ipc(
         }
         Command::ApplyLayoutProfile { id } => {
             let Some(profile) = cache.layout_profiles.iter().find(|p| p.id == id).cloned() else {
-                return failure(ErrorCode::NotFound, format!("Layout profile '{id}' not found"));
+                return failure(
+                    ErrorCode::NotFound,
+                    format!("Layout profile '{id}' not found"),
+                );
             };
             for mon in &cache.monitors {
                 if let Some(&wp_id) = profile.monitor_assignments.get(&mon.id) {
@@ -2627,7 +2654,10 @@ pub(super) fn dispatch_ipc(
                             Some(new_c) => new_c.clone(),
                             None => wp.metadata.collection.clone(),
                         };
-                        if library.update_organization(id, &tags, coll.as_deref()).unwrap_or(false) {
+                        if library
+                            .update_organization(id, &tags, coll.as_deref())
+                            .unwrap_or(false)
+                        {
                             touched = true;
                         }
                     }
@@ -2661,8 +2691,7 @@ pub(super) fn dispatch_ipc(
                         if thumb.is_file() {
                             wp.metadata.width = Some(1280);
                             wp.metadata.height = Some(720);
-                            wp.metadata.thumbnail_path =
-                                Some(thumb.to_string_lossy().into_owned());
+                            wp.metadata.thumbnail_path = Some(thumb.to_string_lossy().into_owned());
                             let _ = library.update_metadata(wp.id, &wp.metadata);
                         }
                     }
@@ -2698,9 +2727,7 @@ pub(super) fn dispatch_ipc(
                 Err(err) => return failure(ErrorCode::Internal, err),
             }
         }
-        Command::GetHealthIssues => {
-            Response::HealthIssues(collect_health_issues(library, runtime))
-        }
+        Command::GetHealthIssues => Response::HealthIssues(collect_health_issues(library, runtime)),
         Command::RepairWallpaperPath {
             wallpaper_id,
             new_path,
@@ -2714,7 +2741,9 @@ pub(super) fn dispatch_ipc(
             }
             match library.update_source_path(wallpaper_id, &new_path) {
                 Ok(true) => Response::HealthIssues(collect_health_issues(library, runtime)),
-                Ok(false) => return failure(ErrorCode::NotFound, "wallpaper not found".to_string()),
+                Ok(false) => {
+                    return failure(ErrorCode::NotFound, "wallpaper not found".to_string())
+                }
                 Err(err) => return failure(ErrorCode::Internal, err.to_string()),
             }
         }
@@ -2733,7 +2762,9 @@ pub(super) fn dispatch_ipc(
                     }
                     Response::Accepted
                 }
-                Ok(false) => return failure(ErrorCode::NotFound, "wallpaper not found".to_string()),
+                Ok(false) => {
+                    return failure(ErrorCode::NotFound, "wallpaper not found".to_string())
+                }
                 Err(err) => return failure(ErrorCode::Internal, err.to_string()),
             }
         }
@@ -2755,10 +2786,11 @@ pub(super) fn dispatch_ipc(
             } else if let Some(dev) = monitor {
                 if let Some(src) = assigned_source(runtime, &dev) {
                     if let Ok(all) = library.list() {
-                        if let Some(wp) = all
-                            .iter()
-                            .find(|w| w.metadata.source.eq_ignore_ascii_case(&src.to_string_lossy()))
-                        {
+                        if let Some(wp) = all.iter().find(|w| {
+                            w.metadata
+                                .source
+                                .eq_ignore_ascii_case(&src.to_string_lossy())
+                        }) {
                             let _ = apply_wallpaper_by_id(
                                 wp.id,
                                 Some(dev),
@@ -2838,7 +2870,10 @@ pub(super) fn dispatch_ipc(
                 "audio_visualizer_enabled".into(),
                 cache.audio_visualizer_enabled.to_string(),
             );
-            extra.insert("auto_accent_sync".into(), cache.auto_accent_sync.to_string());
+            extra.insert(
+                "auto_accent_sync".into(),
+                cache.auto_accent_sync.to_string(),
+            );
 
             let unix_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3037,14 +3072,39 @@ mod tests {
         let t0 = Instant::now();
         let mut acc = ProfileSampleAccumulator::new(PerformanceProfile::Balanced, 140, 1, t0);
         // Warmup sample (0.5s < 1s) must be discarded
-        acc.record(Some(10.0), 99.0, 999 * 1024 * 1024, t0 + Duration::from_millis(500));
+        acc.record(
+            Some(10.0),
+            99.0,
+            999 * 1024 * 1024,
+            t0 + Duration::from_millis(500),
+        );
         // Post-warmup samples
-        acc.record(Some(55.0), 4.0, 100 * 1024 * 1024, t0 + Duration::from_millis(1200));
-        acc.record(Some(60.0), 6.0, 120 * 1024 * 1024, t0 + Duration::from_millis(1500));
-        acc.record(Some(58.0), 5.0, 140 * 1024 * 1024, t0 + Duration::from_millis(1800));
+        acc.record(
+            Some(55.0),
+            4.0,
+            100 * 1024 * 1024,
+            t0 + Duration::from_millis(1200),
+        );
+        acc.record(
+            Some(60.0),
+            6.0,
+            120 * 1024 * 1024,
+            t0 + Duration::from_millis(1500),
+        );
+        acc.record(
+            Some(58.0),
+            5.0,
+            140 * 1024 * 1024,
+            t0 + Duration::from_millis(1800),
+        );
         // Second repeat
         acc.begin_repeat(160, t0 + Duration::from_secs(2));
-        acc.record(Some(59.0), 5.5, 130 * 1024 * 1024, t0 + Duration::from_secs(3));
+        acc.record(
+            Some(59.0),
+            5.5,
+            130 * 1024 * 1024,
+            t0 + Duration::from_secs(3),
+        );
         let summary = acc.finish(5, 2);
         assert_eq!(summary.profile, PerformanceProfile::Balanced);
         assert_eq!(summary.repeats, 2);
@@ -3088,19 +3148,15 @@ mod tests {
             ));
             std::fs::create_dir_all(&root).unwrap();
             let library = WallpaperLibrary::in_memory().unwrap();
-            let pipeline = crate::pipeline::ExtractionPipeline::start(library.clone(), root.join("thumbs"));
+            let pipeline =
+                crate::pipeline::ExtractionPipeline::start(library.clone(), root.join("thumbs"));
             let assignment_store =
                 SqliteAssignmentStore::open(root.join("assignments.db")).unwrap();
             let registry = MonitorRegistry::new(Box::new(assignment_store), None);
             let lifecycle = MonitorLifecycle::new(registry);
-            let runtime_state = RuntimeState::new(PlaybackPolicy::for_profile(
-                PerformanceProfile::Balanced,
-            ));
-            let runtime = RuntimeSupervisor::new(
-                runtime_state,
-                lifecycle,
-                HealthPolicy::default(),
-            );
+            let runtime_state =
+                RuntimeState::new(PlaybackPolicy::for_profile(PerformanceProfile::Balanced));
+            let runtime = RuntimeSupervisor::new(runtime_state, lifecycle, HealthPolicy::default());
             let manager = WallpaperManager::init_headless_for_test();
             let mut cache = DaemonCache::load(&library);
             cache.monitors = vec![wallpaper_protocol::MonitorInfo {
@@ -3343,7 +3399,10 @@ mod tests {
         let loaded = h.library.get(wp.id).unwrap().unwrap();
         assert_eq!(loaded.config.volume, 35);
         assert!(loaded.config.mute_on_battery);
-        assert_eq!(loaded.config.mute_when_apps, vec!["discord.exe".to_string()]);
+        assert_eq!(
+            loaded.config.mute_when_apps,
+            vec!["discord.exe".to_string()]
+        );
         assert_eq!(loaded.config.brightness, 12);
         assert_eq!(loaded.config.contrast, -8);
         assert_eq!(loaded.config.saturation, 20);

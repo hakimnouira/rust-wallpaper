@@ -67,7 +67,9 @@ impl AdaptiveResourceController {
     }
 
     pub fn evaluate(&mut self, input: AdaptiveInput, now: Instant) -> AdaptiveDecision {
-        let base_scale = input.base_render_scale.clamp(MIN_RENDER_SCALE, MAX_RENDER_SCALE);
+        let base_scale = input
+            .base_render_scale
+            .clamp(MIN_RENDER_SCALE, MAX_RENDER_SCALE);
         let mut pressure_reasons: Vec<&'static str> = Vec::new();
         let mut target_fps = input.base_fps_cap;
         let mut target_scale = base_scale;
@@ -124,8 +126,8 @@ impl AdaptiveResourceController {
         if self.throttled {
             if let Some(last) = self.last_pressure_at {
                 if now.saturating_duration_since(last) < self.restore_cooldown {
-                    let held_scale =
-                        (base_scale - self.current_scale_offset).clamp(MIN_RENDER_SCALE, MAX_RENDER_SCALE);
+                    let held_scale = (base_scale - self.current_scale_offset)
+                        .clamp(MIN_RENDER_SCALE, MAX_RENDER_SCALE);
                     let held_fps = match (input.base_fps_cap, self.active_fps_cap) {
                         (Some(b), Some(t)) => Some(b.min(t)),
                         (None, Some(t)) => Some(t),

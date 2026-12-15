@@ -205,7 +205,9 @@ pub fn decompress_lz4_block(src: &[u8], expected_len: usize) -> Result<Vec<u8>, 
                     .checked_add(b)
                     .ok_or_else(|| ScenePkgError::Lz4("Literal length overflow".into()))?;
                 if lit_len > expected_len {
-                    return Err(ScenePkgError::Lz4("Literal length exceeds expected output".into()));
+                    return Err(ScenePkgError::Lz4(
+                        "Literal length exceeds expected output".into(),
+                    ));
                 }
                 if b != 255 {
                     break;
@@ -216,7 +218,11 @@ pub fn decompress_lz4_block(src: &[u8], expected_len: usize) -> Result<Vec<u8>, 
         if sp.checked_add(lit_len).is_none_or(|end| end > src.len()) {
             return Err(ScenePkgError::Lz4("Truncated literal payload".into()));
         }
-        if dst.len().checked_add(lit_len).is_none_or(|n| n > expected_len) {
+        if dst
+            .len()
+            .checked_add(lit_len)
+            .is_none_or(|n| n > expected_len)
+        {
             return Err(ScenePkgError::Lz4("Output overflow on literals".into()));
         }
         dst.extend_from_slice(&src[sp..sp + lit_len]);
@@ -247,7 +253,9 @@ pub fn decompress_lz4_block(src: &[u8], expected_len: usize) -> Result<Vec<u8>, 
                     .checked_add(b)
                     .ok_or_else(|| ScenePkgError::Lz4("Match length overflow".into()))?;
                 if match_len > expected_len {
-                    return Err(ScenePkgError::Lz4("Match length exceeds expected output".into()));
+                    return Err(ScenePkgError::Lz4(
+                        "Match length exceeds expected output".into(),
+                    ));
                 }
                 if b != 255 {
                     break;
@@ -255,7 +263,11 @@ pub fn decompress_lz4_block(src: &[u8], expected_len: usize) -> Result<Vec<u8>, 
             }
         }
 
-        if dst.len().checked_add(match_len).is_none_or(|n| n > expected_len) {
+        if dst
+            .len()
+            .checked_add(match_len)
+            .is_none_or(|n| n > expected_len)
+        {
             return Err(ScenePkgError::Lz4("Output overflow on match".into()));
         }
         for _ in 0..match_len {
@@ -287,12 +299,14 @@ fn validate_tex_dims(name: &str, width: u32, height: u32) -> Result<(usize, usiz
             format!("Texture dimensions {width}x{height} exceed maximum {MAX_TEX_DIM}"),
         ));
     }
-    let pixels = (width as usize).checked_mul(height as usize).ok_or_else(|| {
-        ScenePkgError::InvalidTex(
-            name.into(),
-            format!("Texture pixel count overflow for {width}x{height}"),
-        )
-    })?;
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| {
+            ScenePkgError::InvalidTex(
+                name.into(),
+                format!("Texture pixel count overflow for {width}x{height}"),
+            )
+        })?;
     if pixels > MAX_TEX_PIXELS {
         return Err(ScenePkgError::InvalidTex(
             name.into(),
@@ -403,12 +417,7 @@ fn decode_image_with_limits(
         .map_err(|e| ScenePkgError::InvalidTex(name.into(), e.to_string()))
 }
 
-fn decode_dxt1(
-    name: &str,
-    src: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>, ScenePkgError> {
+fn decode_dxt1(name: &str, src: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ScenePkgError> {
     let (_pixels, rgba_bytes) = validate_tex_dims(name, width, height)?;
     validate_dxt_payload_len(name, src.len(), width, height, 8)?;
     let bw = (width as usize).div_ceil(4);
@@ -481,12 +490,7 @@ fn decode_dxt1(
     Ok(out)
 }
 
-fn decode_dxt3(
-    name: &str,
-    src: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>, ScenePkgError> {
+fn decode_dxt3(name: &str, src: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ScenePkgError> {
     let (_pixels, rgba_bytes) = validate_tex_dims(name, width, height)?;
     validate_dxt_payload_len(name, src.len(), width, height, 16)?;
     let bw = (width as usize).div_ceil(4);
@@ -541,12 +545,7 @@ fn decode_dxt3(
     Ok(out)
 }
 
-fn decode_dxt5(
-    name: &str,
-    src: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>, ScenePkgError> {
+fn decode_dxt5(name: &str, src: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ScenePkgError> {
     let (_pixels, rgba_bytes) = validate_tex_dims(name, width, height)?;
     validate_dxt_payload_len(name, src.len(), width, height, 16)?;
     let bw = (width as usize).div_ceil(4);
@@ -727,7 +726,10 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
         (0, 0)
     };
     let payload_len = read_u32_le(data, &mut off)? as usize;
-    if off.checked_add(payload_len).is_none_or(|end| end > data.len()) {
+    if off
+        .checked_add(payload_len)
+        .is_none_or(|end| end > data.len())
+    {
         return Err(ScenePkgError::InvalidTex(
             name.into(),
             "Mipmap payload exceeds bounds".into(),

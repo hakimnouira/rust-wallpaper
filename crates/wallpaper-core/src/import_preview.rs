@@ -51,7 +51,12 @@ fn detect_kind_from_path(path: &Path) -> WallpaperKind {
 fn inspect_zip_summary(path: &Path) -> (WallpaperKind, u64, usize, Vec<String>) {
     let mut warnings = Vec::new();
     let Ok(mut file) = File::open(path) else {
-        return (WallpaperKind::Video, 0, 0, vec!["Could not open ZIP file".into()]);
+        return (
+            WallpaperKind::Video,
+            0,
+            0,
+            vec!["Could not open ZIP file".into()],
+        );
     };
     let Ok(len) = file.seek(SeekFrom::End(0)) else {
         return (WallpaperKind::Video, 0, 0, Vec::new());
@@ -90,7 +95,9 @@ fn inspect_zip_summary(path: &Path) -> (WallpaperKind, u64, usize, Vec<String>) 
     ]) as u64;
 
     if cd_offset + cd_size > len || cd_size > 16 * 1024 * 1024 {
-        warnings.push("Central directory size is unusual; extraction will enforce strict byte limits".into());
+        warnings.push(
+            "Central directory size is unusual; extraction will enforce strict byte limits".into(),
+        );
         return (WallpaperKind::Video, len, entry_count, warnings);
     }
 
@@ -114,7 +121,8 @@ fn inspect_zip_summary(path: &Path) -> (WallpaperKind, u64, usize, Vec<String>) 
         if cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
             break;
         }
-        let uncomp_size = u32::from_le_bytes([cd[pos + 24], cd[pos + 25], cd[pos + 26], cd[pos + 27]]) as u64;
+        let uncomp_size =
+            u32::from_le_bytes([cd[pos + 24], cd[pos + 25], cd[pos + 26], cd[pos + 27]]) as u64;
         let name_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
         let extra_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
@@ -130,9 +138,17 @@ fn inspect_zip_summary(path: &Path) -> (WallpaperKind, u64, usize, Vec<String>) 
             has_scene = true;
         } else if name.ends_with("index.html") || name.ends_with(".html") {
             has_web = true;
-        } else if name.ends_with(".mp4") || name.ends_with(".webm") || name.ends_with(".mkv") || name.ends_with(".mov") {
+        } else if name.ends_with(".mp4")
+            || name.ends_with(".webm")
+            || name.ends_with(".mkv")
+            || name.ends_with(".mov")
+        {
             has_video = true;
-        } else if name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".webp") {
+        } else if name.ends_with(".png")
+            || name.ends_with(".jpg")
+            || name.ends_with(".jpeg")
+            || name.ends_with(".webp")
+        {
             has_image = true;
         }
         est_uncompressed = est_uncompressed.saturating_add(uncomp_size);
@@ -162,7 +178,10 @@ fn inspect_zip_summary(path: &Path) -> (WallpaperKind, u64, usize, Vec<String>) 
 }
 
 /// Inspects a candidate file before importing into the library.
-pub fn inspect_import_candidate(path: &Path, existing: &[Wallpaper]) -> Result<ImportPreview, String> {
+pub fn inspect_import_candidate(
+    path: &Path,
+    existing: &[Wallpaper],
+) -> Result<ImportPreview, String> {
     if !path.is_file() {
         return Err(format!("File does not exist: {}", path.display()));
     }
@@ -180,7 +199,10 @@ pub fn inspect_import_candidate(path: &Path, existing: &[Wallpaper]) -> Result<I
             if let Some(pack) = crate::wallpaper_pack::read_pack_manifest_from_zip(path) {
                 let (_, est_bytes, entries, mut w) = inspect_zip_summary(path);
                 if !pack.tags.is_empty() {
-                    w.push(format!("Shareable pack ({} tags included)", pack.tags.len()));
+                    w.push(format!(
+                        "Shareable pack ({} tags included)",
+                        pack.tags.len()
+                    ));
                 }
                 (pack.kind, est_bytes, entries, w, Some(pack.title))
             } else {
@@ -188,7 +210,13 @@ pub fn inspect_import_candidate(path: &Path, existing: &[Wallpaper]) -> Result<I
                 (k, b, e, w, None)
             }
         } else {
-            (detect_kind_from_path(path), file_size_bytes, 1, Vec::new(), None)
+            (
+                detect_kind_from_path(path),
+                file_size_bytes,
+                1,
+                Vec::new(),
+                None,
+            )
         };
     let title = title_override.unwrap_or(title);
 
@@ -255,7 +283,8 @@ mod tests {
             &*file_path.to_string_lossy(),
             WallpaperKind::Video,
         );
-        let preview = inspect_import_candidate(&file_path, std::slice::from_ref(&existing)).unwrap();
+        let preview =
+            inspect_import_candidate(&file_path, std::slice::from_ref(&existing)).unwrap();
         assert_eq!(preview.detected_kind, WallpaperKind::Video);
         assert_eq!(preview.file_size_bytes, 4096);
         assert_eq!(preview.estimated_disk_bytes, 4096);

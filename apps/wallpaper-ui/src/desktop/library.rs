@@ -180,9 +180,7 @@ impl DesktopApp {
                                 );
 
                                 let (dot_col, state_label) = match item.player_suspended {
-                                    Some(false) => {
-                                        (success_color(&self.theme), "Playing")
-                                    }
+                                    Some(false) => (success_color(&self.theme), "Playing"),
                                     Some(true) => (warning_color(&self.theme), "Paused"),
                                     None => (secondary_text(&self.theme), "Idle"),
                                 };
@@ -305,10 +303,7 @@ impl DesktopApp {
                     if !preview.warnings.is_empty() {
                         ui.add_space(6.0);
                         for w in &preview.warnings {
-                            ui.colored_label(
-                                warning_color(&self.theme),
-                                format!("⚠ {w}"),
-                            );
+                            ui.colored_label(warning_color(&self.theme), format!("⚠ {w}"));
                         }
                     }
                     if let Some(ref dup_title) = preview.duplicate_title {
@@ -439,10 +434,7 @@ impl DesktopApp {
                 "Health & Repair".to_string()
             };
             if ui
-                .selectable_label(
-                    self.library_subtab == LibrarySubtab::Health,
-                    health_label,
-                )
+                .selectable_label(self.library_subtab == LibrarySubtab::Health, health_label)
                 .clicked()
             {
                 self.library_subtab = LibrarySubtab::Health;
@@ -502,7 +494,10 @@ impl DesktopApp {
                     (wallpaper_core::filter::WallpaperKindFilter::Web, "Web"),
                     (wallpaper_core::filter::WallpaperKindFilter::Scene, "Scene"),
                 ] {
-                    if ui.selectable_label(self.query.kind == kind, label).clicked() {
+                    if ui
+                        .selectable_label(self.query.kind == kind, label)
+                        .clicked()
+                    {
                         self.query.kind = if self.query.kind == kind {
                             wallpaper_core::filter::WallpaperKindFilter::All
                         } else {
@@ -528,7 +523,10 @@ impl DesktopApp {
                         .selected_text(format!("Collection: {cur_col}"))
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(self.query.collection.is_none(), "All Collections")
+                                .selectable_label(
+                                    self.query.collection.is_none(),
+                                    "All Collections",
+                                )
                                 .clicked()
                             {
                                 self.query.collection = None;
@@ -669,10 +667,7 @@ impl DesktopApp {
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.colored_label(
-                                success_color(&self.theme),
-                                "Active Playlist:",
-                            );
+                            ui.colored_label(success_color(&self.theme), "Active Playlist:");
                             ui.strong(&pl.name);
                             ui.small(format!(
                                 "({} wallpapers · every {}m)",
@@ -913,12 +908,8 @@ impl DesktopApp {
 
         // Offline Library Recommendations strip
         if !snapshot.wallpapers.is_empty() {
-            let target_aspect = snapshot
-                .monitors
-                .first()
-                .map(|m| (m.width, m.height));
-            let recs =
-                wallpaper_core::recommend_wallpapers(&snapshot.wallpapers, target_aspect, 4);
+            let target_aspect = snapshot.monitors.first().map(|m| (m.width, m.height));
+            let recs = wallpaper_core::recommend_wallpapers(&snapshot.wallpapers, target_aspect, 4);
             if !recs.is_empty() {
                 ui.collapsing("✨ Recommended for You (Offline)", |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -2713,10 +2704,7 @@ impl DesktopApp {
                         ui.horizontal(|ui| {
                             ui.strong(&playlist.name);
                             if is_active {
-                                ui.colored_label(
-                                    success_color(&self.theme),
-                                    "▶ Active / Playing",
-                                );
+                                ui.colored_label(success_color(&self.theme), "▶ Active / Playing");
                             }
                             if playlist.time_slot != wallpaper_core::ScheduleTimeSlot::AllDay {
                                 let is_now = playlist.time_slot.is_active_now();
@@ -2860,13 +2848,16 @@ impl DesktopApp {
             match spec.pattern {
                 wallpaper_core::ScenePattern::Aurora => {
                     for band in 0..5 {
-                        let y_off = ((t * 0.8 + band as f32 * 0.7).sin() * 24.0)
-                            * spec.effect_intensity;
+                        let y_off =
+                            ((t * 0.8 + band as f32 * 0.7).sin() * 24.0) * spec.effect_intensity;
                         let cy = rect.top() + rect.height() * (0.28 + band as f32 * 0.12) + y_off;
                         painter.rect_filled(
                             egui::Rect::from_center_size(
                                 egui::pos2(rect.center().x, cy),
-                                egui::vec2(rect.width() * 0.92, 22.0 * spec.bloom_intensity.max(0.4)),
+                                egui::vec2(
+                                    rect.width() * 0.92,
+                                    22.0 * spec.bloom_intensity.max(0.4),
+                                ),
                             ),
                             12.0,
                             egui::Color32::from_rgba_unmultiplied(
@@ -2880,9 +2871,13 @@ impl DesktopApp {
                 }
                 wallpaper_core::ScenePattern::Starfield => {
                     for i in 0..40 {
-                        let fx = ((i * 73 % 97) as f32 / 97.0 + t * 0.02 * ((i % 3 + 1) as f32)).fract();
+                        let fx =
+                            ((i * 73 % 97) as f32 / 97.0 + t * 0.02 * ((i % 3 + 1) as f32)).fract();
                         let fy = (i * 41 % 89) as f32 / 89.0;
-                        let pos = egui::pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height());
+                        let pos = egui::pos2(
+                            rect.left() + fx * rect.width(),
+                            rect.top() + fy * rect.height(),
+                        );
                         painter.circle_filled(pos, 1.5 + (i % 3) as f32 * 0.7, primary);
                     }
                 }
@@ -2898,7 +2893,10 @@ impl DesktopApp {
                     for col in 0..10 {
                         let x = rect.left() + (col as f32 / 9.0) * rect.width();
                         painter.line_segment(
-                            [egui::pos2(rect.center().x + (x - rect.center().x) * 0.3, horizon), egui::pos2(x, rect.bottom())],
+                            [
+                                egui::pos2(rect.center().x + (x - rect.center().x) * 0.3, horizon),
+                                egui::pos2(x, rect.bottom()),
+                            ],
                             egui::Stroke::new(1.0, primary),
                         );
                     }
@@ -2920,8 +2918,8 @@ impl DesktopApp {
                     let pad_x = 16.0;
                     let usable_w = (rect.width() - pad_x * 2.0).max(32.0);
                     let gap = 4.0;
-                    let bar_w = ((usable_w - gap * (bar_count as f32 - 1.0)) / bar_count as f32)
-                        .max(2.0);
+                    let bar_w =
+                        ((usable_w - gap * (bar_count as f32 - 1.0)) / bar_count as f32).max(2.0);
                     let base_y = rect.bottom() - 18.0;
                     let max_h = (rect.height() - 42.0).max(20.0);
                     for i in 0..bar_count {
@@ -2942,7 +2940,9 @@ impl DesktopApp {
                     }
                 }
             }
-            cols[0].ctx().request_repaint_after(Duration::from_millis(40));
+            cols[0]
+                .ctx()
+                .request_repaint_after(Duration::from_millis(40));
 
             // Right: controls
             cols[1].horizontal(|ui| {
@@ -2986,10 +2986,19 @@ impl DesktopApp {
                 egui::Slider::new(&mut self.scene_creator_spec.effect_intensity, 0.0..=2.0)
                     .text("Effect Intensity"),
             );
-            cols[1].checkbox(&mut self.scene_creator_spec.parallax_enabled, "Cursor Parallax");
+            cols[1].checkbox(
+                &mut self.scene_creator_spec.parallax_enabled,
+                "Cursor Parallax",
+            );
             cols[1].horizontal(|ui| {
-                ui.checkbox(&mut self.scene_creator_spec.include_clock, "Include Live Clock");
-                ui.checkbox(&mut self.scene_creator_spec.audio_reactive, "Audio Reactive");
+                ui.checkbox(
+                    &mut self.scene_creator_spec.include_clock,
+                    "Include Live Clock",
+                );
+                ui.checkbox(
+                    &mut self.scene_creator_spec.audio_reactive,
+                    "Audio Reactive",
+                );
             });
             cols[1].add_space(6.0);
             if cols[1]
@@ -3036,13 +3045,12 @@ impl DesktopApp {
                 ui.horizontal(|ui| {
                     let kind_label = match issue.kind {
                         wallpaper_protocol::HealthIssueKind::MissingFile => "Missing File",
-                        wallpaper_protocol::HealthIssueKind::ProcessingFailed => "Processing Failed",
+                        wallpaper_protocol::HealthIssueKind::ProcessingFailed => {
+                            "Processing Failed"
+                        }
                         wallpaper_protocol::HealthIssueKind::PlayerFault => "Player Fault",
                     };
-                    ui.colored_label(
-                        warning_color(&self.theme),
-                        format!("[{kind_label}]"),
-                    );
+                    ui.colored_label(warning_color(&self.theme), format!("[{kind_label}]"));
                     ui.strong(&issue.title);
                 });
                 ui.small(&issue.reason);

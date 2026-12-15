@@ -1500,7 +1500,11 @@ impl WallpaperManager {
         self.scene_players
             .get(device)
             .and_then(|s| s.measured_fps())
-            .or_else(|| self.players.get(device).and_then(|p| p.cached_measured_fps()))
+            .or_else(|| {
+                self.players
+                    .get(device)
+                    .and_then(|p| p.cached_measured_fps())
+            })
     }
 
     /// Actively samples live FPS for a native scene or MPV video player on `device`.
@@ -1530,9 +1534,7 @@ impl WallpaperManager {
 
     /// Returns the surface `(width, height)` for `device` if a host window exists.
     pub fn get_player_surface_size(&self, device: &str) -> Option<(u32, u32)> {
-        self.windows
-            .get(device)
-            .map(|w| (w.width, w.height))
+        self.windows.get(device).map(|w| (w.width, w.height))
     }
 
     /// Returns `true` if `device` is currently running a native OpenGL scene player.
@@ -1667,7 +1669,9 @@ impl WallpaperManager {
             }
             WallpaperTransition::Fade => (-100, 0.0f32),
             WallpaperTransition::Dim => ((-55 + target_brightness).clamp(-100, 100), 0.35f32),
-            WallpaperTransition::BriefPause => ((-35 + target_brightness).clamp(-100, 100), 0.65f32),
+            WallpaperTransition::BriefPause => {
+                ((-35 + target_brightness).clamp(-100, 100), 0.65f32)
+            }
         };
 
         let duration_ms = duration_ms.clamp(50, 2000);
@@ -2131,7 +2135,9 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                 // Explicit browser mode (`use_browser_fallback == true`)
                 return self
                     .play_web_on_monitor(device, &source_str)
-                    .map_err(|error| wallpaper_core::monitors::StartError::Failed(error.to_string()));
+                    .map_err(|error| {
+                        wallpaper_core::monitors::StartError::Failed(error.to_string())
+                    });
             }
             return Err(wallpaper_core::monitors::StartError::Failed(
                 "compiled scene source missing parent directory".to_string(),
@@ -2352,7 +2358,9 @@ mod tests {
                     "unexpected error message: {msg}"
                 );
             }
-            other => panic!("expected native scene failure without browser fallback, got {other:?}"),
+            other => {
+                panic!("expected native scene failure without browser fallback, got {other:?}")
+            }
         }
         assert!(
             manager.web_players.is_empty(),

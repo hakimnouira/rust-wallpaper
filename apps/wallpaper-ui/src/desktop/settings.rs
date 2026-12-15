@@ -79,8 +79,7 @@ impl DesktopApp {
         card_frame(&self.theme).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Current version:")
-                        .color(secondary_text(&self.theme)),
+                    egui::RichText::new("Current version:").color(secondary_text(&self.theme)),
                 );
                 egui::Frame::none()
                     .fill(badge_fill(&self.theme))
@@ -163,11 +162,7 @@ impl DesktopApp {
                 );
                 let notes = result.latest.release_notes.trim();
                 if !notes.is_empty() {
-                    let summary: String = notes
-                        .lines()
-                        .take(6)
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let summary: String = notes.lines().take(6).collect::<Vec<_>>().join("\n");
                     let truncated = if summary.chars().count() > 400 {
                         let mut s: String = summary.chars().take(399).collect();
                         s.push('…');
@@ -754,77 +749,80 @@ impl DesktopApp {
         });
 
         ui.add_space(6.0);
-        ui.collapsing("Custom Tuning Controls (FPS, Cache, Global RAM & Scene Render Scale)", |ui| {
-            ui.horizontal(|ui| {
-                let mut uncapped = target_fps.is_none();
-                if ui.checkbox(&mut uncapped, "Uncapped FPS").changed() {
-                    target_fps = if uncapped { None } else { Some(30) };
-                    settings_changed = true;
-                    switch_to_custom = true;
-                }
-                if let Some(mut fps_val) = target_fps {
-                    if ui
-                        .add(egui::Slider::new(&mut fps_val, 10..=144).text("FPS"))
-                        .changed()
-                    {
-                        target_fps = Some(fps_val);
+        ui.collapsing(
+            "Custom Tuning Controls (FPS, Cache, Global RAM & Scene Render Scale)",
+            |ui| {
+                ui.horizontal(|ui| {
+                    let mut uncapped = target_fps.is_none();
+                    if ui.checkbox(&mut uncapped, "Uncapped FPS").changed() {
+                        target_fps = if uncapped { None } else { Some(30) };
                         settings_changed = true;
                         switch_to_custom = true;
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                let mut auto_cache = ram_budget.is_none();
-                if ui.checkbox(&mut auto_cache, "Auto Video Cache").changed() {
-                    ram_budget = if auto_cache { None } else { Some(64) };
-                    settings_changed = true;
-                    switch_to_custom = true;
-                }
-                if let Some(mut cache_val) = ram_budget {
-                    if ui
-                        .add(egui::Slider::new(&mut cache_val, 16..=512).text("MB Video Cache"))
-                        .changed()
-                    {
-                        ram_budget = Some(cache_val);
+                    if let Some(mut fps_val) = target_fps {
+                        if ui
+                            .add(egui::Slider::new(&mut fps_val, 10..=144).text("FPS"))
+                            .changed()
+                        {
+                            target_fps = Some(fps_val);
+                            settings_changed = true;
+                            switch_to_custom = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let mut auto_cache = ram_budget.is_none();
+                    if ui.checkbox(&mut auto_cache, "Auto Video Cache").changed() {
+                        ram_budget = if auto_cache { None } else { Some(64) };
                         settings_changed = true;
                         switch_to_custom = true;
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                let mut unlimited = total_ram_budget.is_none();
-                if ui.checkbox(&mut unlimited, "Unlimited Total RAM").changed() {
-                    total_ram_budget = if unlimited { None } else { Some(512) };
-                    settings_changed = true;
-                    switch_to_custom = true;
-                }
-                if let Some(mut total_val) = total_ram_budget {
-                    if ui
-                        .add(egui::Slider::new(&mut total_val, 128..=4096).text("MB Total RAM"))
-                        .changed()
-                    {
-                        total_ram_budget = Some(total_val);
+                    if let Some(mut cache_val) = ram_budget {
+                        if ui
+                            .add(egui::Slider::new(&mut cache_val, 16..=512).text("MB Video Cache"))
+                            .changed()
+                        {
+                            ram_budget = Some(cache_val);
+                            settings_changed = true;
+                            switch_to_custom = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let mut unlimited = total_ram_budget.is_none();
+                    if ui.checkbox(&mut unlimited, "Unlimited Total RAM").changed() {
+                        total_ram_budget = if unlimited { None } else { Some(512) };
                         settings_changed = true;
                         switch_to_custom = true;
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                let mut scale = scene_render_scale.unwrap_or(snapshot.effective_render_scale);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut scale, 0.50..=1.00)
-                            .step_by(0.05)
-                            .text("Scene Render Scale"),
-                    )
-                    .changed()
-                {
-                    scene_render_scale = Some(scale.clamp(0.5, 1.0));
-                    settings_changed = true;
-                    switch_to_custom = true;
-                }
-            });
-        });
+                    if let Some(mut total_val) = total_ram_budget {
+                        if ui
+                            .add(egui::Slider::new(&mut total_val, 128..=4096).text("MB Total RAM"))
+                            .changed()
+                        {
+                            total_ram_budget = Some(total_val);
+                            settings_changed = true;
+                            switch_to_custom = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let mut scale = scene_render_scale.unwrap_or(snapshot.effective_render_scale);
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut scale, 0.50..=1.00)
+                                .step_by(0.05)
+                                .text("Scene Render Scale"),
+                        )
+                        .changed()
+                    {
+                        scene_render_scale = Some(scale.clamp(0.5, 1.0));
+                        settings_changed = true;
+                        switch_to_custom = true;
+                    }
+                });
+            },
+        );
 
         if settings_changed {
             if switch_to_custom && snapshot.profile != PerformanceProfile::Custom {
@@ -1019,8 +1017,14 @@ impl DesktopApp {
                             ui.end_row();
 
                             ui.label("P95 / Peak CPU (Meas.)");
-                            ui.label(format!("{:.1}% / {:.1}%", a.p95_cpu_percent, a.peak_cpu_percent));
-                            ui.label(format!("{:.1}% / {:.1}%", b.p95_cpu_percent, b.peak_cpu_percent));
+                            ui.label(format!(
+                                "{:.1}% / {:.1}%",
+                                a.p95_cpu_percent, a.peak_cpu_percent
+                            ));
+                            ui.label(format!(
+                                "{:.1}% / {:.1}%",
+                                b.p95_cpu_percent, b.peak_cpu_percent
+                            ));
                             ui.end_row();
 
                             ui.label("Median / Peak RAM (Meas.)");
@@ -1029,8 +1033,16 @@ impl DesktopApp {
                             ui.end_row();
 
                             ui.label("Median Startup (Meas.)");
-                            ui.label(format!("{} ms ({}x)", a.median_startup_ms, a.repeats.max(1)));
-                            ui.label(format!("{} ms ({}x)", b.median_startup_ms, b.repeats.max(1)));
+                            ui.label(format!(
+                                "{} ms ({}x)",
+                                a.median_startup_ms,
+                                a.repeats.max(1)
+                            ));
+                            ui.label(format!(
+                                "{} ms ({}x)",
+                                b.median_startup_ms,
+                                b.repeats.max(1)
+                            ));
                             ui.end_row();
                         });
                 }
@@ -1496,7 +1508,10 @@ impl DesktopApp {
                 });
                 rules_dirty = true;
             }
-            if ui.small_button("+ Morning Balanced (07:00–12:00)").clicked() {
+            if ui
+                .small_button("+ Morning Balanced (07:00–12:00)")
+                .clicked()
+            {
                 let id = next_id("morning-bal", &rules);
                 rules.push(wallpaper_core::AutomationRule {
                     id,
@@ -1578,9 +1593,7 @@ impl DesktopApp {
                     wallpaper_core::AutomationAction::QuietMode { mute, target_fps } => {
                         format!(
                             "Quiet Mode (mute={mute}{})",
-                            target_fps
-                                .map(|f| format!(", {f} fps"))
-                                .unwrap_or_default()
+                            target_fps.map(|f| format!(", {f} fps")).unwrap_or_default()
                         )
                     }
                 };
@@ -1630,10 +1643,7 @@ impl DesktopApp {
         });
         if tr != wallpaper_core::WallpaperTransition::None
             && ui
-                .add(
-                    egui::Slider::new(&mut tr_ms, 80..=1500)
-                        .text("Duration (ms)"),
-                )
+                .add(egui::Slider::new(&mut tr_ms, 80..=1500).text("Duration (ms)"))
                 .changed()
         {
             tr_changed = true;
@@ -1679,10 +1689,7 @@ impl DesktopApp {
             }
         });
         if ui
-            .add(
-                egui::Slider::new(&mut acc.motion_intensity, 0.2..=1.0)
-                    .text("Motion Intensity"),
-            )
+            .add(egui::Slider::new(&mut acc.motion_intensity, 0.2..=1.0).text("Motion Intensity"))
             .changed()
         {
             acc_changed = true;
@@ -1716,8 +1723,7 @@ impl DesktopApp {
             );
         }
         if snapshot.audio_visualizer_enabled {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(220.0, 36.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 36.0), egui::Sense::hover());
             let painter = ui.painter_at(rect);
             painter.rect_filled(
                 rect,
@@ -1737,12 +1743,7 @@ impl DesktopApp {
             let max_h = (rect.height() - pad * 2.0).max(4.0);
             let accent = accent_color(&self.theme);
             for i in 0..bar_count {
-                let level = snapshot
-                    .audio_bands
-                    .get(i)
-                    .copied()
-                    .unwrap_or(0) as f32
-                    / 255.0;
+                let level = snapshot.audio_bands.get(i).copied().unwrap_or(0) as f32 / 255.0;
                 let h = (max_h * level).max(2.0);
                 let x = rect.left() + pad + i as f32 * (bar_w + gap);
                 let bar_rect = egui::Rect::from_min_max(
@@ -1774,11 +1775,8 @@ impl DesktopApp {
             if let Some([r, g, b]) = snapshot.active_accent_rgb {
                 let (swatch_rect, _) =
                     ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    swatch_rect,
-                    4.0,
-                    egui::Color32::from_rgb(r, g, b),
-                );
+                ui.painter()
+                    .rect_filled(swatch_rect, 4.0, egui::Color32::from_rgb(r, g, b));
                 ui.small(format!("#{r:02X}{g:02X}{b:02X}"));
             }
         });

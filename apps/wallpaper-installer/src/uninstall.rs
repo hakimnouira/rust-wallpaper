@@ -350,12 +350,12 @@ fn perform_scoped_uninstall_with_env(
 
     for rel_file in &manifest.files {
         if !is_safe_relative_path(rel_file) {
-            return Err(format!("Unsafe relative file path in manifest: '{rel_file}'"));
+            return Err(format!(
+                "Unsafe relative file path in manifest: '{rel_file}'"
+            ));
         }
         let lower = rel_file.replace('/', "\\").to_ascii_lowercase();
-        if defer_self_cleanup
-            && (lower == "uninstall.exe" || lower == INSTALL_MANIFEST_FILE)
-        {
+        if defer_self_cleanup && (lower == "uninstall.exe" || lower == INSTALL_MANIFEST_FILE) {
             continue;
         }
         let target = canonical_dir.join(rel_file);
@@ -398,10 +398,7 @@ fn validate_user_data_dir_with_env(local_app_data: Option<&str>) -> Result<PathB
     if !base.is_absolute() {
         return Err("LOCALAPPDATA must be an absolute path.".into());
     }
-    if base
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if base.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("LOCALAPPDATA must not contain '..' segments.".into());
     }
     if is_drive_root_or_prefix_only(&base) {
@@ -934,7 +931,10 @@ mod tests {
             ("PROGRAMDATA".into(), r"C:\ProgramData".into()),
             ("USERPROFILE".into(), r"C:\Users\Alice".into()),
             ("APPDATA".into(), r"C:\Users\Alice\AppData\Roaming".into()),
-            ("LOCALAPPDATA".into(), r"C:\Users\Alice\AppData\Local".into()),
+            (
+                "LOCALAPPDATA".into(),
+                r"C:\Users\Alice\AppData\Local".into(),
+            ),
         ]
     }
 
@@ -1044,7 +1044,10 @@ mod tests {
         assert!(validate_user_data_dir_with_env(Some(r"C:\Users\Alice\..\Local")).is_err());
 
         let valid = validate_user_data_dir_with_env(Some(r"C:\Users\Alice\AppData\Local")).unwrap();
-        assert_eq!(valid, PathBuf::from(r"C:\Users\Alice\AppData\Local\RustWallpaper"));
+        assert_eq!(
+            valid,
+            PathBuf::from(r"C:\Users\Alice\AppData\Local\RustWallpaper")
+        );
 
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

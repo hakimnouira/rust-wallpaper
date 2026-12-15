@@ -223,7 +223,9 @@ pub fn compute_16_bands(samples: &[f32], sample_rate: u32) -> [f32; BANDS_16] {
 
     let used_n = samples.len().min(4096);
     let slice = &samples[samples.len() - used_n..];
-    let fft_len = (used_n.saturating_mul(2)).next_power_of_two().clamp(512, 4096);
+    let fft_len = (used_n.saturating_mul(2))
+        .next_power_of_two()
+        .clamp(512, 4096);
     let sr = sample_rate as f32;
     let nyquist = sr * 0.5;
     let denom = (used_n as f32 - 1.0).max(1.0);

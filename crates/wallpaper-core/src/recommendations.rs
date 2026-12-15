@@ -128,11 +128,8 @@ pub fn recommend_wallpapers(
             score += 8;
         }
 
-        if let (Some(tb), Some(w), Some(h)) = (
-            target_bucket,
-            wp.metadata.width,
-            wp.metadata.height,
-        ) {
+        if let (Some(tb), Some(w), Some(h)) = (target_bucket, wp.metadata.width, wp.metadata.height)
+        {
             if let Some(wb) = aspect_bucket(w, h) {
                 if tb == wb {
                     score += 15;
@@ -192,7 +189,11 @@ mod tests {
         unrelated.metadata.width = Some(1080);
         unrelated.metadata.height = Some(1920);
 
-        let recs = recommend_wallpapers(&[fav, candidate.clone(), unrelated.clone()], Some((1920, 1080)), 2);
+        let recs = recommend_wallpapers(
+            &[fav, candidate.clone(), unrelated.clone()],
+            Some((1920, 1080)),
+            2,
+        );
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[0].wallpaper_id, candidate.id);
         assert!(recs[0].score > recs[1].score);

@@ -518,7 +518,8 @@ async fn handle_connection(
     let mut body_bytes = buffer[body_start..].to_vec();
     let body_deadline = tokio::time::Instant::now() + state.body_timeout;
     while body_bytes.len() < content_length {
-        let step_deadline = body_deadline.min(tokio::time::Instant::now() + state.body_idle_timeout);
+        let step_deadline =
+            body_deadline.min(tokio::time::Instant::now() + state.body_idle_timeout);
         let n = match tokio::time::timeout_at(step_deadline, stream.read(&mut temp)).await {
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(e.into()),
@@ -2570,8 +2571,15 @@ async fn send_json_response(
     payload: &serde_json::Value,
     allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    send_json_response_with_headers(stream, status_code, status_text, payload, allowed_origin, &[])
-        .await
+    send_json_response_with_headers(
+        stream,
+        status_code,
+        status_text,
+        payload,
+        allowed_origin,
+        &[],
+    )
+    .await
 }
 
 async fn send_json_response_with_headers(
@@ -2705,10 +2713,8 @@ mod security_tests {
         PathBuf,
         tokio::task::JoinHandle<()>,
     ) {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "rw_web_api_test_{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("rw_web_api_test_{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&temp_dir).unwrap();
         let state = WebApiState {
             api_token: "0123456789abcdef0123456789abcdef".to_string(),
@@ -2757,87 +2763,89 @@ mod security_tests {
     #[test]
     fn mutating_routes_reject_unauthenticated_and_forged_origin_and_query_token() {
         run_async(async {
-        let (addr, state, temp_dir, handle) =
-            spawn_test_server(16, Duration::from_secs(5)).await;
-        let expected_ext = expected_extension_origin();
+            let (addr, state, temp_dir, handle) =
+                spawn_test_server(16, Duration::from_secs(5)).await;
+            let expected_ext = expected_extension_origin();
 
-        // GET /api/auth/token must be removed (404)
-        let res = send_raw_http(
-            addr,
-            &format!("GET /api/auth/token HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-        )
-        .await;
-        assert!(res.starts_with("HTTP/1.1 404 "), "got: {res}");
+            // GET /api/auth/token must be removed (404)
+            let res = send_raw_http(
+                addr,
+                &format!(
+                    "GET /api/auth/token HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(res.starts_with("HTTP/1.1 404 "), "got: {res}");
 
-        // Forged chrome-extension:// Origin (arbitrary ID) must be rejected with 403 and never reflected
-        let res = send_raw_http(
+            // Forged chrome-extension:// Origin (arbitrary ID) must be rejected with 403 and never reflected
+            let res = send_raw_http(
             addr,
             &format!(
                 "OPTIONS /api/status HTTP/1.1\r\nHost: {addr}\r\nOrigin: chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nConnection: close\r\n\r\n"
             ),
         )
         .await;
-        assert!(res.starts_with("HTTP/1.1 403 "), "got: {res}");
-        assert!(!res.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+            assert!(res.starts_with("HTTP/1.1 403 "), "got: {res}");
+            assert!(!res.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
 
-        // Exact companion extension Origin must NOT bypass token auth on mutating routes
-        for (method, path) in [
-            ("POST", "/api/wallpaper"),
-            ("POST", "/api/action"),
-            ("POST", "/api/import-local"),
-            ("POST", "/api/icon-pack"),
-            ("POST", "/api/icon-pack/import-local"),
-            ("GET", "/api/icon-packs"),
-            ("POST", "/extension/register"),
-        ] {
-            let req = format!(
+            // Exact companion extension Origin must NOT bypass token auth on mutating routes
+            for (method, path) in [
+                ("POST", "/api/wallpaper"),
+                ("POST", "/api/action"),
+                ("POST", "/api/import-local"),
+                ("POST", "/api/icon-pack"),
+                ("POST", "/api/icon-pack/import-local"),
+                ("GET", "/api/icon-packs"),
+                ("POST", "/extension/register"),
+            ] {
+                let req = format!(
                 "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {expected_ext}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
             );
-            let res = send_raw_http(addr, &req).await;
-            assert!(
-                res.starts_with("HTTP/1.1 401 "),
-                "expected 401 for {method} {path} with forged/origin-only auth, got: {res}"
-            );
-        }
+                let res = send_raw_http(addr, &req).await;
+                assert!(
+                    res.starts_with("HTTP/1.1 401 "),
+                    "expected 401 for {method} {path} with forged/origin-only auth, got: {res}"
+                );
+            }
 
-        // Query parameter ?token=... must NOT authenticate
-        let req = format!(
+            // Query parameter ?token=... must NOT authenticate
+            let req = format!(
             "POST /api/action?token={} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
             state.api_token
         );
-        let res = send_raw_http(addr, &req).await;
-        assert!(res.starts_with("HTTP/1.1 401 "), "got: {res}");
+            let res = send_raw_http(addr, &req).await;
+            assert!(res.starts_with("HTTP/1.1 401 "), "got: {res}");
 
-        // Valid X-RustWallpaper-Token header passes auth (reaches JSON/action validation -> 400 Bad Request on `{}`)
-        let req = format!(
+            // Valid X-RustWallpaper-Token header passes auth (reaches JSON/action validation -> 400 Bad Request on `{}`)
+            let req = format!(
             "POST /api/action HTTP/1.1\r\nHost: {addr}\r\nX-RustWallpaper-Token: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
             state.api_token
         );
-        let res = send_raw_http(addr, &req).await;
-        assert!(res.starts_with("HTTP/1.1 400 "), "got: {res}");
+            let res = send_raw_http(addr, &req).await;
+            assert!(res.starts_with("HTTP/1.1 400 "), "got: {res}");
 
-        // Valid Authorization: Bearer header passes auth
-        let req = format!(
+            // Valid Authorization: Bearer header passes auth
+            let req = format!(
             "POST /api/action HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
             state.api_token
         );
-        let res = send_raw_http(addr, &req).await;
-        assert!(res.starts_with("HTTP/1.1 400 "), "got: {res}");
+            let res = send_raw_http(addr, &req).await;
+            assert!(res.starts_with("HTTP/1.1 400 "), "got: {res}");
 
-        handle.abort();
-        let _ = std::fs::remove_dir_all(&temp_dir);
+            handle.abort();
+            let _ = std::fs::remove_dir_all(&temp_dir);
         });
     }
 
     #[test]
     fn pairing_code_bootstrap_valid_invalid_single_use_and_expired() {
         run_async(async {
-        let (addr, state, temp_dir, handle) =
-            spawn_test_server(16, Duration::from_secs(5)).await;
+            let (addr, state, temp_dir, handle) =
+                spawn_test_server(16, Duration::from_secs(5)).await;
 
-        // Invalid code -> 401
-        let body = r#"{"code":"WRONG-CODE-0000"}"#;
-        let res = send_raw_http(
+            // Invalid code -> 401
+            let body = r#"{"code":"WRONG-CODE-0000"}"#;
+            let res = send_raw_http(
             addr,
             &format!(
                 "POST /api/auth/pair HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -2845,37 +2853,37 @@ mod security_tests {
             ),
         )
         .await;
-        assert!(res.starts_with("HTTP/1.1 401 "), "got: {res}");
+            assert!(res.starts_with("HTTP/1.1 401 "), "got: {res}");
 
-        // Valid code -> 200 with bearer token, then single-use -> second attempt 401
-        let info = create_pairing_code_in_dir(&temp_dir, 60).unwrap();
-        let body = format!(r#"{{"code":"{}"}}"#, info.code);
-        let req = format!(
+            // Valid code -> 200 with bearer token, then single-use -> second attempt 401
+            let info = create_pairing_code_in_dir(&temp_dir, 60).unwrap();
+            let body = format!(r#"{{"code":"{}"}}"#, info.code);
+            let req = format!(
             "POST /api/auth/pair HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        let res1 = send_raw_http(addr, &req).await;
-        assert!(res1.starts_with("HTTP/1.1 200 "), "got: {res1}");
-        assert!(res1.contains(&state.api_token), "missing token in {res1}");
+            let res1 = send_raw_http(addr, &req).await;
+            assert!(res1.starts_with("HTTP/1.1 200 "), "got: {res1}");
+            assert!(res1.contains(&state.api_token), "missing token in {res1}");
 
-        let res2 = send_raw_http(addr, &req).await;
-        assert!(
-            res2.starts_with("HTTP/1.1 401 "),
-            "expected single-use rejection, got: {res2}"
-        );
+            let res2 = send_raw_http(addr, &req).await;
+            assert!(
+                res2.starts_with("HTTP/1.1 401 "),
+                "expected single-use rejection, got: {res2}"
+            );
 
-        // Expired code -> 401
-        let expired_info = PairingCodeInfo {
-            code: "EXPI-RED0-0001".to_string(),
-            expires_at_unix: unix_now_secs().saturating_sub(10),
-        };
-        std::fs::write(
-            pairing_code_path(&temp_dir),
-            serde_json::to_string(&expired_info).unwrap(),
-        )
-        .unwrap();
-        let body = r#"{"code":"EXPI-RED0-0001"}"#;
-        let res3 = send_raw_http(
+            // Expired code -> 401
+            let expired_info = PairingCodeInfo {
+                code: "EXPI-RED0-0001".to_string(),
+                expires_at_unix: unix_now_secs().saturating_sub(10),
+            };
+            std::fs::write(
+                pairing_code_path(&temp_dir),
+                serde_json::to_string(&expired_info).unwrap(),
+            )
+            .unwrap();
+            let body = r#"{"code":"EXPI-RED0-0001"}"#;
+            let res3 = send_raw_http(
             addr,
             &format!(
                 "POST /api/auth/pair HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -2883,71 +2891,74 @@ mod security_tests {
             ),
         )
         .await;
-        assert!(res3.starts_with("HTTP/1.1 401 "), "got: {res3}");
+            assert!(res3.starts_with("HTTP/1.1 401 "), "got: {res3}");
 
-        handle.abort();
-        let _ = std::fs::remove_dir_all(&temp_dir);
+            handle.abort();
+            let _ = std::fs::remove_dir_all(&temp_dir);
         });
     }
 
     #[test]
     fn connection_cap_and_slow_header_absolute_deadline() {
         run_async(async {
-        // Cap = 2, header_timeout = 250ms
-        let (addr, _state, temp_dir, handle) =
-            spawn_test_server(2, Duration::from_millis(250)).await;
+            // Cap = 2, header_timeout = 250ms
+            let (addr, _state, temp_dir, handle) =
+                spawn_test_server(2, Duration::from_millis(250)).await;
 
-        // Hold 2 connections open without finishing headers
-        let mut s1 = TcpStream::connect(addr).await.unwrap();
-        s1.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
-        let mut s2 = TcpStream::connect(addr).await.unwrap();
-        s2.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
+            // Hold 2 connections open without finishing headers
+            let mut s1 = TcpStream::connect(addr).await.unwrap();
+            s1.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
+            let mut s2 = TcpStream::connect(addr).await.unwrap();
+            s2.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
 
-        // Yield briefly so server accepts both and acquires permits
-        tokio::time::sleep(Duration::from_millis(30)).await;
+            // Yield briefly so server accepts both and acquires permits
+            tokio::time::sleep(Duration::from_millis(30)).await;
 
-        // 3rd connection should hit cap -> 503 or immediate close
-        let res3 = send_raw_http(
-            addr,
-            &format!("GET /api/status HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
-        )
-        .await;
-        assert!(
-            res3.starts_with("HTTP/1.1 503 ") || res3.is_empty(),
-            "expected 503 or clean drop when saturated, got: {res3}"
-        );
+            // 3rd connection should hit cap -> 503 or immediate close
+            let res3 = send_raw_http(
+                addr,
+                &format!("GET /api/status HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(
+                res3.starts_with("HTTP/1.1 503 ") || res3.is_empty(),
+                "expected 503 or clean drop when saturated, got: {res3}"
+            );
 
-        // Now test slowloris absolute deadline: trickle bytes every 80ms (> 250ms total)
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let mut slow = TcpStream::connect(addr).await.unwrap();
-        let start = tokio::time::Instant::now();
-        slow.write_all(b"GET /api/status HTTP/1.1\r\n").await.unwrap();
-        let mut got_timeout = false;
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            if slow.write_all(b"X-Slow: 1\r\n").await.is_err() {
-                got_timeout = true;
-                break;
-            }
-            let mut buf = [0u8; 256];
-            if let Ok(Ok(n)) =
-                tokio::time::timeout(Duration::from_millis(20), slow.read(&mut buf)).await
-            {
-                if n == 0 || String::from_utf8_lossy(&buf[..n]).contains("408 Request Timeout") {
+            // Now test slowloris absolute deadline: trickle bytes every 80ms (> 250ms total)
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let mut slow = TcpStream::connect(addr).await.unwrap();
+            let start = tokio::time::Instant::now();
+            slow.write_all(b"GET /api/status HTTP/1.1\r\n")
+                .await
+                .unwrap();
+            let mut got_timeout = false;
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                if slow.write_all(b"X-Slow: 1\r\n").await.is_err() {
                     got_timeout = true;
                     break;
                 }
+                let mut buf = [0u8; 256];
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(20), slow.read(&mut buf)).await
+                {
+                    if n == 0 || String::from_utf8_lossy(&buf[..n]).contains("408 Request Timeout")
+                    {
+                        got_timeout = true;
+                        break;
+                    }
+                }
             }
-        }
-        assert!(
-            got_timeout && start.elapsed() < Duration::from_secs(2),
-            "slowloris connection was not terminated by absolute deadline"
-        );
+            assert!(
+                got_timeout && start.elapsed() < Duration::from_secs(2),
+                "slowloris connection was not terminated by absolute deadline"
+            );
 
-        drop(s1);
-        drop(s2);
-        handle.abort();
-        let _ = std::fs::remove_dir_all(&temp_dir);
+            drop(s1);
+            drop(s2);
+            handle.abort();
+            let _ = std::fs::remove_dir_all(&temp_dir);
         });
     }
 
@@ -3083,7 +3094,9 @@ mod security_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::sync_channel::<PendingRequest>(8);
-        let stats = Arc::new(std::sync::RwLock::new(wallpaper_core::SystemStats::default()));
+        let stats = Arc::new(std::sync::RwLock::new(
+            wallpaper_core::SystemStats::default(),
+        ));
         let handle = tokio::spawn(async move {
             server_loop_with_listener(listener, tx, stats, state).await;
         });
@@ -3112,7 +3125,10 @@ mod security_tests {
                 "install page must never embed the long-lived API token"
             );
             let marker = "'X-RustWallpaper-Register-Nonce': '";
-            let start = page_resp.find(marker).expect("nonce header missing in page") + marker.len();
+            let start = page_resp
+                .find(marker)
+                .expect("nonce header missing in page")
+                + marker.len();
             let end = start + page_resp[start..].find('\'').unwrap();
             let nonce = &page_resp[start..end];
             assert_eq!(nonce.len(), 32);
@@ -3123,7 +3139,10 @@ mod security_tests {
                 &format!("POST /extension/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
             )
             .await;
-            assert!(unauthed.starts_with("HTTP/1.1 401 Unauthorized"), "{unauthed}");
+            assert!(
+                unauthed.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{unauthed}"
+            );
 
             // The install-page nonce must NOT authenticate other routes
             let wrong_route = send_raw_http(
@@ -3133,7 +3152,10 @@ mod security_tests {
                 ),
             )
             .await;
-            assert!(wrong_route.starts_with("HTTP/1.1 401 Unauthorized"), "{wrong_route}");
+            assert!(
+                wrong_route.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{wrong_route}"
+            );
 
             // Valid nonce on POST /extension/register passes auth (reaches handler, not 401)
             let first_reg = send_raw_http(
@@ -3187,7 +3209,10 @@ mod security_tests {
 
             // Immediate retry during backoff -> 429 Too Many Requests + Retry-After
             let r_throttled = send_raw_http(addr, &bad_req).await;
-            assert!(r_throttled.starts_with("HTTP/1.1 429 Too Many Requests"), "{r_throttled}");
+            assert!(
+                r_throttled.starts_with("HTTP/1.1 429 Too Many Requests"),
+                "{r_throttled}"
+            );
             assert!(r_throttled.contains("Retry-After:"), "{r_throttled}");
 
             // Wait out backoff twice to hit max_failures=3 and invalidate the active pairing code
@@ -3252,10 +3277,19 @@ mod security_tests {
             Duration::ZERO,
         );
 
-        assert!(active_dl.exists(), "guarded download destination was deleted");
+        assert!(
+            active_dl.exists(),
+            "guarded download destination was deleted"
+        );
         assert!(active_part.exists(), "guarded .part sibling was deleted");
-        assert!(active_pack.exists(), "guarded icon pack archive was deleted");
-        assert!(!stale_part.exists(), "unguarded stale .part file should be cleaned");
+        assert!(
+            active_pack.exists(),
+            "guarded icon pack archive was deleted"
+        );
+        assert!(
+            !stale_part.exists(),
+            "unguarded stale .part file should be cleaned"
+        );
         assert_eq!(report.files_removed, 1);
 
         drop(lib);

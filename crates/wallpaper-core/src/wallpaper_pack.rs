@@ -74,21 +74,23 @@ struct Sha256 {
 
 impl Sha256 {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
     ];
 
     fn new() -> Self {
         Self {
             state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
             ],
             buf: [0u8; 64],
             buf_len: 0,
@@ -104,7 +106,10 @@ impl Sha256 {
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
         }
 
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
@@ -141,7 +146,9 @@ impl Sha256 {
     }
 
     fn update(&mut self, data: &[u8]) {
-        self.total_bits = self.total_bits.wrapping_add((data.len() as u64).wrapping_mul(8));
+        self.total_bits = self
+            .total_bits
+            .wrapping_add((data.len() as u64).wrapping_mul(8));
         let mut offset = 0;
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
@@ -212,26 +219,52 @@ impl StreamingZipWriter {
         })
     }
 
-    pub(crate) fn write_deflated_entry<R: Read>(&mut self, name: &str, mut reader: R) -> Result<String, String> {
+    pub(crate) fn write_deflated_entry<R: Read>(
+        &mut self,
+        name: &str,
+        mut reader: R,
+    ) -> Result<String, String> {
         let name_bytes = name.as_bytes();
-        let name_len = u16::try_from(name_bytes.len())
-            .map_err(|_| format!("Entry name too long: {name}"))?;
+        let name_len =
+            u16::try_from(name_bytes.len()).map_err(|_| format!("Entry name too long: {name}"))?;
         let local_offset_u64 = self.out.stream_position().map_err(|e| e.to_string())?;
         let local_offset = u32::try_from(local_offset_u64)
             .map_err(|_| "Pack exceeds 4 GiB ZIP limit".to_string())?;
 
         // Local file header (30 bytes + name); crc & sizes patched after streaming.
-        self.out.write_all(&0x0403_4B50u32.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&20u16.to_le_bytes()).map_err(|e| e.to_string())?; // version needed
-        self.out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?; // flags
-        self.out.write_all(&8u16.to_le_bytes()).map_err(|e| e.to_string())?; // method: deflate
-        self.out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?; // mod time
-        self.out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?; // mod date
-        self.out.write_all(&0u32.to_le_bytes()).map_err(|e| e.to_string())?; // crc placeholder
-        self.out.write_all(&0u32.to_le_bytes()).map_err(|e| e.to_string())?; // comp size placeholder
-        self.out.write_all(&0u32.to_le_bytes()).map_err(|e| e.to_string())?; // uncomp size placeholder
-        self.out.write_all(&name_len.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?; // extra len
+        self.out
+            .write_all(&0x0403_4B50u32.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&20u16.to_le_bytes())
+            .map_err(|e| e.to_string())?; // version needed
+        self.out
+            .write_all(&0u16.to_le_bytes())
+            .map_err(|e| e.to_string())?; // flags
+        self.out
+            .write_all(&8u16.to_le_bytes())
+            .map_err(|e| e.to_string())?; // method: deflate
+        self.out
+            .write_all(&0u16.to_le_bytes())
+            .map_err(|e| e.to_string())?; // mod time
+        self.out
+            .write_all(&0u16.to_le_bytes())
+            .map_err(|e| e.to_string())?; // mod date
+        self.out
+            .write_all(&0u32.to_le_bytes())
+            .map_err(|e| e.to_string())?; // crc placeholder
+        self.out
+            .write_all(&0u32.to_le_bytes())
+            .map_err(|e| e.to_string())?; // comp size placeholder
+        self.out
+            .write_all(&0u32.to_le_bytes())
+            .map_err(|e| e.to_string())?; // uncomp size placeholder
+        self.out
+            .write_all(&name_len.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&0u16.to_le_bytes())
+            .map_err(|e| e.to_string())?; // extra len
         self.out.write_all(name_bytes).map_err(|e| e.to_string())?;
 
         let data_start = self.out.stream_position().map_err(|e| e.to_string())?;
@@ -278,15 +311,22 @@ impl StreamingZipWriter {
         out_ref
             .seek(SeekFrom::Start(local_offset_u64 + 14))
             .map_err(|e| e.to_string())?;
-        out_ref.write_all(&crc_val.to_le_bytes()).map_err(|e| e.to_string())?;
-        out_ref.write_all(&comp_size.to_le_bytes()).map_err(|e| e.to_string())?;
-        out_ref.write_all(&uncomp_size.to_le_bytes()).map_err(|e| e.to_string())?;
+        out_ref
+            .write_all(&crc_val.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        out_ref
+            .write_all(&comp_size.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        out_ref
+            .write_all(&uncomp_size.to_le_bytes())
+            .map_err(|e| e.to_string())?;
         out_ref
             .seek(SeekFrom::Start(data_end))
             .map_err(|e| e.to_string())?;
 
         // Central directory header (46 bytes + name)
-        self.central_dir.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        self.central_dir
+            .extend_from_slice(&0x0201_4B50u32.to_le_bytes());
         self.central_dir.extend_from_slice(&20u16.to_le_bytes()); // version made by
         self.central_dir.extend_from_slice(&20u16.to_le_bytes()); // version needed
         self.central_dir.extend_from_slice(&0u16.to_le_bytes()); // flags
@@ -295,14 +335,16 @@ impl StreamingZipWriter {
         self.central_dir.extend_from_slice(&0u16.to_le_bytes()); // mod date
         self.central_dir.extend_from_slice(&crc_val.to_le_bytes());
         self.central_dir.extend_from_slice(&comp_size.to_le_bytes());
-        self.central_dir.extend_from_slice(&uncomp_size.to_le_bytes());
+        self.central_dir
+            .extend_from_slice(&uncomp_size.to_le_bytes());
         self.central_dir.extend_from_slice(&name_len.to_le_bytes());
         self.central_dir.extend_from_slice(&0u16.to_le_bytes()); // extra len
         self.central_dir.extend_from_slice(&0u16.to_le_bytes()); // comment len
         self.central_dir.extend_from_slice(&0u16.to_le_bytes()); // disk start
         self.central_dir.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
         self.central_dir.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-        self.central_dir.extend_from_slice(&local_offset.to_le_bytes());
+        self.central_dir
+            .extend_from_slice(&local_offset.to_le_bytes());
         self.central_dir.extend_from_slice(name_bytes);
 
         self.entry_count = self
@@ -315,20 +357,38 @@ impl StreamingZipWriter {
 
     pub(crate) fn finish(mut self) -> Result<u64, String> {
         let cd_offset_u64 = self.out.stream_position().map_err(|e| e.to_string())?;
-        let cd_offset = u32::try_from(cd_offset_u64)
-            .map_err(|_| "Pack exceeds 4 GiB ZIP limit".to_string())?;
+        let cd_offset =
+            u32::try_from(cd_offset_u64).map_err(|_| "Pack exceeds 4 GiB ZIP limit".to_string())?;
         let cd_size = u32::try_from(self.central_dir.len())
             .map_err(|_| "Central directory exceeds 4 GiB".to_string())?;
 
-        self.out.write_all(&self.central_dir).map_err(|e| e.to_string())?;
-        self.out.write_all(&0x0605_4B50u32.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&self.entry_count.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&self.entry_count.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&cd_size.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&cd_offset.to_le_bytes()).map_err(|e| e.to_string())?;
-        self.out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&self.central_dir)
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&0x0605_4B50u32.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&0u16.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&0u16.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&self.entry_count.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&self.entry_count.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&cd_size.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&cd_offset.to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        self.out
+            .write_all(&0u16.to_le_bytes())
+            .map_err(|e| e.to_string())?;
         self.out.flush().map_err(|e| e.to_string())?;
 
         let total_len = self.out.metadata().map(|m| m.len()).unwrap_or(0);
@@ -385,8 +445,8 @@ pub fn export_wallpaper_pack(
     let mut writer = StreamingZipWriter::create(dest_zip)?;
     let mut sha256_entries = BTreeMap::new();
     for (name, path) in &file_entries {
-        let file = File::open(path)
-            .map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
+        let file =
+            File::open(path).map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
         let digest = writer.write_deflated_entry(name, file)?;
         sha256_entries.insert(name.clone(), digest);
     }
@@ -458,8 +518,10 @@ pub fn read_pack_manifest_from_zip(zip_path: &Path) -> Option<WallpaperPackManif
             file.read_exact(&mut lh).ok()?;
             let lh_name_len = u16::from_le_bytes(lh[26..28].try_into().ok()?) as u64;
             let lh_extra_len = u16::from_le_bytes(lh[28..30].try_into().ok()?) as u64;
-            file.seek(SeekFrom::Start(local_offset + 30 + lh_name_len + lh_extra_len))
-                .ok()?;
+            file.seek(SeekFrom::Start(
+                local_offset + 30 + lh_name_len + lh_extra_len,
+            ))
+            .ok()?;
             let mut raw = vec![0u8; comp_size.min(MAX_PACK_ENTRY_BYTES as usize)];
             file.read_exact(&mut raw).ok()?;
             let json_bytes = if method == 0 {
@@ -643,12 +705,9 @@ pub fn extract_wallpaper_pack(
         .ok_or_else(|| "Archive does not contain a valid rwpack.json manifest".to_string())?;
     verify_pack_checksums(zip_path, &manifest.sha256_entries)?;
 
-    let extracted = crate::zip_wallpaper::extract_wallpaper_from_zip(
-        zip_path,
-        dest_dir,
-        Some(&manifest.title),
-    )
-    .map_err(|e| format!("Failed to extract pack: {e}"))?;
+    let extracted =
+        crate::zip_wallpaper::extract_wallpaper_from_zip(zip_path, dest_dir, Some(&manifest.title))
+            .map_err(|e| format!("Failed to extract pack: {e}"))?;
 
     // Prefer manifest.entry_file if present inside dest_dir and safe.
     if let Some(rel) = Path::new(&manifest.entry_file).file_name() {
@@ -719,7 +778,10 @@ mod tests {
         let pack_zip = root.join("deflate.rwpack.zip");
         let zip_size = export_wallpaper_pack(&wp, None, &pack_zip).unwrap();
         // Deflate should compress 128 KiB of 'A' down to a tiny fraction.
-        assert!(zip_size < 16 * 1024, "expected compressed zip < 16 KiB, got {zip_size}");
+        assert!(
+            zip_size < 16 * 1024,
+            "expected compressed zip < 16 KiB, got {zip_size}"
+        );
 
         let extract_dir = root.join("extracted");
         let (media_path, manifest) = extract_wallpaper_pack(&pack_zip, &extract_dir).unwrap();

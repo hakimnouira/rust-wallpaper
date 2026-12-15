@@ -167,10 +167,7 @@ impl DesktopApp {
                         if browser.registered {
                             ui.colored_label(success_color(&self.theme), "Registered");
                         } else {
-                            ui.colored_label(
-                                warning_color(&self.theme),
-                                "Not registered",
-                            );
+                            ui.colored_label(warning_color(&self.theme), "Not registered");
                         }
                     });
                 }
@@ -394,10 +391,7 @@ impl DesktopApp {
                             .unwrap_or("Package Ready");
                         ui.colored_label(success_color(&self.theme), format!("● {name}"));
                     } else {
-                        ui.colored_label(
-                            warning_color(&self.theme),
-                            "● CWS ZIP not found",
-                        );
+                        ui.colored_label(warning_color(&self.theme), "● CWS ZIP not found");
                     }
                 });
             });
@@ -469,15 +463,9 @@ impl DesktopApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if snapshot.connected {
-                        ui.colored_label(
-                            success_color(&self.theme),
-                            "● Daemon Connected",
-                        );
+                        ui.colored_label(success_color(&self.theme), "● Daemon Connected");
                     } else {
-                        ui.colored_label(
-                            danger_color(&self.theme),
-                            "● Daemon Disconnected",
-                        );
+                        ui.colored_label(danger_color(&self.theme), "● Daemon Disconnected");
                     }
                 });
             });

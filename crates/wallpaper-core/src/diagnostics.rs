@@ -98,7 +98,18 @@ fn redact_windows_user_paths(input: &str) -> String {
             while j < bytes.len()
                 && !matches!(
                     bytes[j],
-                    b'\\' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b',' | b';' | b')' | b']'
+                    b'\\'
+                        | b'/'
+                        | b' '
+                        | b'\t'
+                        | b'\r'
+                        | b'\n'
+                        | b'"'
+                        | b'\''
+                        | b','
+                        | b';'
+                        | b')'
+                        | b']'
                 )
             {
                 j += 1;
@@ -210,7 +221,8 @@ fn redact_key_value_secrets(input: &str) -> String {
         if i == 0 || !bytes[i - 1].is_ascii_alphanumeric() {
             for &key in KEYS {
                 let klen = key.len();
-                if i + klen <= bytes.len() && bytes[i..i + klen].eq_ignore_ascii_case(key.as_bytes())
+                if i + klen <= bytes.len()
+                    && bytes[i..i + klen].eq_ignore_ascii_case(key.as_bytes())
                 {
                     matched_key_len = Some(klen);
                     break;
@@ -414,12 +426,27 @@ mod tests {
 
         let clean = sanitize_diagnostic_text(raw);
         assert!(!clean.contains("AliceSmith"), "leaked username: {clean}");
-        assert!(!clean.contains("Bob"), "leaked forward-slash username: {clean}");
-        assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"), "leaked auth header: {clean}");
-        assert!(!clean.contains("super-secret-key-999"), "leaked api key: {clean}");
-        assert!(!clean.contains("tok_abc123"), "leaked bearer token: {clean}");
+        assert!(
+            !clean.contains("Bob"),
+            "leaked forward-slash username: {clean}"
+        );
+        assert!(
+            !clean.contains("eyJhbGciOiJIUzI1NiJ9"),
+            "leaked auth header: {clean}"
+        );
+        assert!(
+            !clean.contains("super-secret-key-999"),
+            "leaked api key: {clean}"
+        );
+        assert!(
+            !clean.contains("tok_abc123"),
+            "leaked bearer token: {clean}"
+        );
         assert!(!clean.contains("849201"), "leaked pairing code: {clean}");
-        assert!(!clean.contains("777-888"), "leaked json pairing code: {clean}");
+        assert!(
+            !clean.contains("777-888"),
+            "leaked json pairing code: {clean}"
+        );
         assert!(clean.contains(r"C:\Users\<REDACTED_USER>\Videos\cyber.mp4"));
         assert!(clean.contains("Normal telemetry: 60fps 1920x1080"));
     }

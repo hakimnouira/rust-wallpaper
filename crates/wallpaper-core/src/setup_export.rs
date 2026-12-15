@@ -188,7 +188,10 @@ mod tests {
         };
 
         let json = serde_json::to_string_pretty(&backup).unwrap();
-        assert!(!json.contains("C:\\Users\\alice"), "leaked machine path: {json}");
+        assert!(
+            !json.contains("C:\\Users\\alice"),
+            "leaked machine path: {json}"
+        );
         assert!(!json.contains("api_token"));
 
         let parsed: SetupBackup = serde_json::from_str(&json).unwrap();

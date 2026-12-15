@@ -1078,14 +1078,7 @@ mod tests {
         assert!(matches!(res, Err(ZipExtractError::UnsafePath(_))));
 
         // Windows reparse point (0x0400)
-        let bytes_win = build_custom_zip(&[(
-            "win_link.mp4",
-            b"target",
-            false,
-            None,
-            20,
-            0x0400,
-        )]);
+        let bytes_win = build_custom_zip(&[("win_link.mp4", b"target", false, None, 20, 0x0400)]);
         fs::write(&zip_path, bytes_win).unwrap();
         let res_win = extract_wallpaper_from_zip(&zip_path, &out_root, None);
         assert!(matches!(res_win, Err(ZipExtractError::UnsafePath(_))));
@@ -1107,8 +1100,10 @@ mod tests {
 
         // Excessive entry count (> MAX_ENTRIES = 10_000)
         let names: Vec<String> = (0..10_005).map(|i| format!("f{i}.txt")).collect();
-        let entries: Vec<(&str, &[u8], bool)> =
-            names.iter().map(|n| (n.as_str(), b"a" as &[u8], false)).collect();
+        let entries: Vec<(&str, &[u8], bool)> = names
+            .iter()
+            .map(|n| (n.as_str(), b"a" as &[u8], false))
+            .collect();
         let zip_many = root.join("many.zip");
         fs::write(&zip_many, build_test_zip(&entries)).unwrap();
         let res_many = extract_wallpaper_from_zip(&zip_many, &out_root, None);
@@ -1124,14 +1119,7 @@ mod tests {
 
         // Claim uncompressed_size = 10 bytes in Central Directory, actual deflated payload = 4096 bytes
         let payload = vec![b'A'; 4096];
-        let bytes = build_custom_zip(&[(
-            "bomb.mp4",
-            &payload,
-            true,
-            Some(10),
-            20,
-            0,
-        )]);
+        let bytes = build_custom_zip(&[("bomb.mp4", &payload, true, Some(10), 20, 0)]);
         fs::write(&zip_path, bytes).unwrap();
 
         let mut file = File::open(&zip_path).unwrap();

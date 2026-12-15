@@ -267,11 +267,8 @@ impl DesktopApp {
                 } else {
                     let (dot_rect, _) =
                         ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        dot_rect.center(),
-                        3.5,
-                        success_color(&self.theme),
-                    );
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.5, success_color(&self.theme));
                     ui.small("Desktop AC Power · Unthrottled");
                 }
 

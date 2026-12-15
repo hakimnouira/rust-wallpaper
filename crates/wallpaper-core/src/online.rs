@@ -481,7 +481,10 @@ where
     })
 }
 
-fn validate_and_resolve_url(input: &str, allow_local: bool) -> Result<ValidatedTarget, OnlineError> {
+fn validate_and_resolve_url(
+    input: &str,
+    allow_local: bool,
+) -> Result<ValidatedTarget, OnlineError> {
     validate_remote_url_with_resolver(input, allow_local, system_dns_resolve)
 }
 
@@ -523,7 +526,8 @@ fn is_public_ip(ip: IpAddr) -> bool {
         IpAddr::V6(ip) => {
             let segs = ip.segments();
             let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
-            let is_ipv4_compatible = segs[0..6] == [0; 6] && !ip.is_loopback() && !ip.is_unspecified();
+            let is_ipv4_compatible =
+                segs[0..6] == [0; 6] && !ip.is_loopback() && !ip.is_unspecified();
             let v4_compat_blocked = is_ipv4_compatible
                 && !is_public_ip(IpAddr::V4(Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
@@ -2068,10 +2072,7 @@ struct CurlDownloadOptions<'a> {
     allow_local: bool,
 }
 
-fn download_via_curl<F>(
-    opts: &CurlDownloadOptions<'_>,
-    mut progress: F,
-) -> Result<u64, OnlineError>
+fn download_via_curl<F>(opts: &CurlDownloadOptions<'_>, mut progress: F) -> Result<u64, OnlineError>
 where
     F: FnMut(u64, Option<u64>),
 {
@@ -2160,9 +2161,8 @@ where
                         OnlineError::Network("Download failed: missing HTTP status".into())
                     })?;
                 if (300..400).contains(&http_status) {
-                    let location = location_opt.ok_or_else(|| {
-                        OnlineError::Network("Redirect missing Location".into())
-                    })?;
+                    let location = location_opt
+                        .ok_or_else(|| OnlineError::Network("Redirect missing Location".into()))?;
                     let next_url = target
                         .url
                         .join(&location)

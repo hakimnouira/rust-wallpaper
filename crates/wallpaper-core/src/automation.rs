@@ -160,7 +160,9 @@ impl AutomationEngine {
                 self.active_state.insert(rule.id.clone(), false);
                 continue;
             }
-            let currently_matches = rule.trigger.matches(local_hour, on_battery, foreground_process);
+            let currently_matches =
+                rule.trigger
+                    .matches(local_hour, on_battery, foreground_process);
             let was_active = self.active_state.get(&rule.id).copied().unwrap_or(false);
             self.active_state.insert(rule.id.clone(), currently_matches);
 
@@ -250,14 +252,24 @@ mod tests {
         assert!(fired.explanation.contains("24 FPS"));
 
         // Staying on battery does not re-fire
-        assert!(engine.evaluate(&rules, 14, true, "", t0 + Duration::from_secs(5)).is_none());
+        assert!(engine
+            .evaluate(&rules, 14, true, "", t0 + Duration::from_secs(5))
+            .is_none());
 
         // Flapping off then back on within 60s cooldown is suppressed
-        assert!(engine.evaluate(&rules, 14, false, "", t0 + Duration::from_secs(10)).is_none());
-        assert!(engine.evaluate(&rules, 14, true, "", t0 + Duration::from_secs(20)).is_none());
+        assert!(engine
+            .evaluate(&rules, 14, false, "", t0 + Duration::from_secs(10))
+            .is_none());
+        assert!(engine
+            .evaluate(&rules, 14, true, "", t0 + Duration::from_secs(20))
+            .is_none());
 
         // Flapping off then back on after cooldown fires again
-        assert!(engine.evaluate(&rules, 14, false, "", t0 + Duration::from_secs(70)).is_none());
-        assert!(engine.evaluate(&rules, 14, true, "", t0 + Duration::from_secs(80)).is_some());
+        assert!(engine
+            .evaluate(&rules, 14, false, "", t0 + Duration::from_secs(70))
+            .is_none());
+        assert!(engine
+            .evaluate(&rules, 14, true, "", t0 + Duration::from_secs(80))
+            .is_some());
     }
 }

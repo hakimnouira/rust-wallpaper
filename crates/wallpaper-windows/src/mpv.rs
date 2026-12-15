@@ -667,7 +667,10 @@ impl MpvPlayer {
         if let Some(cache_mb) = launch_cfg.config.ram_budget_mb {
             if cache_mb > 0 {
                 cmd_args.push(format!("--demuxer-max-bytes={cache_mb}M"));
-                cmd_args.push(format!("--demuxer-max-back-bytes={}M", (cache_mb / 2).max(4)));
+                cmd_args.push(format!(
+                    "--demuxer-max-back-bytes={}M",
+                    (cache_mb / 2).max(4)
+                ));
             }
         }
 

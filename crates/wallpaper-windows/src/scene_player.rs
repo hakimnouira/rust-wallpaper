@@ -130,7 +130,9 @@ impl SceneRuntimeControl {
     }
 
     pub fn measured_fps(&self) -> Option<f32> {
-        let raw = self.measured_fps_x100.load(std::sync::atomic::Ordering::Relaxed);
+        let raw = self
+            .measured_fps_x100
+            .load(std::sync::atomic::Ordering::Relaxed);
         if raw == 0 {
             None
         } else {

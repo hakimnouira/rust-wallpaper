@@ -4,9 +4,11 @@ impl DesktopApp {
     pub(super) fn render_monitors(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.heading("Monitor manager");
         ui.label(
-            egui::RichText::new("Each display is controlled through the daemon's runtime supervisor.")
-                .small()
-                .color(secondary_text(&self.theme)),
+            egui::RichText::new(
+                "Each display is controlled through the daemon's runtime supervisor.",
+            )
+            .small()
+            .color(secondary_text(&self.theme)),
         );
         ui.add_space(10.0);
         if snapshot.monitors.is_empty() {

@@ -31,28 +31,19 @@ pub use adaptive::{AdaptiveDecision, AdaptiveInput, AdaptiveResourceController};
 pub use automation::{
     AutomationAction, AutomationEngine, AutomationRule, AutomationTrigger, FiredAutomationRule,
 };
+pub use diagnostics::{export_diagnostics_bundle, sanitize_diagnostic_text, DiagnosticsReport};
 pub use filter::{
     AspectRatioFilter, CodecFilter, LibraryQuery, ResolutionFilter, SortDirection, SortKey,
     StatusFilter, WallpaperKindFilter,
-};
-pub use import_preview::{inspect_import_candidate, ImportPreview};
-pub use diagnostics::{
-    export_diagnostics_bundle, sanitize_diagnostic_text, DiagnosticsReport,
-};
-pub use layout_profiles::{
-    compute_topology_signature, find_matching_profile, MonitorLayoutProfile,
-};
-pub use palette::{color_distance, extract_palette_from_image, WallpaperPalette};
-pub use recommendations::{recommend_wallpapers, WallpaperRecommendation};
-pub use scene_creator::{create_custom_scene_bundle, SceneCreatorSpec, ScenePattern};
-pub use setup_export::{
-    match_portable_wallpaper, portable_filename, to_portable_playlists, PortableMonitorAssignment,
-    PortablePlaylist, SetupBackup, SETUP_BACKUP_SCHEMA_VERSION,
 };
 pub use icon_packs::{
     delete_imported_icon_pack, import_icon_pack_archive, is_icon_pack_archive_ext,
     list_imported_icon_packs, match_icon_for_name, IconPackImportError, ImportedIconEntry,
     ImportedIconPack,
+};
+pub use import_preview::{inspect_import_candidate, ImportPreview};
+pub use layout_profiles::{
+    compute_topology_signature, find_matching_profile, MonitorLayoutProfile,
 };
 pub use library::{LibraryError, WallpaperLibrary};
 pub use online::{
@@ -63,26 +54,33 @@ pub use online::{
     resolve_web_media_info_with_policy, search_wallhaven, LiveStream, OnlineError, OnlineWallpaper,
     ResolvedWebMedia,
 };
+pub use palette::{color_distance, extract_palette_from_image, WallpaperPalette};
+pub use recommendations::{recommend_wallpapers, WallpaperRecommendation};
+pub use scene_creator::{create_custom_scene_bundle, SceneCreatorSpec, ScenePattern};
 pub use scene_pkg::{
     classify_text_binding, compile_scene_pkg, is_scene_pkg_file, CompiledAudio, CompiledEffect,
     CompiledFont, CompiledObject, CompiledParticle, CompiledScene, CompiledSceneBundle,
     ScenePkgError, SceneUserSettings,
 };
 use serde::{Deserialize, Serialize};
+pub use setup_export::{
+    match_portable_wallpaper, portable_filename, to_portable_playlists, PortableMonitorAssignment,
+    PortablePlaylist, SetupBackup, SETUP_BACKUP_SCHEMA_VERSION,
+};
 use std::fmt;
 use std::str::FromStr;
 pub use storage_cleanup::{inspect_and_clean_storage, StorageCleanupReport};
 pub use telemetry::{DriveUsage, MediaNowPlaying, SystemStats, TelemetrySampler, WeatherStats};
+use thiserror::Error;
 pub use updater::{
     check_github_release, download_update_asset, is_allowed_update_url, is_newer_version,
     parse_github_release_json, ReleaseInfo, UpdateCheckResult, DEFAULT_GITHUB_REPO,
 };
+use uuid::Uuid;
 pub use wallpaper_pack::{
     export_wallpaper_pack, extract_wallpaper_pack, read_pack_manifest_from_zip,
     WallpaperPackManifest,
 };
-use thiserror::Error;
-use uuid::Uuid;
 pub use widgets::{
     default_mac_dock_items, ensure_widget_file, get_builtin_widgets, AppGroupWidgetConfig,
     AppShortcutEntry, DesktopWidgetConfig, DesktopWidgetKind, InteractiveWidget, MacDockConfig,
@@ -321,10 +319,7 @@ impl PlaybackConfig {
             return false;
         }
         self.mute_when_apps.iter().any(|app| {
-            let norm = app
-                .trim()
-                .trim_end_matches(".exe")
-                .trim_end_matches(".EXE");
+            let norm = app.trim().trim_end_matches(".exe").trim_end_matches(".EXE");
             !norm.is_empty() && norm.eq_ignore_ascii_case(fg)
         })
     }

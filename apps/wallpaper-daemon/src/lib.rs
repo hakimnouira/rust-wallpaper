@@ -695,7 +695,11 @@ pub fn run_daemon_with_options(
                         };
                         let ext_perf = ipc_commands::load_extended_performance_settings(&library);
                         let (fps_k, scale_k, qual_k, cache_k) =
-                            ipc_commands::comparison_profile_knobs(active_profile, cmp.mode, ext_perf);
+                            ipc_commands::comparison_profile_knobs(
+                                active_profile,
+                                cmp.mode,
+                                ext_perf,
+                            );
                         let start_t = Instant::now();
                         if let Ok(Some(wp)) = library.get(cmp.wallpaper_id) {
                             let mut cfg = wp.config.clone();
@@ -715,21 +719,22 @@ pub fn run_daemon_with_options(
                         manager.apply_player_performance(&cmp.device, fps_k, scale_k, cache_k);
                         let startup_ms = start_t.elapsed().as_millis() as u64;
                         cmp.current.begin_repeat(startup_ms, now);
-                        daemon_cache.last_comparison = Some(wallpaper_protocol::ProfileComparisonResult {
-                            wallpaper_id: cmp.wallpaper_id,
-                            monitor: cmp.device.clone(),
-                            profile_a: cmp.sample_a.clone(),
-                            profile_b: None,
-                            in_progress: true,
-                            status_text: format!(
-                                "Measuring {:?} ({}/2, pass {}/{})…",
-                                active_profile,
-                                cmp.phase + 1,
-                                cmp.current_repeat,
-                                cmp.repeats
-                            ),
-                            mode: cmp.mode,
-                        });
+                        daemon_cache.last_comparison =
+                            Some(wallpaper_protocol::ProfileComparisonResult {
+                                wallpaper_id: cmp.wallpaper_id,
+                                monitor: cmp.device.clone(),
+                                profile_a: cmp.sample_a.clone(),
+                                profile_b: None,
+                                in_progress: true,
+                                status_text: format!(
+                                    "Measuring {:?} ({}/2, pass {}/{})…",
+                                    active_profile,
+                                    cmp.phase + 1,
+                                    cmp.current_repeat,
+                                    cmp.repeats
+                                ),
+                                mode: cmp.mode,
+                            });
                         daemon_cache.active_comparison = Some(cmp);
                     } else {
                         let finished = cmp.current.finish(cmp.duration_secs, cmp.repeats);
@@ -738,9 +743,14 @@ pub fn run_daemon_with_options(
                             cmp.phase = 1;
                             cmp.current_repeat = 1;
                             runtime.runtime.set_profile(cmp.profile_b);
-                            let ext_perf = ipc_commands::load_extended_performance_settings(&library);
+                            let ext_perf =
+                                ipc_commands::load_extended_performance_settings(&library);
                             let (fps_b, scale_b, qual_b, cache_b) =
-                                ipc_commands::comparison_profile_knobs(cmp.profile_b, cmp.mode, ext_perf);
+                                ipc_commands::comparison_profile_knobs(
+                                    cmp.profile_b,
+                                    cmp.mode,
+                                    ext_perf,
+                                );
                             let start_t = Instant::now();
                             if let Ok(Some(wp)) = library.get(cmp.wallpaper_id) {
                                 let mut cfg = wp.config.clone();
@@ -765,26 +775,28 @@ pub fn run_daemon_with_options(
                                 cmp.warmup_secs,
                                 now,
                             );
-                            daemon_cache.last_comparison = Some(wallpaper_protocol::ProfileComparisonResult {
-                                wallpaper_id: cmp.wallpaper_id,
-                                monitor: cmp.device.clone(),
-                                profile_a: cmp.sample_a.clone(),
-                                profile_b: None,
-                                in_progress: true,
-                                status_text: format!(
-                                    "Measuring {:?} (2/2, pass 1/{}, {}s warmup + {}s)…",
-                                    cmp.profile_b,
-                                    cmp.repeats,
-                                    cmp.warmup_secs,
-                                    cmp.duration_secs - cmp.warmup_secs
-                                ),
-                                mode: cmp.mode,
-                            });
+                            daemon_cache.last_comparison =
+                                Some(wallpaper_protocol::ProfileComparisonResult {
+                                    wallpaper_id: cmp.wallpaper_id,
+                                    monitor: cmp.device.clone(),
+                                    profile_a: cmp.sample_a.clone(),
+                                    profile_b: None,
+                                    in_progress: true,
+                                    status_text: format!(
+                                        "Measuring {:?} (2/2, pass 1/{}, {}s warmup + {}s)…",
+                                        cmp.profile_b,
+                                        cmp.repeats,
+                                        cmp.warmup_secs,
+                                        cmp.duration_secs - cmp.warmup_secs
+                                    ),
+                                    mode: cmp.mode,
+                                });
                             daemon_cache.active_comparison = Some(cmp);
                         } else {
                             // Restore original profile & settings and stop profiling completely
                             runtime.runtime.set_profile(cmp.original_profile);
-                            let ext_perf = ipc_commands::load_extended_performance_settings(&library);
+                            let ext_perf =
+                                ipc_commands::load_extended_performance_settings(&library);
                             let restore_scale = ipc_commands::effective_scene_render_scale(
                                 cmp.original_profile,
                                 ext_perf.scene_render_scale,
@@ -811,15 +823,16 @@ pub fn run_daemon_with_options(
                                 restore_scale,
                                 ext_perf.ram_budget_mb,
                             );
-                            daemon_cache.last_comparison = Some(wallpaper_protocol::ProfileComparisonResult {
-                                wallpaper_id: cmp.wallpaper_id,
-                                monitor: cmp.device.clone(),
-                                profile_a: cmp.sample_a.clone(),
-                                profile_b: Some(finished),
-                                in_progress: false,
-                                status_text: "Comparison complete (profiling stopped).".into(),
-                                mode: cmp.mode,
-                            });
+                            daemon_cache.last_comparison =
+                                Some(wallpaper_protocol::ProfileComparisonResult {
+                                    wallpaper_id: cmp.wallpaper_id,
+                                    monitor: cmp.device.clone(),
+                                    profile_a: cmp.sample_a.clone(),
+                                    profile_b: Some(finished),
+                                    in_progress: false,
+                                    status_text: "Comparison complete (profiling stopped).".into(),
+                                    mode: cmp.mode,
+                                });
                             // active_comparison intentionally stays None
                         }
                     }
@@ -840,11 +853,12 @@ pub fn run_daemon_with_options(
                     ext_perf.scene_render_scale,
                     ext_perf.quality,
                 );
-                let base_fps = if profile == PerformanceProfile::Eco && ext_perf.target_fps.is_none() {
-                    Some(30)
-                } else {
-                    ext_perf.target_fps
-                };
+                let base_fps =
+                    if profile == PerformanceProfile::Eco && ext_perf.target_fps.is_none() {
+                        Some(30)
+                    } else {
+                        ext_perf.target_fps
+                    };
 
                 let usages = manager.player_ram_usages();
                 let total_player_ram_mb: u64 =
@@ -871,7 +885,9 @@ pub fn run_daemon_with_options(
                         let scale = manager.get_player_render_scale(dev).unwrap_or(base_scale);
                         let fb = manager
                             .get_player_surface_size(dev)
-                            .map(|(w, h)| wallpaper_core::estimate_framebuffer_bytes(w, h, scale, is_scene))
+                            .map(|(w, h)| {
+                                wallpaper_core::estimate_framebuffer_bytes(w, h, scale, is_scene)
+                            })
                             .unwrap_or(0);
                         tex.saturating_add(fb)
                     })
@@ -952,7 +968,12 @@ pub fn run_daemon_with_options(
                             } else {
                                 base_scale
                             };
-                            manager.apply_player_performance(dev, base_fps, eff_scale, per_dev_cache);
+                            manager.apply_player_performance(
+                                dev,
+                                base_fps,
+                                eff_scale,
+                                per_dev_cache,
+                            );
                             min_eff_scale = min_eff_scale.min(eff_scale);
                             if gpu_over_budget {
                                 any_throttled = true;
@@ -990,7 +1011,12 @@ pub fn run_daemon_with_options(
                                 .iter()
                                 .find(|(d, _)| d == dev)
                                 .and_then(|(_, b)| *b);
-                            manager.apply_player_performance(dev, base_fps, base_scale, per_dev_cache);
+                            manager.apply_player_performance(
+                                dev,
+                                base_fps,
+                                base_scale,
+                                per_dev_cache,
+                            );
                         }
                     }
                     daemon_cache.adaptive_per_monitor.clear();
@@ -1163,7 +1189,8 @@ pub fn run_daemon_with_options(
                     match fired.action {
                         wallpaper_core::AutomationAction::SetProfile { profile } => {
                             runtime.runtime.set_profile(profile);
-                            let ext_perf = ipc_commands::load_extended_performance_settings(&library);
+                            let ext_perf =
+                                ipc_commands::load_extended_performance_settings(&library);
                             let scale = ipc_commands::effective_scene_render_scale(
                                 profile,
                                 ext_perf.scene_render_scale,
@@ -1200,7 +1227,9 @@ pub fn run_daemon_with_options(
                                                 let _ = runtime.assign_user(
                                                     &dev,
                                                     Assignment {
-                                                        video_path: PathBuf::from(&wp.metadata.source),
+                                                        video_path: PathBuf::from(
+                                                            &wp.metadata.source,
+                                                        ),
                                                         config: wp.config.clone(),
                                                     },
                                                     &mut manager,
@@ -1232,7 +1261,8 @@ pub fn run_daemon_with_options(
                                     .source
                                     .eq_ignore_ascii_case(&src.to_string_lossy())
                             }) {
-                                if wp.config.mute_on_battery || !wp.config.mute_when_apps.is_empty() {
+                                if wp.config.mute_on_battery || !wp.config.mute_when_apps.is_empty()
+                                {
                                     let want_mute = wp
                                         .config
                                         .effective_muted(on_battery, &last_foreground_process);
