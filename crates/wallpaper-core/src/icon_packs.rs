@@ -166,10 +166,7 @@ fn is_unsafe_zip_attrs(version_made_by: u16, external_attrs: u32) -> bool {
             return true;
         }
     }
-    if (creator == 0 || creator == 10 || creator == 14) && (external_attrs & 0x0400) != 0 {
-        return true;
-    }
-    false
+    (creator == 0 || creator == 10 || creator == 14) && (external_attrs & 0x0400) != 0
 }
 
 #[derive(Debug, Clone)]

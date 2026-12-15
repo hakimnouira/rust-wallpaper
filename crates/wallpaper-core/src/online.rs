@@ -693,10 +693,9 @@ fn split_curl_headers_and_body(stdout: &[u8]) -> Option<(&[u8], &[u8])> {
         let rest = &stdout[offset..];
         let (sep_pos, sep_len) = if let Some(p) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
             (p, 4)
-        } else if let Some(p) = rest.windows(2).position(|w| w == b"\n\n") {
-            (p, 2)
         } else {
-            return None;
+            let p = rest.windows(2).position(|w| w == b"\n\n")?;
+            (p, 2)
         };
         let hdr_end = offset + sep_pos;
         let body_start = hdr_end + sep_len;

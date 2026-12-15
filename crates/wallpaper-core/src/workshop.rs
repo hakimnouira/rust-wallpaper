@@ -951,10 +951,9 @@ fn parse_unstructured_directory(dir: &Path) -> Option<WorkshopItem> {
         (v, "video".to_string(), true)
     } else if let Some(w) = find_first_web_entry(dir) {
         (w, "web".to_string(), false)
-    } else if let Some(i) = find_first_image(dir) {
-        (i, "image".to_string(), false)
     } else {
-        return None;
+        let i = find_first_image(dir)?;
+        (i, "image".to_string(), false)
     };
 
     let id = dir

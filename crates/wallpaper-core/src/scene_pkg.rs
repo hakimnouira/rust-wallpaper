@@ -812,7 +812,7 @@ pub fn decode_tex_to_png(name: &str, data: &[u8]) -> Result<(Vec<u8>, u32, u32),
                 ));
             }
             let mut out = try_alloc_cap(name, mip_rgba_bytes)?;
-            for pair in payload.chunks_exact(2) {
+            for pair in payload.as_chunks::<2>().0 {
                 out.extend_from_slice(&[pair[0], pair[0], pair[0], pair[1]]);
             }
             out
