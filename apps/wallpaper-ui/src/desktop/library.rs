@@ -790,37 +790,61 @@ impl DesktopApp {
                     }
 
                     if ui
-                        .button("↕ Make Vertical (90°)")
-                        .on_hover_text("Rotate all selected wallpapers into vertical (portrait) orientation")
+                        .button("↕ Make Vertical (Auto-Fit)")
+                        .on_hover_text("Rotate selected wallpapers into vertical (portrait) orientation with crisp Auto-Fit scaling")
                         .clicked()
                     {
-                        let to_rotate: Vec<WallpaperId> =
-                            self.selected_wallpapers.iter().copied().collect();
-                        for id in to_rotate {
+                        let to_rotate: Vec<(WallpaperId, u32)> = self
+                            .selected_wallpapers
+                            .iter()
+                            .copied()
+                            .map(|id| {
+                                let deg = snapshot
+                                    .wallpapers
+                                    .iter()
+                                    .find(|w| w.id == id)
+                                    .map(|w| w.rotation_for_target_orientation(true))
+                                    .unwrap_or(90);
+                                (id, deg)
+                            })
+                            .collect();
+                        for (id, deg) in to_rotate {
                             self.send(
                                 Command::SetWallpaperRotation {
                                     wallpaper_id: id,
-                                    rotation: 90,
+                                    rotation: deg,
                                 },
-                                "Rotating to vertical…",
+                                "Rotating to vertical (Auto-Fit)…",
                             );
                         }
                     }
 
                     if ui
-                        .button("↔ Make Horizontal (0°)")
-                        .on_hover_text("Reset all selected wallpapers to horizontal (landscape) orientation")
+                        .button("↔ Make Horizontal")
+                        .on_hover_text("Orient all selected wallpapers horizontally (landscape)")
                         .clicked()
                     {
-                        let to_rotate: Vec<WallpaperId> =
-                            self.selected_wallpapers.iter().copied().collect();
-                        for id in to_rotate {
+                        let to_rotate: Vec<(WallpaperId, u32)> = self
+                            .selected_wallpapers
+                            .iter()
+                            .copied()
+                            .map(|id| {
+                                let deg = snapshot
+                                    .wallpapers
+                                    .iter()
+                                    .find(|w| w.id == id)
+                                    .map(|w| w.rotation_for_target_orientation(false))
+                                    .unwrap_or(0);
+                                (id, deg)
+                            })
+                            .collect();
+                        for (id, deg) in to_rotate {
                             self.send(
                                 Command::SetWallpaperRotation {
                                     wallpaper_id: id,
-                                    rotation: 0,
+                                    rotation: deg,
                                 },
-                                "Resetting to horizontal…",
+                                "Orienting to horizontal…",
                             );
                         }
                     }
@@ -1240,7 +1264,7 @@ impl DesktopApp {
                                 .rounding(egui::Rounding::same(5.0));
 
                                 let vert_btn = egui::Button::new(
-                                    egui::RichText::new("↕ Vertical (90°)")
+                                    egui::RichText::new("↕ Vertical (Auto-Fit)")
                                         .strong()
                                         .color(if is_vert {
                                             primary_text(&self.theme)
@@ -1254,10 +1278,16 @@ impl DesktopApp {
 
                                 let half_w = (ui.available_width() - 6.0) / 2.0;
                                 if ui.add_sized(egui::vec2(half_w, 32.0), horiz_btn).clicked() {
-                                    rotate_req = Some((wp.id, 0));
+                                    rotate_req =
+                                        Some((wp.id, wp.rotation_for_target_orientation(false)));
                                 }
-                                if ui.add_sized(egui::vec2(half_w, 32.0), vert_btn).clicked() {
-                                    rotate_req = Some((wp.id, 90));
+                                if ui
+                                    .add_sized(egui::vec2(half_w, 32.0), vert_btn)
+                                    .on_hover_text("Lossless GPU/Lanczos3 vertical orientation with smart Auto-Fit (no quality loss)")
+                                    .clicked()
+                                {
+                                    rotate_req =
+                                        Some((wp.id, wp.rotation_for_target_orientation(true)));
                                 }
                             });
 
@@ -1276,7 +1306,7 @@ impl DesktopApp {
                             });
 
                             let orient_desc = if is_vert {
-                                "Portrait (Vertical) active — fits vertical monitors & phone videos."
+                                "Portrait (Vertical) active — Auto-Fit preserves full native sharpness without stretching or blurry zoom."
                             } else {
                                 "Landscape (Horizontal) active — fits standard widescreen monitors."
                             };
@@ -1997,18 +2027,28 @@ impl DesktopApp {
                                             if wallpaper.is_effective_vertical() {
                                                 if ui
                                                     .button("↔ Horizontal")
-                                                    .on_hover_text("Change to horizontal (0°)")
+                                                    .on_hover_text("Switch to horizontal (landscape) orientation")
                                                     .clicked()
                                                 {
-                                                    rotate_req = Some((wallpaper.id, 0));
+                                                    rotate_req = Some((
+                                                        wallpaper.id,
+                                                        wallpaper.rotation_for_target_orientation(
+                                                            false,
+                                                        ),
+                                                    ));
                                                 }
                                             } else {
                                                 if ui
                                                     .button("↕ Vertical")
-                                                    .on_hover_text("Change to vertical (90°)")
+                                                    .on_hover_text("Switch to vertical (portrait) with sharp Auto-Fit")
                                                     .clicked()
                                                 {
-                                                    rotate_req = Some((wallpaper.id, 90));
+                                                    rotate_req = Some((
+                                                        wallpaper.id,
+                                                        wallpaper.rotation_for_target_orientation(
+                                                            true,
+                                                        ),
+                                                    ));
                                                 }
                                             }
                                             if wallpaper.metadata.is_failed()
@@ -2119,12 +2159,19 @@ impl DesktopApp {
                                         }
                                         ui.separator();
                                         if wallpaper.is_effective_vertical() {
-                                            if ui.button("Turn Horizontal (0°)").clicked() {
-                                                rotate_req = Some((wallpaper.id, 0));
+                                            if ui.button("Turn Horizontal").clicked() {
+                                                rotate_req = Some((
+                                                    wallpaper.id,
+                                                    wallpaper
+                                                        .rotation_for_target_orientation(false),
+                                                ));
                                                 ui.close_menu();
                                             }
-                                        } else if ui.button("Turn Vertical (90°)").clicked() {
-                                            rotate_req = Some((wallpaper.id, 90));
+                                        } else if ui.button("Turn Vertical (Auto-Fit)").clicked() {
+                                            rotate_req = Some((
+                                                wallpaper.id,
+                                                wallpaper.rotation_for_target_orientation(true),
+                                            ));
                                             ui.close_menu();
                                         }
                                         if ui.button("Rotate 90° Clockwise").clicked() {

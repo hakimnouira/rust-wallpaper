@@ -571,6 +571,13 @@ mod platform {
             let mut img = image::open(path).map_err(|e| {
                 WindowError::ApiError(format!("failed to decode image '{}': {e}", path.display()))
             })?;
+            let orig_dims = (img.width(), img.height());
+            let effective_mode = wallpaper_core::resolve_effective_scale_mode(
+                scale_mode,
+                Some(orig_dims),
+                rotation,
+                (target_w, target_h),
+            );
             img = match rotation % 360 {
                 90 => img.rotate90(),
                 180 => img.rotate180(),
@@ -578,27 +585,32 @@ mod platform {
                 _ => img,
             };
 
-            let rgba = match scale_mode {
-                wallpaper_core::WallpaperScaleMode::Fill => img
-                    .resize_to_fill(target_w, target_h, image::imageops::FilterType::Triangle)
-                    .to_rgba8(),
-                wallpaper_core::WallpaperScaleMode::Fit => {
-                    let fitted = img
-                        .resize(target_w, target_h, image::imageops::FilterType::Triangle)
-                        .to_rgba8();
-                    let mut canvas = image::RgbaImage::from_pixel(
-                        target_w,
-                        target_h,
-                        image::Rgba([10, 11, 14, 255]),
-                    );
-                    let x = (target_w.saturating_sub(fitted.width())) / 2;
-                    let y = (target_h.saturating_sub(fitted.height())) / 2;
-                    image::imageops::overlay(&mut canvas, &fitted, x as i64, y as i64);
-                    canvas
+            let filter = image::imageops::FilterType::Lanczos3;
+            let rgba = if img.width() == target_w && img.height() == target_h {
+                // Exact 1:1 native match after lossless rotation: avoid resampling completely.
+                img.to_rgba8()
+            } else {
+                match effective_mode {
+                    wallpaper_core::WallpaperScaleMode::Fill => {
+                        img.resize_to_fill(target_w, target_h, filter).to_rgba8()
+                    }
+                    wallpaper_core::WallpaperScaleMode::Fit
+                    | wallpaper_core::WallpaperScaleMode::AutoFit => {
+                        let fitted = img.resize(target_w, target_h, filter).to_rgba8();
+                        let mut canvas = image::RgbaImage::from_pixel(
+                            target_w,
+                            target_h,
+                            image::Rgba([10, 11, 14, 255]),
+                        );
+                        let x = (target_w.saturating_sub(fitted.width())) / 2;
+                        let y = (target_h.saturating_sub(fitted.height())) / 2;
+                        image::imageops::overlay(&mut canvas, &fitted, x as i64, y as i64);
+                        canvas
+                    }
+                    wallpaper_core::WallpaperScaleMode::Stretch => {
+                        img.resize_exact(target_w, target_h, filter).to_rgba8()
+                    }
                 }
-                wallpaper_core::WallpaperScaleMode::Stretch => img
-                    .resize_exact(target_w, target_h, image::imageops::FilterType::Triangle)
-                    .to_rgba8(),
             };
 
             let mut bgra = rgba.into_raw();

@@ -833,6 +833,7 @@ impl WallpaperLibrary {
                 gamma,
                 ab_loop_a_secs,
                 ab_loop_b_secs,
+                source_dimensions: width.zip(height),
                 ..Default::default()
             },
         })

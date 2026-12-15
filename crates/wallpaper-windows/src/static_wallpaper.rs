@@ -120,6 +120,9 @@ pub fn render_transformed_static_image(
 
     let mut img = image::open(image_path)
         .map_err(|e| format!("failed to decode image '{}': {e}", image_path.display()))?;
+    let orig_dims = (img.width(), img.height());
+    let effective_mode =
+        wallpaper_core::resolve_effective_scale_mode(scale_mode, Some(orig_dims), rotation, (w, h));
     img = match rotation % 360 {
         90 => img.rotate90(),
         180 => img.rotate180(),
@@ -128,17 +131,22 @@ pub fn render_transformed_static_image(
     };
 
     let filter = image::imageops::FilterType::Lanczos3;
-    let rgb = match scale_mode {
-        WallpaperScaleMode::Fill => img.resize_to_fill(w, h, filter).to_rgb8(),
-        WallpaperScaleMode::Fit => {
-            let fitted = img.resize(w, h, filter).to_rgb8();
-            let mut canvas = image::RgbImage::from_pixel(w, h, image::Rgb([10, 11, 14]));
-            let x = (w.saturating_sub(fitted.width())) / 2;
-            let y = (h.saturating_sub(fitted.height())) / 2;
-            image::imageops::overlay(&mut canvas, &fitted, x as i64, y as i64);
-            canvas
+    let rgb = if img.width() == w && img.height() == h {
+        // Exact 1:1 native match after lossless rotation: avoid resampling completely.
+        img.to_rgb8()
+    } else {
+        match effective_mode {
+            WallpaperScaleMode::Fill => img.resize_to_fill(w, h, filter).to_rgb8(),
+            WallpaperScaleMode::Fit | WallpaperScaleMode::AutoFit => {
+                let fitted = img.resize(w, h, filter).to_rgb8();
+                let mut canvas = image::RgbImage::from_pixel(w, h, image::Rgb([10, 11, 14]));
+                let x = (w.saturating_sub(fitted.width())) / 2;
+                let y = (h.saturating_sub(fitted.height())) / 2;
+                image::imageops::overlay(&mut canvas, &fitted, x as i64, y as i64);
+                canvas
+            }
+            WallpaperScaleMode::Stretch => img.resize_exact(w, h, filter).to_rgb8(),
         }
-        WallpaperScaleMode::Stretch => img.resize_exact(w, h, filter).to_rgb8(),
     };
 
     if let Some(parent) = output_path.parent() {
@@ -499,6 +507,57 @@ mod tests {
         let decoded = image::open(&dst).unwrap();
         assert_eq!(decoded.width(), 100);
         assert_eq!(decoded.height(), 100);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn render_transformed_static_image_auto_fit_rotated_preserves_sharpness() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rw-static-wp-autofit-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let src = tmp.join("landscape.png");
+        let dst_vert_mon = tmp.join("vert_mon.png");
+        let dst_land_mon = tmp.join("land_mon.png");
+
+        // 80x40 landscape image with distinct pixel value
+        let img = image::RgbImage::from_pixel(80, 40, image::Rgb([40, 180, 90]));
+        img.save_with_format(&src, image::ImageFormat::Png).unwrap();
+
+        // Rotated 90° onto matching 40x80 vertical monitor -> exact 1:1 copy, no dark bars
+        render_transformed_static_image(
+            &src,
+            40,
+            80,
+            WallpaperScaleMode::AutoFit,
+            90,
+            &dst_vert_mon,
+        )
+        .unwrap();
+        let vert_out = image::open(&dst_vert_mon).unwrap().to_rgb8();
+        assert_eq!(vert_out.dimensions(), (40, 80));
+        assert_eq!(*vert_out.get_pixel(0, 0), image::Rgb([40, 180, 90]));
+
+        // Rotated 90° onto 80x40 landscape monitor -> AutoFit uses Fit (clean pillarbox, no 4x zoom)
+        render_transformed_static_image(
+            &src,
+            80,
+            40,
+            WallpaperScaleMode::AutoFit,
+            90,
+            &dst_land_mon,
+        )
+        .unwrap();
+        let land_out = image::open(&dst_land_mon).unwrap().to_rgb8();
+        assert_eq!(land_out.dimensions(), (80, 40));
+        // Left edge is dark matte, center is the crisp rotated image
+        assert_eq!(*land_out.get_pixel(0, 20), image::Rgb([10, 11, 14]));
+        assert_eq!(*land_out.get_pixel(40, 20), image::Rgb([40, 180, 90]));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -735,6 +735,7 @@ impl WallpaperManager {
         }
 
         let wid = win.hwnd.0 as isize;
+        let monitor_size = (win.width, win.height);
         self.pump_messages();
         info!(
             device = %device,
@@ -749,7 +750,7 @@ impl WallpaperManager {
             config: config.clone(),
         };
 
-        let mut player = match MpvPlayer::launch(launch_cfg) {
+        let mut player = match MpvPlayer::launch_with_monitor_size(launch_cfg, monitor_size) {
             Ok(p) => p,
             Err(e) => {
                 if let Err(recov_err) = win.attach_to_host() {
@@ -982,7 +983,8 @@ impl WallpaperManager {
             config: config.clone(),
         };
 
-        let player = MpvPlayer::launch(launch_cfg).map_err(WallpaperManagerError::Player)?;
+        let player = MpvPlayer::launch_with_monitor_size(launch_cfg, (width, height))
+            .map_err(WallpaperManagerError::Player)?;
         self.players.insert(SPAN_DEVICE_NAME.to_string(), player);
         self.active_sources
             .insert(SPAN_DEVICE_NAME.to_string(), (video_path, config));
@@ -1588,7 +1590,7 @@ impl WallpaperManager {
         device: &str,
         mode: wallpaper_core::WallpaperScaleMode,
     ) -> Result<(), WallpaperManagerError> {
-        if let Some(player) = self.players.get(device) {
+        if let Some(player) = self.players.get_mut(device) {
             player
                 .set_scale_mode(mode)
                 .map_err(WallpaperManagerError::Player)?;

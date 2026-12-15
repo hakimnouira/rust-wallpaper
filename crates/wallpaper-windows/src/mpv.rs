@@ -475,6 +475,7 @@ pub struct MpvPlayer {
     muted: bool,
     audio_disabled: bool,
     launch_config: PlaybackConfig,
+    monitor_size: (u32, u32),
     started_at: Instant,
     cached_fps_x100: std::sync::atomic::AtomicU32,
     #[cfg(windows)]
@@ -498,9 +499,75 @@ static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 const COMMAND_QUEUE_CAPACITY: usize = 64;
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// Computes `(panscan, keepaspect)` for MPV after resolving [`WallpaperScaleMode::AutoFit`]
+/// against the rotated media dimensions and target monitor size.
+pub fn mpv_scale_flags(
+    mode: wallpaper_core::WallpaperScaleMode,
+    media_size: Option<(u32, u32)>,
+    rotation_deg: u32,
+    monitor_size: (u32, u32),
+) -> (f64, bool) {
+    let effective =
+        wallpaper_core::resolve_effective_scale_mode(mode, media_size, rotation_deg, monitor_size);
+    match effective {
+        wallpaper_core::WallpaperScaleMode::Fill => (1.0, true),
+        wallpaper_core::WallpaperScaleMode::Fit | wallpaper_core::WallpaperScaleMode::AutoFit => {
+            (0.0, true)
+        }
+        wallpaper_core::WallpaperScaleMode::Stretch => (0.0, false),
+    }
+}
+
+/// Returns the MPV GPU scaler flags for the given quality preset and rotation angle.
+///
+/// When a video is rotated (`rotation_deg % 360 != 0`), even `Fast` upgrades to sharp
+/// `spline36` + `mitchell` GPU shaders with `correct-downscaling` so rotating never
+/// blurs or degrades image quality.
+pub fn mpv_quality_args(
+    quality: wallpaper_core::VideoQuality,
+    rotation_deg: u32,
+) -> Vec<&'static str> {
+    let is_rotated = !rotation_deg.is_multiple_of(360);
+    match (quality, is_rotated) {
+        (wallpaper_core::VideoQuality::Fast, false) => vec![
+            "--scale=bilinear",
+            "--cscale=bilinear",
+            "--dscale=hermite",
+            "--correct-downscaling=yes",
+        ],
+        (wallpaper_core::VideoQuality::Fast, true)
+        | (wallpaper_core::VideoQuality::Balanced, _) => vec![
+            "--scale=spline36",
+            "--cscale=spline36",
+            "--dscale=mitchell",
+            "--correct-downscaling=yes",
+            "--sigmoid-upscaling=yes",
+            "--dither-depth=auto",
+        ],
+        (wallpaper_core::VideoQuality::High, _) => vec![
+            "--scale=ewa_lanczos",
+            "--cscale=ewa_lanczos",
+            "--dscale=mitchell",
+            "--correct-downscaling=yes",
+            "--linear-downscaling=yes",
+            "--sigmoid-upscaling=yes",
+            "--dither-depth=auto",
+        ],
+    }
+}
+
 impl MpvPlayer {
     /// Launches an MPV instance embedded in `wid` and establishes IPC control.
     pub fn launch(launch_cfg: MpvLaunchConfig) -> Result<Self, MpvError> {
+        Self::launch_with_monitor_size(launch_cfg, (1920, 1080))
+    }
+
+    /// Launches an MPV instance embedded in `wid` with known target monitor dimensions
+    /// so `AutoFit` resolves cleanly without excessive zoom or quality loss.
+    pub fn launch_with_monitor_size(
+        launch_cfg: MpvLaunchConfig,
+        monitor_size: (u32, u32),
+    ) -> Result<Self, MpvError> {
         let source_str = launch_cfg.video_path.to_string_lossy();
         let is_network_stream = wallpaper_core::online::is_network_stream_url(&source_str);
         if !is_network_stream && !launch_cfg.video_path.exists() {
@@ -546,10 +613,18 @@ impl MpvPlayer {
         };
 
         let speed = (launch_cfg.config.playback_speed_pct.clamp(25, 200) as f64) / 100.0;
-        let (panscan_arg, keepaspect_arg) = match launch_cfg.config.scale_mode {
-            wallpaper_core::WallpaperScaleMode::Fill => ("--panscan=1.0", "--keepaspect=yes"),
-            wallpaper_core::WallpaperScaleMode::Fit => ("--panscan=0.0", "--keepaspect=yes"),
-            wallpaper_core::WallpaperScaleMode::Stretch => ("--panscan=0.0", "--keepaspect=no"),
+        let rotation_deg = launch_cfg.config.video_rotation.unwrap_or(0) % 360;
+        let (panscan_val, keepaspect_val) = mpv_scale_flags(
+            launch_cfg.config.scale_mode,
+            launch_cfg.config.source_dimensions,
+            rotation_deg,
+            monitor_size,
+        );
+        let panscan_arg = format!("--panscan={panscan_val:.1}");
+        let keepaspect_arg = if keepaspect_val {
+            "--keepaspect=yes"
+        } else {
+            "--keepaspect=no"
         };
 
         let mut cmd_args = vec![
@@ -674,21 +749,9 @@ impl MpvPlayer {
             }
         }
 
-        // Scaling quality preset
-        match launch_cfg.config.quality {
-            wallpaper_core::VideoQuality::Fast => {
-                cmd_args.push("--scale=bilinear".to_string());
-                cmd_args.push("--cscale=bilinear".to_string());
-                cmd_args.push("--dscale=bilinear".to_string());
-            }
-            wallpaper_core::VideoQuality::Balanced => {
-                cmd_args.push("--scale=spline36".to_string());
-                cmd_args.push("--cscale=spline36".to_string());
-            }
-            wallpaper_core::VideoQuality::High => {
-                cmd_args.push("--scale=ewa_lanczos".to_string());
-                cmd_args.push("--cscale=ewa_lanczos".to_string());
-            }
+        // Scaling quality preset (upgraded automatically when rotated to preserve sharpness)
+        for arg in mpv_quality_args(launch_cfg.config.quality, rotation_deg) {
+            cmd_args.push(arg.to_string());
         }
 
         cmd_args.push("--".to_string());
@@ -923,6 +986,7 @@ impl MpvPlayer {
             muted: launch_cfg.config.mute,
             audio_disabled,
             launch_config: launch_cfg.config.clone(),
+            monitor_size,
             started_at: Instant::now(),
             cached_fps_x100: std::sync::atomic::AtomicU32::new(0),
             #[cfg(windows)]
@@ -1420,14 +1484,36 @@ impl MpvPlayer {
     }
 
     /// Sets the video rotation angle (0, 90, 180, 270 degrees) dynamically on the running player.
+    ///
+    /// Also upgrades GPU scalers when rotating under `Fast` quality and re-evaluates
+    /// `AutoFit` panscan/keepaspect so the rotated video stays sharp and properly framed.
     pub fn set_video_rotation(&mut self, rotation: u32) -> Result<(), MpvError> {
+        let rotation = rotation % 360;
         self.send_command(&[
             serde_json::json!("set_property"),
             serde_json::json!("video-rotate"),
             serde_json::json!(rotation),
         ])?;
         self.launch_config.video_rotation = Some(rotation);
+        if rotation != 0 && self.launch_config.quality == wallpaper_core::VideoQuality::Fast {
+            let _ = self.queue_property_command("scale", json!("spline36"));
+            let _ = self.queue_property_command("cscale", json!("spline36"));
+            let _ = self.queue_property_command("dscale", json!("mitchell"));
+            let _ = self.queue_property_command("correct-downscaling", json!(true));
+            let _ = self.queue_property_command("sigmoid-upscaling", json!(true));
+        }
+        if self.launch_config.scale_mode == wallpaper_core::WallpaperScaleMode::AutoFit {
+            let _ = self.set_scale_mode(wallpaper_core::WallpaperScaleMode::AutoFit);
+        }
         Ok(())
+    }
+
+    /// Updates the known target monitor dimensions (e.g. after monitor resize/orientation change).
+    pub fn set_monitor_size(&mut self, width: u32, height: u32) {
+        self.monitor_size = (width.max(1), height.max(1));
+        if self.launch_config.scale_mode == wallpaper_core::WallpaperScaleMode::AutoFit {
+            let _ = self.set_scale_mode(wallpaper_core::WallpaperScaleMode::AutoFit);
+        }
     }
 
     /// Returns `true` if this player was launched with `--audio=no`.
@@ -1455,17 +1541,25 @@ impl MpvPlayer {
         let path_str = path.to_string_lossy().to_string();
         self.send_command(&[json!("loadfile"), json!(path_str), json!("replace")])?;
         let loop_val = if cfg.loop_playback { "inf" } else { "no" };
+        let rotation = cfg.video_rotation.unwrap_or(0) % 360;
+        self.volume = cfg.volume;
+        self.muted = cfg.mute;
+        self.launch_config = cfg.clone();
         let _ = self.queue_property_command("loop-file", json!(loop_val));
         let _ = self.queue_property_command("volume", json!(cfg.volume.min(100)));
         let _ = self.queue_property_command("mute", json!(cfg.mute));
         let _ = self.set_speed(cfg.playback_speed_pct);
+        let _ = self.queue_property_command("video-rotate", json!(rotation));
+        if rotation != 0 && cfg.quality == wallpaper_core::VideoQuality::Fast {
+            let _ = self.queue_property_command("scale", json!("spline36"));
+            let _ = self.queue_property_command("cscale", json!("spline36"));
+            let _ = self.queue_property_command("dscale", json!("mitchell"));
+            let _ = self.queue_property_command("correct-downscaling", json!(true));
+            let _ = self.queue_property_command("sigmoid-upscaling", json!(true));
+        }
         let _ = self.set_scale_mode(cfg.scale_mode);
-        let _ = self.queue_property_command("video-rotate", json!(cfg.video_rotation.unwrap_or(0)));
         let _ = self.set_video_eq(cfg.brightness, cfg.contrast, cfg.saturation, cfg.gamma);
         let _ = self.set_ab_loop(cfg.ab_loop_a_secs, cfg.ab_loop_b_secs);
-        self.volume = cfg.volume;
-        self.muted = cfg.mute;
-        self.launch_config = cfg.clone();
         Ok(())
     }
 
@@ -1475,13 +1569,19 @@ impl MpvPlayer {
         self.queue_property_command("speed", json!(speed))
     }
 
-    /// Dynamically updates Fill / Fit / Stretch scaling on the running MPV player.
-    pub fn set_scale_mode(&self, mode: wallpaper_core::WallpaperScaleMode) -> Result<(), MpvError> {
-        let (panscan, keepaspect) = match mode {
-            wallpaper_core::WallpaperScaleMode::Fill => (1.0, true),
-            wallpaper_core::WallpaperScaleMode::Fit => (0.0, true),
-            wallpaper_core::WallpaperScaleMode::Stretch => (0.0, false),
-        };
+    /// Dynamically updates Auto-Fit / Fill / Fit / Stretch scaling on the running MPV player.
+    pub fn set_scale_mode(
+        &mut self,
+        mode: wallpaper_core::WallpaperScaleMode,
+    ) -> Result<(), MpvError> {
+        self.launch_config.scale_mode = mode;
+        let rotation = self.launch_config.video_rotation.unwrap_or(0) % 360;
+        let (panscan, keepaspect) = mpv_scale_flags(
+            mode,
+            self.launch_config.source_dimensions,
+            rotation,
+            self.monitor_size,
+        );
         self.queue_property_command("panscan", json!(panscan))?;
         self.queue_property_command("keepaspect", json!(keepaspect))
     }
@@ -1721,5 +1821,61 @@ impl MpvPlayer {
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wallpaper_core::{VideoQuality, WallpaperScaleMode};
+
+    #[test]
+    fn mpv_scale_flags_auto_fit_handles_vertical_rotation() {
+        // Landscape 16:9 rotated 90° on landscape 16:9 monitor -> Fit (panscan=0.0, keepaspect=true)
+        assert_eq!(
+            mpv_scale_flags(
+                WallpaperScaleMode::AutoFit,
+                Some((1920, 1080)),
+                90,
+                (1920, 1080),
+            ),
+            (0.0, true)
+        );
+        // Landscape 16:9 rotated 90° on vertical 9:16 monitor -> Fill (panscan=1.0, keepaspect=true)
+        assert_eq!(
+            mpv_scale_flags(
+                WallpaperScaleMode::AutoFit,
+                Some((1920, 1080)),
+                90,
+                (1080, 1920),
+            ),
+            (1.0, true)
+        );
+        // Stretch disables keepaspect
+        assert_eq!(
+            mpv_scale_flags(
+                WallpaperScaleMode::Stretch,
+                Some((1920, 1080)),
+                90,
+                (1920, 1080),
+            ),
+            (0.0, false)
+        );
+    }
+
+    #[test]
+    fn mpv_quality_args_upgrades_rotated_fast_to_sharp_scalers() {
+        let rotated_fast = mpv_quality_args(VideoQuality::Fast, 90);
+        assert!(rotated_fast.contains(&"--scale=spline36"));
+        assert!(rotated_fast.contains(&"--dscale=mitchell"));
+        assert!(rotated_fast.contains(&"--correct-downscaling=yes"));
+
+        let unrotated_fast = mpv_quality_args(VideoQuality::Fast, 0);
+        assert!(unrotated_fast.contains(&"--dscale=hermite"));
+        assert!(unrotated_fast.contains(&"--correct-downscaling=yes"));
+
+        let high = mpv_quality_args(VideoQuality::High, 270);
+        assert!(high.contains(&"--scale=ewa_lanczos"));
+        assert!(high.contains(&"--linear-downscaling=yes"));
     }
 }

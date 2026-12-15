@@ -193,6 +193,10 @@ impl VideoQuality {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WallpaperScaleMode {
+    /// Smart orientation-aware scaling: fills when wallpaper and monitor
+    /// orientations match (minimal crop, native sharpness), and fits cleanly
+    /// without excessive zoom/blur when orientations differ (e.g. vertical on landscape).
+    AutoFit,
     #[default]
     Fill,
     Fit,
@@ -200,10 +204,11 @@ pub enum WallpaperScaleMode {
 }
 
 impl WallpaperScaleMode {
-    pub const ALL: [Self; 3] = [Self::Fill, Self::Fit, Self::Stretch];
+    pub const ALL: [Self; 4] = [Self::AutoFit, Self::Fill, Self::Fit, Self::Stretch];
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::AutoFit => "auto_fit",
             Self::Fill => "fill",
             Self::Fit => "fit",
             Self::Stretch => "stretch",
@@ -212,6 +217,7 @@ impl WallpaperScaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::AutoFit => "Auto-Fit",
             Self::Fill => "Fill",
             Self::Fit => "Fit",
             Self::Stretch => "Stretch",
@@ -220,10 +226,69 @@ impl WallpaperScaleMode {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "auto_fit" | "autofit" | "auto" => Some(Self::AutoFit),
             "fill" | "cover" | "crop" => Some(Self::Fill),
             "fit" | "contain" => Some(Self::Fit),
             "stretch" => Some(Self::Stretch),
             _ => None,
+        }
+    }
+}
+
+/// Returns the effective `(width, height)` after applying a clockwise rotation in degrees.
+#[inline]
+pub fn rotated_dimensions(width: u32, height: u32, rotation_deg: u32) -> (u32, u32) {
+    match rotation_deg % 360 {
+        90 | 270 => (height, width),
+        _ => (width, height),
+    }
+}
+
+/// Resolves [`WallpaperScaleMode::AutoFit`] into either `Fill` or `Fit` based on the
+/// wallpaper's rotated aspect ratio vs. the target monitor dimensions.
+///
+/// - When the rotated wallpaper and monitor share the same orientation and aspect mismatch
+///   is modest (`<= 1.35`, e.g. 16:9 on 16:9, 9:16 on a vertical 9:16 monitor, 16:10 on 16:9),
+///   resolves to `Fill` so the wallpaper covers the screen edge-to-edge at native sharpness.
+/// - When orientations differ (e.g. a rotated/vertical 9:16 wallpaper on a landscape 16:9
+///   monitor, where `Fill` would zoom in ~3.16x and degrade image quality) or aspect mismatch
+///   is extreme, resolves to `Fit` to preserve full sharpness and avoid heavy cropping.
+pub fn resolve_effective_scale_mode(
+    mode: WallpaperScaleMode,
+    media_size: Option<(u32, u32)>,
+    rotation_deg: u32,
+    monitor_size: (u32, u32),
+) -> WallpaperScaleMode {
+    if mode != WallpaperScaleMode::AutoFit {
+        return mode;
+    }
+
+    let (mon_w, mon_h) = monitor_size;
+    if mon_w == 0 || mon_h == 0 {
+        return WallpaperScaleMode::Fit;
+    }
+
+    if let Some((mw, mh)) = media_size.filter(|&(w, h)| w > 0 && h > 0) {
+        let (eff_w, eff_h) = rotated_dimensions(mw, mh, rotation_deg);
+        let src_aspect = eff_w as f64 / eff_h as f64;
+        let mon_aspect = mon_w as f64 / mon_h as f64;
+        let mismatch = (src_aspect / mon_aspect).max(mon_aspect / src_aspect);
+        let same_orientation =
+            (eff_w >= eff_h && mon_w >= mon_h) || (eff_h >= eff_w && mon_h >= mon_w);
+        if same_orientation && mismatch <= 1.35 {
+            WallpaperScaleMode::Fill
+        } else {
+            WallpaperScaleMode::Fit
+        }
+    } else {
+        // Fallback when media dimensions are not yet known:
+        // rotating 90°/270° on a landscape monitor is typically portrait-on-landscape -> Fit;
+        // rotating 90°/270° on a vertical monitor is typically landscape-turned-vertical -> Fill.
+        let is_transposed = matches!(rotation_deg % 360, 90 | 270);
+        if is_transposed && mon_w > mon_h {
+            WallpaperScaleMode::Fit
+        } else {
+            WallpaperScaleMode::Fill
         }
     }
 }
@@ -280,6 +345,8 @@ pub struct PlaybackConfig {
     pub ab_loop_a_secs: Option<f64>,
     #[serde(default)]
     pub ab_loop_b_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_dimensions: Option<(u32, u32)>,
 }
 
 impl Default for PlaybackConfig {
@@ -303,6 +370,7 @@ impl Default for PlaybackConfig {
             gamma: 0,
             ab_loop_a_secs: None,
             ab_loop_b_secs: None,
+            source_dimensions: None,
         }
     }
 }
@@ -645,6 +713,18 @@ impl Wallpaper {
     #[inline]
     pub fn is_effective_horizontal(&self) -> bool {
         self.effective_orientation() == WallpaperOrientation::Horizontal
+    }
+
+    /// Computes the rotation angle (0° or 90°) needed to make this wallpaper
+    /// match the requested orientation (`want_vertical`), accounting for its
+    /// native dimensions so already-vertical media is not rotated sideways.
+    pub fn rotation_for_target_orientation(&self, want_vertical: bool) -> u32 {
+        let native_vertical = self.metadata.is_vertical();
+        if native_vertical == want_vertical {
+            0
+        } else {
+            90
+        }
     }
 }
 
@@ -1445,6 +1525,85 @@ mod tests {
         assert!(is_static_image_path(std::path::Path::new("wall.webp")));
         assert!(!is_static_image_path(std::path::Path::new("loop.mp4")));
         assert!(!is_static_image_path(std::path::Path::new("anim.gif")));
+    }
+
+    #[test]
+    fn auto_fit_resolves_sharp_mode_for_rotated_and_vertical_wallpapers() {
+        // Landscape 16:9 rotated 90° -> vertical 9:16 on landscape 16:9 monitor => Fit (no 3.16x zoom blur)
+        assert_eq!(
+            resolve_effective_scale_mode(
+                WallpaperScaleMode::AutoFit,
+                Some((1920, 1080)),
+                90,
+                (1920, 1080),
+            ),
+            WallpaperScaleMode::Fit
+        );
+        // Landscape 16:9 rotated 90° -> vertical 9:16 on vertical 9:16 monitor => Fill (1:1 sharp)
+        assert_eq!(
+            resolve_effective_scale_mode(
+                WallpaperScaleMode::AutoFit,
+                Some((1920, 1080)),
+                90,
+                (1080, 1920),
+            ),
+            WallpaperScaleMode::Fill
+        );
+        // Portrait 9:16 unrotated on vertical 9:16 monitor => Fill
+        assert_eq!(
+            resolve_effective_scale_mode(
+                WallpaperScaleMode::AutoFit,
+                Some((1080, 1920)),
+                0,
+                (1080, 1920),
+            ),
+            WallpaperScaleMode::Fill
+        );
+        // Portrait 9:16 unrotated on landscape 16:9 monitor => Fit
+        assert_eq!(
+            resolve_effective_scale_mode(
+                WallpaperScaleMode::AutoFit,
+                Some((1080, 1920)),
+                0,
+                (1920, 1080),
+            ),
+            WallpaperScaleMode::Fit
+        );
+        // Explicit Fill / Fit / Stretch are never overridden
+        assert_eq!(
+            resolve_effective_scale_mode(
+                WallpaperScaleMode::Fill,
+                Some((1080, 1920)),
+                0,
+                (1920, 1080),
+            ),
+            WallpaperScaleMode::Fill
+        );
+        // Unknown media dimensions + 90° rotation on landscape monitor => Fit
+        assert_eq!(
+            resolve_effective_scale_mode(WallpaperScaleMode::AutoFit, None, 90, (1920, 1080)),
+            WallpaperScaleMode::Fit
+        );
+        // Unknown media dimensions + 90° rotation on vertical monitor => Fill
+        assert_eq!(
+            resolve_effective_scale_mode(WallpaperScaleMode::AutoFit, None, 90, (1080, 1920)),
+            WallpaperScaleMode::Fill
+        );
+    }
+
+    #[test]
+    fn rotation_for_target_orientation_respects_native_aspect() {
+        let mut landscape = Wallpaper::new("L", "l.mp4", WallpaperKind::Video);
+        landscape.metadata.width = Some(1920);
+        landscape.metadata.height = Some(1080);
+        assert_eq!(landscape.rotation_for_target_orientation(true), 90);
+        assert_eq!(landscape.rotation_for_target_orientation(false), 0);
+
+        let mut portrait = Wallpaper::new("P", "p.mp4", WallpaperKind::Video);
+        portrait.metadata.width = Some(1080);
+        portrait.metadata.height = Some(1920);
+        assert_eq!(portrait.rotation_for_target_orientation(true), 0);
+        assert_eq!(portrait.rotation_for_target_orientation(false), 90);
     }
 
     fn serde_json_name(state: PlaybackState) -> String {

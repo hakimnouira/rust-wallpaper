@@ -1555,8 +1555,23 @@ pub(super) fn dispatch_ipc(
             rotation,
         } => {
             cache.invalidate_library();
-            let _ = library.update_rotation(wallpaper_id, rotation);
+            let normalized_rot = rotation % 360;
+            let _ = library.update_rotation(wallpaper_id, normalized_rot);
             if let Ok(Some(wp)) = library.get(wallpaper_id) {
+                // When rotating 90°/270° while on the legacy default `Fill` mode, switch to
+                // `AutoFit` so vertical wallpapers fit cleanly at full sharpness on landscape
+                // monitors and still fill edge-to-edge on vertical monitors.
+                let auto_fit_upgrade = matches!(normalized_rot, 90 | 270)
+                    && wp.config.scale_mode == wallpaper_core::WallpaperScaleMode::Fill;
+                if auto_fit_upgrade {
+                    let _ = library.update_playback_config(
+                        wallpaper_id,
+                        None,
+                        Some(wallpaper_core::WallpaperScaleMode::AutoFit),
+                        None,
+                        None,
+                    );
+                }
                 let wp_path = PathBuf::from(&wp.metadata.source);
                 for device in known {
                     let matches = manager
@@ -1564,7 +1579,13 @@ pub(super) fn dispatch_ipc(
                         .map(|p| p == wp_path.as_path())
                         .unwrap_or(false);
                     if matches {
-                        let _ = manager.set_player_rotation(device, rotation);
+                        if auto_fit_upgrade {
+                            let _ = manager.set_player_scale_mode(
+                                device,
+                                wallpaper_core::WallpaperScaleMode::AutoFit,
+                            );
+                        }
+                        let _ = manager.set_player_rotation(device, normalized_rot);
                     }
                 }
             }
