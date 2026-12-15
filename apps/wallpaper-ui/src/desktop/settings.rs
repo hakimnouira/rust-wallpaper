@@ -73,6 +73,192 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
+        ui.label("Software Updates");
+        ui.small("Check GitHub Releases for new versions and install in-place updates.");
+        ui.add_space(4.0);
+        card_frame(&self.theme).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Current version:")
+                        .color(secondary_text(&self.theme)),
+                );
+                egui::Frame::none()
+                    .fill(badge_fill(&self.theme))
+                    .stroke(egui::Stroke::new(1.0, chip_stroke(&self.theme, false)))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .strong()
+                                .color(primary_text(&self.theme)),
+                        );
+                    });
+            });
+
+            ui.add_space(4.0);
+            let update_snapshot = self.update_result.clone();
+            match &self.update_status {
+                UpdateUiState::Idle => {
+                    ui.label(
+                        egui::RichText::new("Status: Not checked yet.")
+                            .color(secondary_text(&self.theme)),
+                    );
+                }
+                UpdateUiState::Checking { .. } => {
+                    ui.label(
+                        egui::RichText::new("Status: Checking GitHub Releases for updates…")
+                            .color(secondary_text(&self.theme)),
+                    );
+                }
+                UpdateUiState::UpToDate => {
+                    ui.label(
+                        egui::RichText::new("Status: You are up to date.")
+                            .color(success_color(&self.theme)),
+                    );
+                }
+                UpdateUiState::UpdateAvailable => {
+                    let ver = update_snapshot
+                        .as_ref()
+                        .map(|r| r.latest.version.as_str())
+                        .unwrap_or("?");
+                    ui.label(
+                        egui::RichText::new(format!("Status: Update v{ver} is available!"))
+                            .strong()
+                            .color(warning_color(&self.theme)),
+                    );
+                }
+                UpdateUiState::Downloading => {
+                    ui.label(
+                        egui::RichText::new("Status: Downloading update installer…")
+                            .color(accent_color(&self.theme)),
+                    );
+                }
+                UpdateUiState::Installing => {
+                    ui.label(
+                        egui::RichText::new("Status: Launching installer and closing app…")
+                            .color(accent_color(&self.theme)),
+                    );
+                }
+                UpdateUiState::Error => {
+                    let msg = self
+                        .update_error
+                        .as_deref()
+                        .unwrap_or("Unknown update error");
+                    ui.label(
+                        egui::RichText::new(format!("Status: {msg}"))
+                            .color(danger_color(&self.theme)),
+                    );
+                }
+            }
+
+            if let Some(ref result) = update_snapshot {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Latest release: v{} ({})",
+                        result.latest.version, result.latest.tag_name
+                    ))
+                    .color(primary_text(&self.theme)),
+                );
+                let notes = result.latest.release_notes.trim();
+                if !notes.is_empty() {
+                    let summary: String = notes
+                        .lines()
+                        .take(6)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let truncated = if summary.chars().count() > 400 {
+                        let mut s: String = summary.chars().take(399).collect();
+                        s.push('…');
+                        s
+                    } else if notes.lines().count() > 6 {
+                        format!("{summary}\n…")
+                    } else {
+                        summary
+                    };
+                    subtle_frame(&self.theme).show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(truncated)
+                                .small()
+                                .color(secondary_text(&self.theme)),
+                        );
+                    });
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let busy = self.update_checking || self.update_downloading;
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(
+                            egui::RichText::new(if self.update_checking {
+                                "Checking…"
+                            } else {
+                                "Check for Updates"
+                            })
+                            .color(primary_text(&self.theme)),
+                        )
+                        .fill(chip_fill(&self.theme, false))
+                        .stroke(egui::Stroke::new(1.0, chip_stroke(&self.theme, false))),
+                    )
+                    .clicked()
+                {
+                    self.start_update_check(true);
+                }
+
+                if let Some(ref result) = update_snapshot {
+                    if result.update_available {
+                        if let Some(ref asset_url) = result.latest.setup_asset_url {
+                            let accent = accent_color(&self.theme);
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    egui::Button::new(
+                                        egui::RichText::new(if self.update_downloading {
+                                            "Downloading…"
+                                        } else {
+                                            "Download & Update Now"
+                                        })
+                                        .strong()
+                                        .color(accent),
+                                    )
+                                    .fill(soft_accent(&self.theme))
+                                    .stroke(egui::Stroke::new(1.0, accent)),
+                                )
+                                .clicked()
+                            {
+                                self.start_update_download_and_install(asset_url.clone());
+                            }
+                        }
+                    }
+
+                    let html_url = result.latest.html_url.trim();
+                    if !html_url.is_empty()
+                        && wallpaper_core::updater::is_allowed_update_url(html_url)
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Open Release Page")
+                                        .color(primary_text(&self.theme)),
+                                )
+                                .fill(chip_fill(&self.theme, false))
+                                .stroke(egui::Stroke::new(1.0, chip_stroke(&self.theme, false))),
+                            )
+                            .clicked()
+                    {
+                        let _ = std::process::Command::new("explorer.exe")
+                            .arg(html_url)
+                            .spawn();
+                    }
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
         ui.label("Resource Usage, Diagnostics & Storage Cleanup");
         ui.small(
             "Measured process memory & FPS versus estimated GPU texture/framebuffer footprint.",

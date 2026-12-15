@@ -154,6 +154,37 @@ mod desktop {
         },
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub(crate) enum UpdateUiState {
+        #[default]
+        Idle,
+        Checking {
+            manual: bool,
+        },
+        UpToDate,
+        UpdateAvailable,
+        Downloading,
+        Installing,
+        Error,
+    }
+
+    enum UpdateMessage {
+        CheckSucceeded {
+            manual: bool,
+            result: wallpaper_core::updater::UpdateCheckResult,
+        },
+        CheckFailed {
+            manual: bool,
+            error: String,
+        },
+        DownloadReadyToInstall {
+            installer_path: std::path::PathBuf,
+        },
+        DownloadFailed {
+            error: String,
+        },
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     enum ViewMode {
         #[default]
@@ -376,6 +407,13 @@ mod desktop {
         auto_accent_base_theme: Option<UiTheme>,
         last_auto_accent_rgb: Option<[u8; 3]>,
         screenshot_runner: Option<ScreenshotRunner>,
+        pub(crate) update_status: UpdateUiState,
+        update_tx: mpsc::Sender<UpdateMessage>,
+        update_rx: mpsc::Receiver<UpdateMessage>,
+        pub(crate) update_checking: bool,
+        pub(crate) update_downloading: bool,
+        pub(crate) update_error: Option<String>,
+        pub(crate) update_result: Option<wallpaper_core::updater::UpdateCheckResult>,
     }
 
     impl DesktopApp {
@@ -393,6 +431,7 @@ mod desktop {
             capture_screenshots: Option<std::path::PathBuf>,
         ) -> Self {
             let (download_tx, download_rx) = mpsc::channel();
+            let (update_tx, update_rx) = mpsc::channel();
 
             // A single decoder limits peak CPU and memory while browsing large libraries.
             let (thumb_req_tx, thumb_req_rx) = mpsc::sync_channel::<ThumbnailRequest>(32);
@@ -465,7 +504,7 @@ mod desktop {
                 wallpaper_windows::trim_process_working_set();
             }
 
-            Self {
+            let mut app = Self {
                 snapshot,
                 commands,
                 page: Page::Library,
@@ -574,7 +613,79 @@ mod desktop {
                 auto_accent_base_theme: None,
                 last_auto_accent_rgb: None,
                 screenshot_runner: capture_screenshots.map(ScreenshotRunner::new),
+                update_status: UpdateUiState::Idle,
+                update_tx,
+                update_rx,
+                update_checking: false,
+                update_downloading: false,
+                update_error: None,
+                update_result: None,
+            };
+            app.start_update_check(false);
+            app
+        }
+
+        pub(crate) fn start_update_check(&mut self, manual: bool) {
+            if self.update_checking || self.update_downloading {
+                return;
             }
+            self.update_checking = true;
+            self.update_status = UpdateUiState::Checking { manual };
+            if manual {
+                self.update_error = None;
+                self.notice = "Checking for updates…".into();
+            }
+            let tx = self.update_tx.clone();
+            std::thread::Builder::new()
+                .name("update-check".into())
+                .spawn(move || {
+                    match wallpaper_core::updater::check_github_release(
+                        wallpaper_core::updater::DEFAULT_GITHUB_REPO,
+                        env!("CARGO_PKG_VERSION"),
+                    ) {
+                        Ok(result) => {
+                            let _ = tx.send(UpdateMessage::CheckSucceeded { manual, result });
+                        }
+                        Err(error) => {
+                            let _ = tx.send(UpdateMessage::CheckFailed { manual, error });
+                        }
+                    }
+                })
+                .ok();
+        }
+
+        pub(crate) fn start_update_download_and_install(&mut self, asset_url: String) {
+            if self.update_downloading {
+                return;
+            }
+            if !wallpaper_core::updater::is_allowed_update_url(&asset_url) {
+                self.update_status = UpdateUiState::Error;
+                self.update_error = Some("Refusing update download from disallowed URL.".into());
+                return;
+            }
+            self.update_downloading = true;
+            self.update_error = None;
+            self.update_status = UpdateUiState::Downloading;
+            self.notice = "Downloading update installer…".into();
+            let tx = self.update_tx.clone();
+            std::thread::Builder::new()
+                .name("update-download".into())
+                .spawn(move || {
+                    let dest_path = std::env::temp_dir()
+                        .join("RustWallpaper-Update")
+                        .join("RustWallpaper-Setup.exe");
+                    match wallpaper_core::updater::download_update_asset(&asset_url, &dest_path) {
+                        Ok(_) => {
+                            let _ = tx.send(UpdateMessage::DownloadReadyToInstall {
+                                installer_path: dest_path,
+                            });
+                        }
+                        Err(error) => {
+                            let _ = tx.send(UpdateMessage::DownloadFailed { error });
+                        }
+                    }
+                })
+                .ok();
         }
 
         fn tick_screenshot_runner(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
@@ -1284,6 +1395,86 @@ mod desktop {
                 ctx.request_repaint();
             }
 
+            // Drain background software update checks and downloads
+            let mut update_events = false;
+            while let Ok(msg) = self.update_rx.try_recv() {
+                update_events = true;
+                match msg {
+                    UpdateMessage::CheckSucceeded { manual, result } => {
+                        self.update_checking = false;
+                        self.update_error = None;
+                        let available = result.update_available;
+                        let version = result.latest.version.clone();
+                        self.update_result = Some(result);
+                        self.update_status = if available {
+                            UpdateUiState::UpdateAvailable
+                        } else {
+                            UpdateUiState::UpToDate
+                        };
+                        if manual {
+                            self.notice = if available {
+                                format!("Update v{version} is available.")
+                            } else {
+                                format!("You are up to date (v{}).", env!("CARGO_PKG_VERSION"))
+                            };
+                        }
+                    }
+                    UpdateMessage::CheckFailed { manual, error } => {
+                        self.update_checking = false;
+                        if manual {
+                            self.update_error = Some(error.clone());
+                            self.update_status = UpdateUiState::Error;
+                            self.notice = format!("Update check failed: {error}");
+                        } else {
+                            self.update_status = UpdateUiState::Idle;
+                        }
+                    }
+                    UpdateMessage::DownloadReadyToInstall { installer_path } => {
+                        self.update_downloading = false;
+                        self.update_status = UpdateUiState::Installing;
+                        let install_dir = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                        let spawn_res = if let Some(install_dir) = install_dir {
+                            std::process::Command::new(&installer_path)
+                                .arg("--update")
+                                .arg(&install_dir)
+                                .arg("--auto-update")
+                                .spawn()
+                        } else {
+                            Err(std::io::Error::other(
+                                "Could not determine current install directory",
+                            ))
+                        };
+                        match spawn_res {
+                            Ok(_) => {
+                                self.quitting = true;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                let tray = self.tray_icon.take();
+                                let restore =
+                                    self.restore_icons_on_exit_flag.load(Ordering::Relaxed);
+                                initiate_full_shutdown(&self.shutdown_flag, tray, restore);
+                            }
+                            Err(e) => {
+                                self.update_status = UpdateUiState::Error;
+                                let msg = format!("Failed to launch update installer: {e}");
+                                self.update_error = Some(msg.clone());
+                                self.notice = msg;
+                            }
+                        }
+                    }
+                    UpdateMessage::DownloadFailed { error } => {
+                        self.update_downloading = false;
+                        self.update_status = UpdateUiState::Error;
+                        self.update_error = Some(error.clone());
+                        self.notice = format!("Update download failed: {error}");
+                    }
+                }
+            }
+            if update_events {
+                ctx.request_repaint();
+            }
+
             // Drain completed asynchronous thumbnail decodes and upload to GPU
             while let Ok(res) = self.thumb_res_rx.try_recv() {
                 match res {
@@ -1646,6 +1837,35 @@ mod desktop {
                                         );
                                     });
                                 });
+
+                            // Software Update Available Pill
+                            if let Some(version) = self
+                                .update_result
+                                .as_ref()
+                                .filter(|r| r.update_available)
+                                .map(|r| r.latest.version.clone())
+                            {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(format!(
+                                                "Update v{version} available"
+                                            ))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(accent),
+                                        )
+                                        .fill(soft_accent(&self.theme))
+                                        .stroke(egui::Stroke::new(1.0_f32, accent))
+                                        .rounding(egui::Rounding::same(14.0))
+                                        .min_size(egui::vec2(0.0, 26.0)),
+                                    )
+                                    .on_hover_text("Open Settings to download and install the update")
+                                    .clicked()
+                                {
+                                    self.page = Page::Settings;
+                                }
+                            }
 
                             // + Import button
                             if ui
