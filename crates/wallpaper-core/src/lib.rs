@@ -21,6 +21,7 @@ pub mod setup_export;
 pub mod storage_cleanup;
 pub mod supervisor;
 pub mod telemetry;
+pub mod updater;
 pub mod wallpaper_pack;
 pub mod widgets;
 pub mod workshop;
@@ -72,6 +73,10 @@ use std::fmt;
 use std::str::FromStr;
 pub use storage_cleanup::{inspect_and_clean_storage, StorageCleanupReport};
 pub use telemetry::{DriveUsage, MediaNowPlaying, SystemStats, TelemetrySampler, WeatherStats};
+pub use updater::{
+    check_github_release, download_update_asset, is_allowed_update_url, is_newer_version,
+    parse_github_release_json, ReleaseInfo, UpdateCheckResult, DEFAULT_GITHUB_REPO,
+};
 pub use wallpaper_pack::{
     export_wallpaper_pack, extract_wallpaper_pack, read_pack_manifest_from_zip,
     WallpaperPackManifest,
