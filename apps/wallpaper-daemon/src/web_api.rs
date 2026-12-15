@@ -1031,22 +1031,22 @@ async fn handle_wallpaper(
         return Ok(());
     }
 
-    let (final_dest, title, download_guards) = if let Some((steam_path, steam_title)) = {
-        if raw_url.contains("steamcommunity.com") && raw_url.contains("id=") {
-            raw_url
-                .split("id=")
-                .nth(1)
-                .and_then(|s| s.split('&').next())
-                .and_then(|id_str| {
-                    wallpaper_core::scan_wallpaper_engine_items(&[])
-                        .into_iter()
-                        .find(|i| i.id == id_str && i.is_compatible_video)
-                        .map(|i| (i.file_path, i.title))
-                })
-        } else {
-            None
-        }
-    } {
+    let steam_match = if raw_url.contains("steamcommunity.com") && raw_url.contains("id=") {
+        raw_url
+            .split("id=")
+            .nth(1)
+            .and_then(|s| s.split('&').next())
+            .and_then(|id_str| {
+                wallpaper_core::scan_wallpaper_engine_items(&[])
+                    .into_iter()
+                    .find(|i| i.id == id_str && i.is_compatible_video)
+                    .map(|i| (i.file_path, i.title))
+            })
+    } else {
+        None
+    };
+    let (final_dest, title, download_guards) = if let Some((steam_path, steam_title)) = steam_match
+    {
         let title = req
             .title
             .filter(|t| !t.trim().is_empty())

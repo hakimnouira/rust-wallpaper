@@ -2211,7 +2211,7 @@ mod desktop {
             });
         }
         if restore_desktop_on_exit {
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(250));
             #[cfg(windows)]
             {
                 let _ = wallpaper_windows::set_desktop_icons_hidden(false);
@@ -2408,6 +2408,19 @@ mod desktop {
                                                 "Exported diagnostics bundle to {path} ({}).",
                                                 format_file_size(bytes)
                                             ));
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::DesktopIconsState {
+                                        hidden,
+                                        auto_hide_when_active,
+                                        restore_on_exit,
+                                    }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.desktop_icons_hidden = hidden;
+                                            next.desktop_icons_auto_hide = auto_hide_when_active;
+                                            next.desktop_icons_restore_on_exit = restore_on_exit;
                                             *state = Arc::new(next);
                                         }
                                     }
@@ -2626,6 +2639,19 @@ mod desktop {
                                                 "Exported diagnostics bundle to {path} ({}).",
                                                 format_file_size(bytes)
                                             ));
+                                            *state = Arc::new(next);
+                                        }
+                                    }
+                                    Ok(Response::DesktopIconsState {
+                                        hidden,
+                                        auto_hide_when_active,
+                                        restore_on_exit,
+                                    }) => {
+                                        if let Ok(mut state) = snapshot.lock() {
+                                            let mut next = (**state).clone();
+                                            next.desktop_icons_hidden = hidden;
+                                            next.desktop_icons_auto_hide = auto_hide_when_active;
+                                            next.desktop_icons_restore_on_exit = restore_on_exit;
                                             *state = Arc::new(next);
                                         }
                                     }
