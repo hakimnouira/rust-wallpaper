@@ -17,8 +17,11 @@ const MAX_UPDATE_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 /// Streaming read buffer size (64 KiB).
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 
-/// HTTP timeout for GitHub API and asset download requests.
-const REQUEST_TIMEOUT_SECS: u64 = 15;
+/// Connect timeout for GitHub API and asset download requests.
+const CONNECT_TIMEOUT_SECS: u64 = 15;
+
+/// Per-read idle timeout for GitHub API and large update asset downloads.
+const READ_TIMEOUT_SECS: u64 = 60;
 
 /// Maximum number of HTTP redirects followed when downloading an update asset.
 const MAX_REDIRECTS: usize = 5;
@@ -207,7 +210,8 @@ pub fn check_github_release(
 
     let user_agent = format!("RustWallpaper/{}", current_version.trim());
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .timeout_connect(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout_read(Duration::from_secs(READ_TIMEOUT_SECS))
         .build();
 
     let response = agent
@@ -247,7 +251,8 @@ pub fn download_update_asset(url: &str, dest_path: &Path) -> Result<u64, String>
     }
 
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .timeout_connect(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout_read(Duration::from_secs(READ_TIMEOUT_SECS))
         .redirects(0)
         .build();
 

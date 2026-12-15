@@ -1848,34 +1848,53 @@ mod desktop {
                                     });
                                 });
 
-                            // Software Update Available Pill
-                            if let Some(version) = self
+                            // One-click Software Update Pill
+                            if let Some((version, setup_url)) = self
                                 .update_result
                                 .as_ref()
                                 .filter(|r| r.update_available)
-                                .map(|r| r.latest.version.clone())
+                                .map(|r| {
+                                    (r.latest.version.clone(), r.latest.setup_asset_url.clone())
+                                })
                             {
+                                let is_installing = self.update_status == UpdateUiState::Installing;
+                                let busy = self.update_downloading || is_installing;
+                                let pill_label = if self.update_downloading {
+                                    "Downloading update…".to_string()
+                                } else if is_installing {
+                                    "Installing update…".to_string()
+                                } else if setup_url.is_some() {
+                                    format!("Update to v{version}")
+                                } else {
+                                    format!("Update v{version} available")
+                                };
+                                let hover = if setup_url.is_some() {
+                                    "Click to download and install this update automatically"
+                                } else {
+                                    "Open Settings to view and install this update"
+                                };
                                 if ui
-                                    .add(
+                                    .add_enabled(
+                                        !busy,
                                         egui::Button::new(
-                                            egui::RichText::new(format!(
-                                                "Update v{version} available"
-                                            ))
-                                            .size(11.5)
-                                            .strong()
-                                            .color(accent),
+                                            egui::RichText::new(pill_label)
+                                                .size(11.5)
+                                                .strong()
+                                                .color(accent),
                                         )
                                         .fill(soft_accent(&self.theme))
                                         .stroke(egui::Stroke::new(1.0_f32, accent))
                                         .rounding(egui::Rounding::same(14.0))
                                         .min_size(egui::vec2(0.0, 26.0)),
                                     )
-                                    .on_hover_text(
-                                        "Open Settings to download and install the update",
-                                    )
+                                    .on_hover_text(hover)
                                     .clicked()
                                 {
-                                    self.page = Page::Settings;
+                                    if let Some(asset_url) = setup_url {
+                                        self.start_update_download_and_install(asset_url);
+                                    } else {
+                                        self.page = Page::Settings;
+                                    }
                                 }
                             }
 

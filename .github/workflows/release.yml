@@ -39,12 +39,14 @@ jobs:
         run: cargo build --release -p wallpaper-ui -p wallpaper-daemon -p wallpaper-installer -p wallpaper-cli
 
       - name: Package ZIP, Extension, and standalone Setup.exe
+        id: pkg
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $root = "${{ github.workspace }}"
           $version = (Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
           if (-not $version) { throw "Could not determine version from Cargo.toml" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
           $pkgDir = Join-Path $root "release-pkg"
           New-Item -ItemType Directory -Force -Path (Join-Path $pkgDir "assets\wallpapers"), (Join-Path $pkgDir "bin\mpv"), (Join-Path $pkgDir "extension\unpacked"), (Join-Path $pkgDir "locales") | Out-Null
@@ -106,51 +108,26 @@ jobs:
 
           Compress-Archive -Path "$pkgDir\extension\unpacked\*" -DestinationPath (Join-Path $root "RustWallpaper-Extension.zip") -Force
 
-          # Build standalone self-extracting Setup.exe via Windows iexpress.exe
-          $stage = Join-Path $env:RUNNER_TEMP "rw-iexpress"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item $zipPath (Join-Path $stage "package.zip") -Force
-          $cmdContent = "@echo off`r`nsetlocal`r`nset `"EXTRACT=%TEMP%\RustWallpaper-Setup`"`r`nif exist `"%EXTRACT%`" rmdir /s /q `"%EXTRACT%`"`r`nmkdir `"%EXTRACT%`" >nul 2>&1`r`ntar.exe -xf `"%~dp0package.zip`" -C `"%EXTRACT%`" >nul 2>&1`r`nif errorlevel 1 (`r`n  powershell -NoProfile -ExecutionPolicy Bypass -Command `"Expand-Archive -LiteralPath '%~dp0package.zip' -DestinationPath '%EXTRACT%' -Force`"`r`n  if errorlevel 1 exit /b 1`r`)`r`n`"%EXTRACT%\RustWallpaper-Setup.exe`"`r`nrmdir /s /q `"%EXTRACT%`" 2>nul`r`n"
-          [System.IO.File]::WriteAllText((Join-Path $stage "run-setup.cmd"), $cmdContent, [System.Text.Encoding]::ASCII)
-
+          # Build standalone self-extracting Setup.exe preserving CLI arguments (--update, --auto-update, /S)
           $setupName = "RustWallpaper-$version-Setup.exe"
           $setupPath = Join-Path $root $setupName
-          $sedLines = @(
-            '[Version]'
-            'Class=IEXPRESS'
-            'SEDVersion=3'
-            '[Options]'
-            'PackagePurpose=InstallApp'
-            'ShowInstallProgramWindow=1'
-            'HideExtractAnimation=0'
-            'UseLongFileName=1'
-            'InsideCompressed=0'
-            'CAB_FixedSize=0'
-            'CAB_ResvCodeSigning=0'
-            'RebootMode=N'
-            'InstallPrompt='
-            'DisplayLicense='
-            'FinishMessage='
-            "TargetName=$setupPath"
-            "FriendlyName=RustWallpaper v$version Setup"
-            'AppLaunched=cmd.exe /c run-setup.cmd'
-            'PostInstallCmd=<None>'
-            'AdminQuietInstCmd='
-            'UserQuietInstCmd='
-            'SourceFiles=SourceFiles'
-            '[Strings]'
-            'FILE0="package.zip"'
-            'FILE1="run-setup.cmd"'
-            '[SourceFiles]'
-            "SourceFiles0=$stage\"
-            '[SourceFiles0]'
-            '%FILE0%='
-            '%FILE1%='
-          )
-          $sedPath = Join-Path $stage "installer.sed"
-          [System.IO.File]::WriteAllText($sedPath, ($sedLines -join "`r`n"), [System.Text.Encoding]::ASCII)
-          $proc = Start-Process "C:\Windows\System32\iexpress.exe" -ArgumentList "/N", "/Q", $sedPath -Wait -PassThru
-          if ($proc.ExitCode -ne 0) { throw "iexpress.exe failed with exit code $($proc.ExitCode)" }
+          $stubPath = Join-Path $pkgDir "RustWallpaper-Setup.exe"
+          $outStream = [System.IO.File]::Open($setupPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+          try {
+            $stubStream = [System.IO.File]::OpenRead($stubPath)
+            try { $stubStream.CopyTo($outStream) } finally { $stubStream.Dispose() }
+
+            $zipLength = [uint64](Get-Item $zipPath).Length
+            $zipStream = [System.IO.File]::OpenRead($zipPath)
+            try { $zipStream.CopyTo($outStream) } finally { $zipStream.Dispose() }
+
+            $lenBytes = [System.BitConverter]::GetBytes($zipLength)
+            $magicBytes = [System.Text.Encoding]::ASCII.GetBytes("RWPACK01")
+            $outStream.Write($lenBytes, 0, $lenBytes.Length)
+            $outStream.Write($magicBytes, 0, $magicBytes.Length)
+          } finally {
+            $outStream.Dispose()
+          }
 
           $setupInfo = Get-Item $setupPath
           if ($setupInfo.Length -lt 20MB) { throw "Generated $setupName is unexpectedly small ($($setupInfo.Length) bytes)" }
@@ -161,8 +138,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
-          name: RustWallpaper ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.pkg.outputs.version) }}
+          name: RustWallpaper ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.pkg.outputs.version) }}
           make_latest: true
           files: |
             RustWallpaper-*-Setup.exe

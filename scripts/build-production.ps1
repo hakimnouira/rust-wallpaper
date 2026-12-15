@@ -147,59 +147,28 @@ $ChecksumPath = "$ZipPath.sha256"
 $Checksum = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 "$Checksum  $(Split-Path -Leaf $ZipPath)" | Set-Content -Path $ChecksumPath -Encoding ascii
 
-# Build standalone self-extracting Setup.exe via Windows iexpress.exe
-$IexpressStage = Join-Path $env:TEMP ("RustWallpaper-iexpress-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $IexpressStage | Out-Null
+# Build standalone self-extracting Setup.exe preserving CLI arguments (--update, --auto-update, /S)
+$SetupName = "RustWallpaper-$Version-Setup.exe"
+$SetupPath = Join-Path $DistDir $SetupName
+$StubPath = Join-Path $DistDir "RustWallpaper-Setup.exe"
+$OutStream = [System.IO.File]::Open($SetupPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
 try {
-    Copy-Item $ZipPath (Join-Path $IexpressStage "package.zip") -Force
-    $CmdContent = "@echo off`r`nsetlocal`r`nset `"EXTRACT=%TEMP%\RustWallpaper-Setup`"`r`nif exist `"%EXTRACT%`" rmdir /s /q `"%EXTRACT%`"`r`nmkdir `"%EXTRACT%`" >nul 2>&1`r`ntar.exe -xf `"%~dp0package.zip`" -C `"%EXTRACT%`" >nul 2>&1`r`nif errorlevel 1 (`r`n  powershell -NoProfile -ExecutionPolicy Bypass -Command `"Expand-Archive -LiteralPath '%~dp0package.zip' -DestinationPath '%EXTRACT%' -Force`"`r`n  if errorlevel 1 exit /b 1`r`)`r`n`"%EXTRACT%\RustWallpaper-Setup.exe`"`r`nrmdir /s /q `"%EXTRACT%`" 2>nul`r`n"
-    [System.IO.File]::WriteAllText((Join-Path $IexpressStage "run-setup.cmd"), $CmdContent, [System.Text.Encoding]::ASCII)
+    $StubStream = [System.IO.File]::OpenRead($StubPath)
+    try { $StubStream.CopyTo($OutStream) } finally { $StubStream.Dispose() }
 
-    $SetupName = "RustWallpaper-$Version-Setup.exe"
-    $SetupPath = Join-Path $DistDir $SetupName
-    $SedLines = @(
-        '[Version]'
-        'Class=IEXPRESS'
-        'SEDVersion=3'
-        '[Options]'
-        'PackagePurpose=InstallApp'
-        'ShowInstallProgramWindow=1'
-        'HideExtractAnimation=0'
-        'UseLongFileName=1'
-        'InsideCompressed=0'
-        'CAB_FixedSize=0'
-        'CAB_ResvCodeSigning=0'
-        'RebootMode=N'
-        'InstallPrompt='
-        'DisplayLicense='
-        'FinishMessage='
-        "TargetName=$SetupPath"
-        "FriendlyName=RustWallpaper v$Version Setup"
-        'AppLaunched=cmd.exe /c run-setup.cmd'
-        'PostInstallCmd=<None>'
-        'AdminQuietInstCmd='
-        'UserQuietInstCmd='
-        'SourceFiles=SourceFiles'
-        '[Strings]'
-        'FILE0="package.zip"'
-        'FILE1="run-setup.cmd"'
-        '[SourceFiles]'
-        "SourceFiles0=$IexpressStage\"
-        '[SourceFiles0]'
-        '%FILE0%='
-        '%FILE1%='
-    )
-    $SedPath = Join-Path $IexpressStage "installer.sed"
-    [System.IO.File]::WriteAllText($SedPath, ($SedLines -join "`r`n"), [System.Text.Encoding]::ASCII)
-    $IexpressProc = Start-Process "C:\Windows\System32\iexpress.exe" -ArgumentList "/N", "/Q", $SedPath -Wait -PassThru
-    if ($IexpressProc.ExitCode -ne 0) {
-        throw "iexpress.exe failed with exit code $($IexpressProc.ExitCode)"
-    }
-    $SetupHash = (Get-FileHash -Path $SetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$SetupHash  $SetupName" | Set-Content -Path "$SetupPath.sha256" -Encoding ascii
+    $ZipLength = [uint64](Get-Item $ZipPath).Length
+    $ZipStream = [System.IO.File]::OpenRead($ZipPath)
+    try { $ZipStream.CopyTo($OutStream) } finally { $ZipStream.Dispose() }
+
+    $LenBytes = [System.BitConverter]::GetBytes($ZipLength)
+    $MagicBytes = [System.Text.Encoding]::ASCII.GetBytes("RWPACK01")
+    $OutStream.Write($LenBytes, 0, $LenBytes.Length)
+    $OutStream.Write($MagicBytes, 0, $MagicBytes.Length)
 } finally {
-    Remove-Item -Recurse -Force $IexpressStage -ErrorAction SilentlyContinue
+    $OutStream.Dispose()
 }
+$SetupHash = (Get-FileHash -Path $SetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+"$SetupHash  $SetupName" | Set-Content -Path "$SetupPath.sha256" -Encoding ascii
 
 $Artifacts = Get-ChildItem -Path $DistDir -Filter "*.exe"
 Write-Host "`nSuccessfully generated and validated release binaries in dist/:" -ForegroundColor Green

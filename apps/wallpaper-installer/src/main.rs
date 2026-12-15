@@ -157,6 +157,147 @@ impl Default for InstallerApp {
 }
 
 const INSTALL_MANIFEST_FILE: &str = ".rustwallpaper-install.json";
+const SFX_MAGIC: &[u8; 8] = b"RWPACK01";
+
+struct PayloadExtractGuard {
+    stage_dir: PathBuf,
+}
+
+impl PayloadExtractGuard {
+    fn package_dir(&self) -> PathBuf {
+        self.stage_dir.join("pkg")
+    }
+}
+
+impl Drop for PayloadExtractGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.stage_dir);
+    }
+}
+
+fn read_sfx_trailer(exe_path: &Path) -> Result<Option<(u64, u64)>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(exe_path).map_err(|e| {
+        format!(
+            "Failed to open installer executable '{}': {e}",
+            exe_path.display()
+        )
+    })?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to read installer metadata: {e}"))?
+        .len();
+    if file_len < 16 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::End(-16))
+        .map_err(|e| format!("Failed to seek installer trailer: {e}"))?;
+    let mut tail = [0u8; 16];
+    file.read_exact(&mut tail)
+        .map_err(|e| format!("Failed to read installer trailer: {e}"))?;
+    if &tail[8..16] != SFX_MAGIC {
+        return Ok(None);
+    }
+    let len_bytes: [u8; 8] = tail[0..8].try_into().unwrap();
+    let zip_len = u64::from_le_bytes(len_bytes);
+    if zip_len == 0 || zip_len + 16 >= file_len {
+        return Err("Embedded setup payload trailer is corrupted.".into());
+    }
+    let offset = file_len - 16 - zip_len;
+    Ok(Some((offset, zip_len)))
+}
+
+fn extract_embedded_payload(exe_path: &Path) -> Result<Option<PayloadExtractGuard>, String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let Some((offset, zip_len)) = read_sfx_trailer(exe_path)? else {
+        return Ok(None);
+    };
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stage_dir =
+        std::env::temp_dir().join(format!("rw-sfx-stage-{}-{nanos}", std::process::id()));
+    let pkg_dir = stage_dir.join("pkg");
+    std::fs::create_dir_all(&pkg_dir)
+        .map_err(|e| format!("Failed to create update staging directory: {e}"))?;
+    let guard = PayloadExtractGuard {
+        stage_dir: stage_dir.clone(),
+    };
+
+    let zip_path = stage_dir.join("package.zip");
+    {
+        let mut src = std::fs::File::open(exe_path)
+            .map_err(|e| format!("Failed to open installer payload: {e}"))?;
+        src.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("Failed to seek to embedded package: {e}"))?;
+        let dst = std::fs::File::create(&zip_path)
+            .map_err(|e| format!("Failed to create temporary package zip: {e}"))?;
+        let mut writer = std::io::BufWriter::new(dst);
+        let mut buf = [0u8; 64 * 1024];
+        let mut remaining = zip_len;
+        while remaining > 0 {
+            let to_read = remaining.min(buf.len() as u64) as usize;
+            let n = src
+                .read(&mut buf[..to_read])
+                .map_err(|e| format!("Failed while reading embedded package: {e}"))?;
+            if n == 0 {
+                return Err("Unexpected EOF inside embedded setup package.".into());
+            }
+            writer
+                .write_all(&buf[..n])
+                .map_err(|e| format!("Failed while writing temporary package zip: {e}"))?;
+            remaining -= n as u64;
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush temporary package zip: {e}"))?;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let mut tar_cmd = std::process::Command::new("tar.exe");
+        tar_cmd.arg("-xf").arg(&zip_path).arg("-C").arg(&pkg_dir);
+        tar_cmd.creation_flags(CREATE_NO_WINDOW);
+        let tar_ok = tar_cmd.status().map(|s| s.success()).unwrap_or(false);
+
+        if !tar_ok {
+            let escaped_zip = zip_path.to_string_lossy().replace('\'', "''");
+            let escaped_dst = pkg_dir.to_string_lossy().replace('\'', "''");
+            let ps_script = format!(
+                "Expand-Archive -LiteralPath '{escaped_zip}' -DestinationPath '{escaped_dst}' -Force"
+            );
+            let mut ps_cmd = std::process::Command::new("powershell");
+            ps_cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &ps_script,
+            ]);
+            ps_cmd.creation_flags(CREATE_NO_WINDOW);
+            let status = ps_cmd
+                .status()
+                .map_err(|e| format!("Failed to extract embedded update archive: {e}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "Failed to extract embedded update archive (exit code {:?}).",
+                    status.code()
+                ));
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(Some(guard))
+}
 
 fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
@@ -693,8 +834,11 @@ fn register_uninstaller(install_dir: &Path, version: &str) -> Result<(), String>
     Ok(())
 }
 
-fn candidate_roots() -> Vec<PathBuf> {
+fn candidate_roots(extra_root: Option<&Path>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
+    if let Some(root) = extra_root {
+        roots.push(root.to_path_buf());
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             roots.push(parent.to_path_buf());
@@ -711,15 +855,15 @@ fn candidate_roots() -> Vec<PathBuf> {
     roots
 }
 
-fn find_file_candidate(names: &[&str]) -> Option<PathBuf> {
-    candidate_roots()
+fn find_file_candidate(names: &[&str], extra_root: Option<&Path>) -> Option<PathBuf> {
+    candidate_roots(extra_root)
         .into_iter()
         .flat_map(|root| names.iter().map(move |name| root.join(name)))
         .find(|candidate| candidate.is_file())
 }
 
-fn find_dir_candidate(names: &[&str]) -> Option<PathBuf> {
-    candidate_roots()
+fn find_dir_candidate(names: &[&str], extra_root: Option<&Path>) -> Option<PathBuf> {
+    candidate_roots(extra_root)
         .into_iter()
         .flat_map(|root| names.iter().map(move |name| root.join(name)))
         .find(|candidate| candidate.is_dir())
@@ -789,15 +933,29 @@ fn stop_running_app_processes(target_dir: &Path) {
 }
 
 fn copy_required(source: &Path, destination: &Path, description: &str) -> Result<(), String> {
-    std::fs::copy(source, destination)
-        .map(|_| ())
-        .map_err(|error| {
-            format!(
-                "Failed to install {description} from '{}' to '{}': {error}",
-                source.display(),
-                destination.display()
-            )
-        })
+    let mut last_err = None;
+    for attempt in 0..15 {
+        match std::fs::copy(source, destination) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                // Retry briefly when Windows is releasing locks on replaced executables during auto-update.
+                let is_busy = error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32 | 33));
+                last_err = Some(error);
+                if is_busy && attempt + 1 < 15 {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    let error = last_err.unwrap_or_else(|| std::io::Error::other("unknown copy error"));
+    Err(format!(
+        "Failed to install {description} from '{}' to '{}': {error}",
+        source.display(),
+        destination.display()
+    ))
 }
 
 fn execute_installation(
@@ -811,6 +969,20 @@ fn execute_installation(
     let target_dir = validate_install_dir(&target_dir)?;
     let mut owned_files = std::collections::BTreeSet::<String>::new();
     let mut owned_dirs = std::collections::BTreeSet::<String>::new();
+
+    let _payload_guard = match std::env::current_exe() {
+        Ok(exe_path) => {
+            if read_sfx_trailer(&exe_path).ok().flatten().is_some() {
+                let _ = tx.send((0.02, "Extracting installation package…".into()));
+            }
+            extract_embedded_payload(&exe_path)?
+        }
+        Err(_) => None,
+    };
+    let payload_dir = _payload_guard
+        .as_ref()
+        .map(PayloadExtractGuard::package_dir);
+    let extra_root = payload_dir.as_deref();
 
     let _ = tx.send((
         0.05,
@@ -835,19 +1007,18 @@ fn execute_installation(
 
     // 1. Copy RustWallpaper.exe
     let _ = tx.send((0.25, "Installing Rust Wallpaper core executable…".into()));
-    let main_exe =
-        find_file_candidate(&["RustWallpaper.exe", "wallpaper-ui.exe"]).ok_or_else(|| {
+    let main_exe = find_file_candidate(&["RustWallpaper.exe", "wallpaper-ui.exe"], extra_root)
+        .ok_or_else(|| {
             "Could not find RustWallpaper.exe or wallpaper-ui.exe to install".to_string()
         })?;
 
     let dest_main_exe = target_dir.join("RustWallpaper.exe");
-    std::fs::copy(&main_exe, &dest_main_exe)
-        .map_err(|e| format!("Failed to copy RustWallpaper.exe: {e}"))?;
+    copy_required(&main_exe, &dest_main_exe, "RustWallpaper.exe")?;
     owned_files.insert("RustWallpaper.exe".into());
 
     // 2. The installed UI starts this companion daemon beside itself.
     let _ = tx.send((0.40, "Installing daemon companion binary…".into()));
-    let daemon_exe = find_file_candidate(&["wallpaper-daemon.exe"])
+    let daemon_exe = find_file_candidate(&["wallpaper-daemon.exe"], extra_root)
         .ok_or_else(|| "Release package is missing wallpaper-daemon.exe".to_string())?;
     copy_required(
         &daemon_exe,
@@ -858,14 +1029,14 @@ fn execute_installation(
 
     // 3. The uninstaller is required for a complete Windows installation.
     let _ = tx.send((0.55, "Installing uninstaller…".into()));
-    let uninstaller_exe = find_file_candidate(&["uninstall.exe"])
+    let uninstaller_exe = find_file_candidate(&["uninstall.exe"], extra_root)
         .ok_or_else(|| "Release package is missing uninstall.exe".to_string())?;
     let dest_uninstaller_exe = target_dir.join("uninstall.exe");
     copy_required(&uninstaller_exe, &dest_uninstaller_exe, "uninstaller")?;
     owned_files.insert("uninstall.exe".into());
 
     // 3b. Install CLI companion binary if present in the package.
-    if let Some(cli_exe) = find_file_candidate(&["wallpaper-cli.exe"]) {
+    if let Some(cli_exe) = find_file_candidate(&["wallpaper-cli.exe"], extra_root) {
         copy_required(
             &cli_exe,
             &target_dir.join("wallpaper-cli.exe"),
@@ -875,7 +1046,7 @@ fn execute_installation(
     }
 
     // 3c. Copy external translation files (locales/*.json) if present.
-    if let Some(locales_src) = find_dir_candidate(&["locales"]) {
+    if let Some(locales_src) = find_dir_candidate(&["locales"], extra_root) {
         let locales_dst = target_dir.join("locales");
         copy_dir_recursive(&locales_src, &locales_dst, &[])?;
         owned_dirs.insert("locales".into());
@@ -898,7 +1069,7 @@ fn execute_installation(
         "assets/wallpapers/sample-nature.mp4",
         "assets/wallpapers/sample-abstract.webm",
     ] {
-        if let Some(source) = find_file_candidate(&[asset]) {
+        if let Some(source) = find_file_candidate(&[asset], extra_root) {
             let destination = target_dir.join(asset);
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)
@@ -921,7 +1092,7 @@ fn execute_installation(
         0.75,
         "Configuring hardware-accelerated video engine (MPV)…".into(),
     ));
-    let mpv_exe = find_file_candidate(&["bin/mpv/mpv.exe", "mpv.exe"])
+    let mpv_exe = find_file_candidate(&["bin/mpv/mpv.exe", "mpv.exe"], extra_root)
         .or_else(|| {
             std::env::var("USERPROFILE")
                 .ok()
@@ -1014,13 +1185,15 @@ fn execute_installation(
         std::fs::create_dir_all(&ext_unpacked_dir)
             .map_err(|error| format!("Could not create browser extension directory: {error}"))?;
 
-        let unpacked_src =
-            find_dir_candidate(&["extension/unpacked", "extension", "extensions/chrome"])
-                .filter(|dir| dir.join("manifest.json").is_file())
-                .ok_or_else(|| {
-                    "Release package is missing unpacked browser extension files (manifest.json)"
-                        .to_string()
-                })?;
+        let unpacked_src = find_dir_candidate(
+            &["extension/unpacked", "extension", "extensions/chrome"],
+            extra_root,
+        )
+        .filter(|dir| dir.join("manifest.json").is_file())
+        .ok_or_else(|| {
+            "Release package is missing unpacked browser extension files (manifest.json)"
+                .to_string()
+        })?;
         copy_dir_recursive(&unpacked_src, &ext_unpacked_dir, &["chrome.crx"])?;
 
         if !ext_unpacked_dir.join("manifest.json").is_file()
@@ -1040,11 +1213,14 @@ fn execute_installation(
             copy_dir_recursive(&ext_unpacked_dir, &canonical_unpacked, &[])?;
         }
 
-        let crx_candidate = find_file_candidate(&[
-            "extension/chrome.crx",
-            "chrome.crx",
-            "RustWallpaper-Extension.crx",
-        ])
+        let crx_candidate = find_file_candidate(
+            &[
+                "extension/chrome.crx",
+                "chrome.crx",
+                "RustWallpaper-Extension.crx",
+            ],
+            extra_root,
+        )
         .ok_or_else(|| {
             "Release package is missing the signed browser extension package".to_string()
         })?;
@@ -1592,5 +1768,36 @@ mod tests {
             combined.update_dir,
             Some(PathBuf::from(r"D:\Apps\RustWallpaper"))
         );
+    }
+
+    #[test]
+    fn read_sfx_trailer_detects_and_validates_embedded_payload() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rw-sfx-trailer-test-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let plain = root.join("plain.exe");
+        std::fs::write(&plain, b"MZ-fake-executable-without-trailer").unwrap();
+        assert_eq!(super::read_sfx_trailer(&plain).unwrap(), None);
+
+        let fused = root.join("fused.exe");
+        let stub = b"MZ-stub-header";
+        let payload = b"PK\x03\x04fake-zip-payload";
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(stub);
+        bytes.extend_from_slice(payload);
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(super::SFX_MAGIC);
+        std::fs::write(&fused, &bytes).unwrap();
+
+        assert_eq!(
+            super::read_sfx_trailer(&fused).unwrap(),
+            Some((stub.len() as u64, payload.len() as u64))
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
