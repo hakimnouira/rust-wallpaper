@@ -386,7 +386,7 @@ fn compute_dominant_rgb(rgba: &[u8]) -> Option<[u8; 3]> {
     let mut g_sum = 0u64;
     let mut b_sum = 0u64;
     let mut weight_sum = 0u64;
-    for px in rgba.chunks_exact(4).step_by(4) {
+    for px in rgba.as_chunks::<4>().0.iter().step_by(4) {
         if px[3] < 128 {
             continue;
         }

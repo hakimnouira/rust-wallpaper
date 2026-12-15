@@ -498,7 +498,7 @@ fn extract_win32_shgetfileinfo(target_path: &str, size: u32) -> Option<(u32, u32
             let _ = DeleteDC(hdc);
             if lines > 0 {
                 let any_alpha = bgra.iter().skip(3).step_by(4).any(|&a| a != 0);
-                for px in bgra.chunks_exact_mut(4) {
+                for px in bgra.as_chunks_mut::<4>().0 {
                     px.swap(0, 2); // BGRA -> RGBA
                     if !any_alpha && (px[0] != 0 || px[1] != 0 || px[2] != 0) {
                         px[3] = 255;
