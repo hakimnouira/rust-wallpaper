@@ -116,8 +116,10 @@ fn autostart_command_with_delay(delay_secs: u32) -> Result<String, std::io::Erro
     ))
 }
 
+const DEFAULT_STARTUP_DELAY_SECS: u32 = 10;
+
 fn autostart_command() -> Result<String, std::io::Error> {
-    autostart_command_with_delay(0)
+    autostart_command_with_delay(DEFAULT_STARTUP_DELAY_SECS)
 }
 
 /// Enables or disables Windows startup with an optional `--startup-delay <N>` (0..=30s).
@@ -225,10 +227,15 @@ pub fn set_autostart_command(enabled: bool, command: Option<&str>) -> Result<(),
     Ok(())
 }
 
-/// Registers the installed UI so Windows starts it hidden in the notification area.
+/// Registers the installed UI so Windows starts it hidden in the notification area
+/// with a short startup delay to keep Windows logon impact low.
 #[cfg(windows)]
 pub fn set_autostart_for(executable: &std::path::Path) -> Result<(), std::io::Error> {
-    let command = format!("\"{}\" --tray", executable.display());
+    let command = format!(
+        "\"{}\" --tray --startup-delay {}",
+        executable.display(),
+        DEFAULT_STARTUP_DELAY_SECS
+    );
     set_autostart_command(true, Some(&command))
 }
 

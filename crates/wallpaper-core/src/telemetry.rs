@@ -416,46 +416,81 @@ fn query_battery_status() -> (Option<u8>, Option<bool>) {
 #[cfg(windows)]
 fn probe_gpu_utilization() -> Option<f32> {
     use std::os::windows::process::CommandExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const STARTUP_QUIET_SECS: u64 = 20;
+    const GPU_CACHE_TTL_SECS: u64 = 15;
 
-    // Fast path: NVIDIA SMI if available
-    if let Ok(output) = std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=utilization.gpu",
-            "--format=csv,noheader,nounits",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if let Some(first_line) = text.lines().next() {
-                if let Ok(val) = first_line.trim().parse::<f32>() {
-                    return Some(val.clamp(0.0, 100.0));
+    static START_TIME: OnceLock<Instant> = OnceLock::new();
+    let started = *START_TIME.get_or_init(Instant::now);
+    // Avoid spawning GPU helper subprocesses during the Windows logon measurement window.
+    if started.elapsed() < Duration::from_secs(STARTUP_QUIET_SECS) {
+        return None;
+    }
+
+    type GpuCacheEntry = (Instant, Option<f32>);
+    static GPU_CACHE: OnceLock<Mutex<Option<GpuCacheEntry>>> = OnceLock::new();
+    let cache = GPU_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, val)) = *guard {
+            if at.elapsed() < Duration::from_secs(GPU_CACHE_TTL_SECS) {
+                return val;
+            }
+        }
+    }
+
+    static NVIDIA_SMI_AVAILABLE: AtomicBool = AtomicBool::new(true);
+    let mut result: Option<f32> = None;
+
+    // Fast path: NVIDIA SMI if available (cached false on AMD/Intel systems after first miss).
+    if NVIDIA_SMI_AVAILABLE.load(Ordering::Relaxed) {
+        match std::process::Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=utilization.gpu",
+                "--format=csv,noheader,nounits",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(first_line) = text.lines().next() {
+                    if let Ok(val) = first_line.trim().parse::<f32>() {
+                        result = Some(val.clamp(0.0, 100.0));
+                    }
+                }
+            }
+            _ => {
+                NVIDIA_SMI_AVAILABLE.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    // Fallback: Windows PDH counter via typeperf (throttled to once every 15s).
+    if result.is_none() {
+        if let Ok(output) = std::process::Command::new("typeperf")
+            .args([
+                r"\GPU Engine(*engtype_3D)\Utilization Percentage",
+                "-sc",
+                "1",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(pct) = parse_typeperf_gpu_output(&text) {
+                    result = Some(pct);
                 }
             }
         }
     }
 
-    // Fallback: Windows PDH counter via typeperf (works for Intel/AMD/NVIDIA on Win10/11)
-    if let Ok(output) = std::process::Command::new("typeperf")
-        .args([
-            r"\GPU Engine(*engtype_3D)\Utilization Percentage",
-            "-sc",
-            "1",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if let Some(pct) = parse_typeperf_gpu_output(&text) {
-                return Some(pct);
-            }
-        }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), result));
     }
-
-    None
+    result
 }
 
 #[cfg(not(windows))]
