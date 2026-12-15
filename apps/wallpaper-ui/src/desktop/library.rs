@@ -404,7 +404,11 @@ impl DesktopApp {
             if ui
                 .selectable_label(
                     self.library_subtab == LibrarySubtab::Wallpapers,
-                    format!("Wallpapers ({})", snapshot.wallpapers.len()),
+                    format!(
+                        "{} ({})",
+                        self.i18n.t("library.wallpapers"),
+                        snapshot.wallpapers.len()
+                    ),
                 )
                 .clicked()
             {
@@ -413,7 +417,11 @@ impl DesktopApp {
             if ui
                 .selectable_label(
                     self.library_subtab == LibrarySubtab::Playlists,
-                    format!("Playlists ({})", snapshot.playlists.len()),
+                    format!(
+                        "{} ({})",
+                        self.i18n.t("library.playlists"),
+                        snapshot.playlists.len()
+                    ),
                 )
                 .clicked()
             {
@@ -422,16 +430,20 @@ impl DesktopApp {
             if ui
                 .selectable_label(
                     self.library_subtab == LibrarySubtab::SceneCreator,
-                    "Scene Creator",
+                    self.i18n.t("library.scene_creator"),
                 )
                 .clicked()
             {
                 self.library_subtab = LibrarySubtab::SceneCreator;
             }
             let health_label = if snapshot.health_issue_count > 0 {
-                format!("Health & Repair ({})", snapshot.health_issue_count)
+                format!(
+                    "{} ({})",
+                    self.i18n.t("library.health_repair"),
+                    snapshot.health_issue_count
+                )
             } else {
-                "Health & Repair".to_string()
+                self.i18n.t("library.health_repair").to_string()
             };
             if ui
                 .selectable_label(self.library_subtab == LibrarySubtab::Health, health_label)

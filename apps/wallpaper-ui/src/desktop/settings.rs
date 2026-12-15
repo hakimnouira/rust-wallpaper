@@ -29,8 +29,66 @@ fn fullscreen_label(mode: FullscreenPauseMode) -> &'static str {
 
 impl DesktopApp {
     pub(super) fn render_settings(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        ui.heading("Settings & diagnostics");
+        ui.heading(self.i18n.t("settings.heading"));
         ui.add_space(8.0);
+
+        // Language & Translations card (built-in + auto-discovered external locales/*.json)
+        card_frame(&self.theme).show(ui, |ui| {
+            ui.strong(self.i18n.t("settings.language_section"));
+            ui.small(self.i18n.t("settings.language_desc"));
+            ui.add_space(6.0);
+            let available = self.i18n.available_locales();
+            let current_code = self.i18n.current_code().to_string();
+            let current_label = self
+                .i18n
+                .current_meta()
+                .map(|m| format!("{} ({})", m.native_name, m.name))
+                .unwrap_or_else(|| current_code.clone());
+            let mut chosen_code: Option<String> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.i18n.t("settings.language_label"));
+                egui::ComboBox::from_id_salt("ui_language_selector")
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        for loc in &available {
+                            let label = format!("{} ({})", loc.native_name, loc.name);
+                            if ui
+                                .selectable_label(loc.code == current_code, label)
+                                .clicked()
+                            {
+                                chosen_code = Some(loc.code.clone());
+                            }
+                        }
+                    });
+                if ui.button(self.i18n.t("settings.reload_locales")).clicked() {
+                    let count = self.i18n.reload_external();
+                    self.notice = format!(
+                        "Reloaded translations ({} languages available, {count} external).",
+                        self.i18n.available_locales().len()
+                    );
+                }
+                if ui
+                    .button(self.i18n.t("settings.open_locales_folder"))
+                    .clicked()
+                {
+                    let user_locales = std::env::var_os("LOCALAPPDATA")
+                        .or_else(|| std::env::var_os("APPDATA"))
+                        .map(|d| {
+                            std::path::PathBuf::from(d)
+                                .join("RustWallpaper")
+                                .join("locales")
+                        });
+                    open_folder(user_locales);
+                }
+            });
+            if let Some(code) = chosen_code {
+                if self.i18n.set_language(&code) {
+                    self.save_prefs();
+                    self.notice = format!("Language switched to {code}.");
+                }
+            }
+        });
+        ui.add_space(10.0);
 
         ui.label("Connection");
         ui.label(if snapshot.connected {

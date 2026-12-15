@@ -413,6 +413,7 @@ mod desktop {
         pub(crate) update_checking: bool,
         pub(crate) update_downloading: bool,
         pub(crate) update_error: Option<String>,
+        pub(crate) i18n: wallpaper_core::Translator,
         pub(crate) update_result: Option<wallpaper_core::updater::UpdateCheckResult>,
     }
 
@@ -620,6 +621,10 @@ mod desktop {
                 update_downloading: false,
                 update_error: None,
                 update_result: None,
+                i18n: wallpaper_core::Translator::new(
+                    &prefs.language,
+                    wallpaper_core::Translator::default_search_dirs(),
+                ),
             };
             app.start_update_check(false);
             app
@@ -789,6 +794,7 @@ mod desktop {
                 hotkey_mute_char: self.hotkey_mute_char.clone(),
                 hotkey_icons_char: self.hotkey_icons_char.clone(),
                 hotkey_profile_char: self.hotkey_profile_char.clone(),
+                language: self.i18n.current_code().to_string(),
                 view_mode_list: self.view_mode == ViewMode::List,
                 thumb_scale: match self.thumb_scale {
                     ThumbnailScale::Small => 0,
@@ -1626,28 +1632,28 @@ mod desktop {
                         ui.add_space(6.0);
 
                         // Horizontal Navigation Tabs
-                        if self.nav_tab(ui, Page::Overview, "Overview") {
+                        if self.nav_tab(ui, Page::Overview, self.i18n.t("nav.overview")) {
                             self.page = Page::Overview;
                         }
-                        if self.nav_tab(ui, Page::Library, "Library") {
+                        if self.nav_tab(ui, Page::Library, self.i18n.t("nav.library")) {
                             self.page = Page::Library;
                         }
-                        if self.nav_tab(ui, Page::Browse, "Browse") {
+                        if self.nav_tab(ui, Page::Browse, self.i18n.t("nav.browse")) {
                             self.page = Page::Browse;
                         }
-                        if self.nav_tab(ui, Page::Monitors, "Monitors") {
+                        if self.nav_tab(ui, Page::Monitors, self.i18n.t("nav.monitors")) {
                             self.page = Page::Monitors;
                         }
-                        if self.nav_tab(ui, Page::Widgets, "Widgets") {
+                        if self.nav_tab(ui, Page::Widgets, self.i18n.t("nav.widgets")) {
                             self.page = Page::Widgets;
                         }
-                        if self.nav_tab(ui, Page::Extension, "Extension") {
+                        if self.nav_tab(ui, Page::Extension, self.i18n.t("nav.extension")) {
                             self.page = Page::Extension;
                         }
-                        if self.nav_tab(ui, Page::Appearance, "Appearance") {
+                        if self.nav_tab(ui, Page::Appearance, self.i18n.t("nav.appearance")) {
                             self.page = Page::Appearance;
                         }
-                        if self.nav_tab(ui, Page::Settings, "Settings") {
+                        if self.nav_tab(ui, Page::Settings, self.i18n.t("nav.settings")) {
                             self.page = Page::Settings;
                         }
 
@@ -1738,9 +1744,9 @@ mod desktop {
 
                             // Quick Toggle: Hide/Show Desktop Icons
                             let icons_lbl = if snapshot.desktop_icons_hidden {
-                                "👁 Show Icons"
+                                format!("👁 {}", self.i18n.t("topbar.show_icons"))
                             } else {
-                                "🙈 Hide Icons"
+                                format!("🙈 {}", self.i18n.t("topbar.hide_icons"))
                             };
                             if ui
                                 .add(
@@ -2701,8 +2707,13 @@ mod desktop {
 
     fn configure_fonts(ctx: &egui::Context) {
         let mut fonts = egui::FontDefinitions::default();
-        // Egui's bundled fonts provide fallback glyphs; load only the primary Windows UI font.
-        let font_candidates = [("segoeui", "C:\\Windows\\Fonts\\segoeui.ttf")];
+        // Load Windows UI font (Latin + Arabic) plus CJK fallback fonts for Chinese & Japanese.
+        let font_candidates = [
+            ("segoeui", "C:\\Windows\\Fonts\\segoeui.ttf"),
+            ("msyh", "C:\\Windows\\Fonts\\msyh.ttc"),
+            ("yugothic", "C:\\Windows\\Fonts\\YuGothR.ttc"),
+            ("simhei", "C:\\Windows\\Fonts\\simhei.ttf"),
+        ];
 
         for (name, path) in font_candidates {
             if let Ok(font_data) = std::fs::read(path) {

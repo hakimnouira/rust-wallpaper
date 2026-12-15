@@ -56,6 +56,9 @@ Copy-Item (Join-Path $RootDir "assets\icon.png") (Join-Path $DistAssetsDir "icon
 Copy-Item (Join-Path $RootDir "assets\app.manifest") (Join-Path $DistAssetsDir "app.manifest") -Force -ErrorAction Stop
 Copy-Item (Join-Path $RootDir "assets\wallpapers\sample-nature.mp4") (Join-Path $DistAssetsDir "wallpapers\sample-nature.mp4") -Force -ErrorAction Stop
 Copy-Item (Join-Path $RootDir "assets\wallpapers\sample-abstract.webm") (Join-Path $DistAssetsDir "wallpapers\sample-abstract.webm") -Force -ErrorAction Stop
+$DistLocalesDir = Join-Path $DistDir "locales"
+New-Item -ItemType Directory -Force -Path $DistLocalesDir | Out-Null
+Copy-Item (Join-Path $RootDir "locales\*") $DistLocalesDir -Force -ErrorAction Stop
 
 # Copy the bundled MPV/FFmpeg playback and thumbnail engine.
 $UserMpvDir = Join-Path $env:USERPROFILE ".mpv"
@@ -133,7 +136,7 @@ $ZipPath = Join-Path $DistDir "RustWallpaper-$Version-windows-x64.zip"
 $StagingDir = Join-Path $env:TEMP ("RustWallpaper-release-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $StagingDir | Out-Null
 try {
-    foreach ($runtimeItem in @("RustWallpaper.exe", "RustWallpaper-Setup.exe", "wallpaper-daemon.exe", "wallpaper-cli.exe", "uninstall.exe", "assets", "bin", "extension")) {
+    foreach ($runtimeItem in @("RustWallpaper.exe", "RustWallpaper-Setup.exe", "wallpaper-daemon.exe", "wallpaper-cli.exe", "uninstall.exe", "assets", "bin", "extension", "locales")) {
         Copy-Item (Join-Path $DistDir $runtimeItem) $StagingDir -Recurse -Force
     }
     Compress-Archive -Path (Join-Path $StagingDir "*") -DestinationPath $ZipPath -Force

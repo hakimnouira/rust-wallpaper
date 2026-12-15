@@ -874,6 +874,22 @@ fn execute_installation(
         owned_files.insert("wallpaper-cli.exe".into());
     }
 
+    // 3c. Copy external translation files (locales/*.json) if present.
+    if let Some(locales_src) = find_dir_candidate(&["locales"]) {
+        let locales_dst = target_dir.join("locales");
+        copy_dir_recursive(&locales_src, &locales_dst, &[])?;
+        owned_dirs.insert("locales".into());
+        if let Ok(entries) = std::fs::read_dir(&locales_dst) {
+            for entry in entries.flatten() {
+                if entry.path().is_file() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        owned_files.insert(format!("locales\\{name}"));
+                    }
+                }
+            }
+        }
+    }
+
     // 4. Copy packaged branding and demo wallpapers.
     let _ = tx.send((0.65, "Installing application assets…".into()));
     for asset in [

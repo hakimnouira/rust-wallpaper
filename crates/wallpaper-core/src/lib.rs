@@ -5,6 +5,7 @@ pub mod automation;
 pub mod diagnostics;
 pub mod filter;
 pub mod health;
+pub mod i18n;
 pub mod icon_packs;
 pub mod import_preview;
 pub mod layout_profiles;
@@ -36,6 +37,7 @@ pub use filter::{
     AspectRatioFilter, CodecFilter, LibraryQuery, ResolutionFilter, SortDirection, SortKey,
     StatusFilter, WallpaperKindFilter,
 };
+pub use i18n::{LocaleFile, LocaleMeta, Translator};
 pub use icon_packs::{
     delete_imported_icon_pack, import_icon_pack_archive, is_icon_pack_archive_ext,
     list_imported_icon_packs, match_icon_for_name, IconPackImportError, ImportedIconEntry,

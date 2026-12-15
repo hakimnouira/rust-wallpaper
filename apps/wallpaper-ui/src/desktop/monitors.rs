@@ -2,7 +2,7 @@ use super::*;
 
 impl DesktopApp {
     pub(super) fn render_monitors(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        ui.heading("Monitor manager");
+        ui.heading(self.i18n.t("monitors.heading"));
         ui.label(
             egui::RichText::new(
                 "Each display is controlled through the daemon's runtime supervisor.",
