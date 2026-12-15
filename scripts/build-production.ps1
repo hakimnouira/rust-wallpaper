@@ -11,7 +11,7 @@ Set-Location $RootDir
 # Build only: do not terminate running applications or modify user data.
 # 1. Compile all production binaries in release mode
 Write-Host "`n[1/4] Compiling release binaries with optimizations (LTO, strip)..." -ForegroundColor Yellow
-cargo build --release -p wallpaper-ui -p wallpaper-daemon -p wallpaper-installer
+cargo build --release -p wallpaper-ui -p wallpaper-daemon -p wallpaper-installer -p wallpaper-cli
 
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Release build failed."
@@ -45,8 +45,9 @@ Copy-Item (Join-Path $ReleaseDir "RustWallpaper.exe") (Join-Path $DistDir "RustW
 # Installer executable: RustWallpaper-Setup.exe
 Copy-Item (Join-Path $ReleaseDir "RustWallpaper-Setup.exe") (Join-Path $DistDir "RustWallpaper-Setup.exe") -Force -ErrorAction Stop
 
-# Companion daemon and uninstaller
+# Companion daemon, CLI, and uninstaller
 Copy-Item (Join-Path $ReleaseDir "wallpaper-daemon.exe") (Join-Path $DistDir "wallpaper-daemon.exe") -Force -ErrorAction Stop
+Copy-Item (Join-Path $ReleaseDir "wallpaper-cli.exe") (Join-Path $DistDir "wallpaper-cli.exe") -Force -ErrorAction Stop
 Copy-Item (Join-Path $ReleaseDir "uninstall.exe") (Join-Path $DistDir "uninstall.exe") -Force -ErrorAction Stop
 
 # Assets and bundled demo media
@@ -104,6 +105,7 @@ $RequiredFiles = @(
     "RustWallpaper.exe",
     "RustWallpaper-Setup.exe",
     "wallpaper-daemon.exe",
+    "wallpaper-cli.exe",
     "uninstall.exe",
     "bin\mpv\mpv.exe",
     "bin\mpv\ffmpeg.exe",
@@ -131,7 +133,7 @@ $ZipPath = Join-Path $DistDir "RustWallpaper-$Version-windows-x64.zip"
 $StagingDir = Join-Path $env:TEMP ("RustWallpaper-release-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $StagingDir | Out-Null
 try {
-    foreach ($runtimeItem in @("RustWallpaper.exe", "RustWallpaper-Setup.exe", "wallpaper-daemon.exe", "uninstall.exe", "assets", "bin", "extension")) {
+    foreach ($runtimeItem in @("RustWallpaper.exe", "RustWallpaper-Setup.exe", "wallpaper-daemon.exe", "wallpaper-cli.exe", "uninstall.exe", "assets", "bin", "extension")) {
         Copy-Item (Join-Path $DistDir $runtimeItem) $StagingDir -Recurse -Force
     }
     Compress-Archive -Path (Join-Path $StagingDir "*") -DestinationPath $ZipPath -Force

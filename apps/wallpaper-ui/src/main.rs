@@ -25,7 +25,11 @@ mod desktop {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
-    use theme::{accent_color, card_frame, monitor_fill, soft_accent, UiPrefs, UiTheme};
+    use theme::{
+        accent_color, badge_fill, card_frame, chip_fill, chip_stroke, danger_color, monitor_fill,
+        muted_color, primary_text, secondary_text, soft_accent, subtle_frame, success_color,
+        warning_color, UiPrefs, UiTheme,
+    };
     use tokio::runtime::Builder;
     use tokio::time::timeout;
     use wallpaper_core::{
@@ -779,7 +783,7 @@ mod desktop {
             );
         }
 
-        fn draw_brand_mark(ui: &mut egui::Ui, accent: egui::Color32) -> egui::Response {
+        fn draw_brand_mark(ui: &mut egui::Ui, accent: egui::Color32, dark: bool) -> egui::Response {
             let size = egui::vec2(22.0, 22.0);
             let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
             let p = ui.painter();
@@ -801,7 +805,11 @@ mod desktop {
             ];
             p.add(egui::Shape::convex_polygon(
                 inner_pts,
-                egui::Color32::from_rgb(10, 11, 14),
+                if dark {
+                    egui::Color32::from_rgb(10, 11, 14)
+                } else {
+                    egui::Color32::from_rgb(236, 241, 247)
+                },
                 egui::Stroke::NONE,
             ));
             resp
@@ -810,15 +818,9 @@ mod desktop {
         fn nav_tab(&self, ui: &mut egui::Ui, page: Page, label: &str) -> bool {
             let active = self.page == page;
             let text_color = if active {
-                if self.theme.dark_mode {
-                    egui::Color32::from_rgb(244, 245, 248)
-                } else {
-                    egui::Color32::from_rgb(15, 23, 42)
-                }
-            } else if self.theme.dark_mode {
-                egui::Color32::from_rgb(138, 147, 166)
+                primary_text(&self.theme)
             } else {
-                egui::Color32::from_rgb(100, 116, 139)
+                secondary_text(&self.theme)
             };
             let text = egui::RichText::new(label).size(13.0).color(text_color);
             let btn = egui::Button::new(if active { text.strong() } else { text })
@@ -1408,14 +1410,14 @@ mod desktop {
                         .fill(if dark {
                             egui::Color32::from_rgb(10, 11, 14)
                         } else {
-                            egui::Color32::from_rgb(246, 248, 252)
+                            egui::Color32::from_rgb(236, 241, 247)
                         })
                         .stroke(egui::Stroke::new(
                             1.0_f32,
                             if dark {
                                 egui::Color32::from_rgb(29, 33, 45)
                             } else {
-                                egui::Color32::from_rgb(220, 224, 235)
+                                egui::Color32::from_rgb(186, 198, 214)
                             },
                         ))
                         .inner_margin(egui::Margin::symmetric(18.0, 10.0)),
@@ -1423,7 +1425,7 @@ mod desktop {
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         // Brand Mark (clickable -> Overview)
-                        if Self::draw_brand_mark(ui, accent)
+                        if Self::draw_brand_mark(ui, accent, dark)
                             .on_hover_text("Go to Overview")
                             .clicked()
                         {
@@ -1466,16 +1468,12 @@ mod desktop {
                                     egui::Button::new(
                                         egui::RichText::new("Tray")
                                             .size(12.0)
-                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                            .color(secondary_text(&self.theme)),
                                     )
                                     .fill(egui::Color32::TRANSPARENT)
                                     .stroke(egui::Stroke::new(
                                         1.0_f32,
-                                        if dark {
-                                            egui::Color32::from_rgb(29, 33, 45)
-                                        } else {
-                                            egui::Color32::from_rgb(210, 215, 228)
-                                        },
+                                        chip_stroke(&self.theme, false),
                                     ))
                                     .rounding(egui::Rounding::same(7.0))
                                     .min_size(egui::vec2(0.0, 28.0)),
@@ -1507,14 +1505,24 @@ mod desktop {
                             };
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(boot_lbl).size(11.5))
-                                        .fill(if self.autostart_enabled {
+                                    egui::Button::new(egui::RichText::new(boot_lbl).size(11.5).color(
+                                        if self.autostart_enabled {
+                                            success_color(&self.theme)
+                                        } else {
+                                            primary_text(&self.theme)
+                                        },
+                                    ))
+                                    .fill(if self.autostart_enabled {
+                                        if dark {
                                             egui::Color32::from_rgb(20, 48, 36)
                                         } else {
-                                            egui::Color32::TRANSPARENT
-                                        })
-                                        .rounding(egui::Rounding::same(7.0))
-                                        .min_size(egui::vec2(0.0, 28.0)),
+                                            egui::Color32::from_rgb(212, 239, 222)
+                                        }
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .rounding(egui::Rounding::same(7.0))
+                                    .min_size(egui::vec2(0.0, 28.0)),
                                 )
                                 .on_hover_text("Toggle Start on Windows Boot (--tray)")
                                 .clicked()
@@ -1543,14 +1551,20 @@ mod desktop {
                             };
                             if ui
                                 .add(
-                                    egui::Button::new(egui::RichText::new(icons_lbl).size(11.5))
-                                        .fill(if snapshot.desktop_icons_hidden {
-                                            egui::Color32::from_rgb(35, 30, 58)
+                                    egui::Button::new(egui::RichText::new(icons_lbl).size(11.5).color(
+                                        if snapshot.desktop_icons_hidden {
+                                            accent
                                         } else {
-                                            egui::Color32::TRANSPARENT
-                                        })
-                                        .rounding(egui::Rounding::same(7.0))
-                                        .min_size(egui::vec2(0.0, 28.0)),
+                                            primary_text(&self.theme)
+                                        },
+                                    ))
+                                    .fill(if snapshot.desktop_icons_hidden {
+                                        soft_accent(&self.theme)
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .rounding(egui::Rounding::same(7.0))
+                                    .min_size(egui::vec2(0.0, 28.0)),
                                 )
                                 .on_hover_text("Toggle Windows Desktop Icons (Alt+H)")
                                 .clicked()
@@ -1570,21 +1584,33 @@ mod desktop {
                             let (pill_bg, dot_color, status_text) = if snapshot.connected {
                                 if playing_count > 0 {
                                     (
-                                        egui::Color32::from_rgb(16, 36, 26),
-                                        egui::Color32::from_rgb(34, 197, 94),
+                                        if dark {
+                                            egui::Color32::from_rgb(16, 36, 26)
+                                        } else {
+                                            egui::Color32::from_rgb(214, 240, 224)
+                                        },
+                                        success_color(&self.theme),
                                         format!("{playing_count} Active"),
                                     )
                                 } else {
                                     (
-                                        egui::Color32::from_rgb(30, 27, 16),
-                                        egui::Color32::from_rgb(245, 158, 11),
+                                        if dark {
+                                            egui::Color32::from_rgb(30, 27, 16)
+                                        } else {
+                                            egui::Color32::from_rgb(248, 236, 212)
+                                        },
+                                        warning_color(&self.theme),
                                         "Paused".to_string(),
                                     )
                                 }
                             } else {
                                 (
-                                    egui::Color32::from_rgb(38, 18, 22),
-                                    egui::Color32::from_rgb(239, 68, 68),
+                                    if dark {
+                                        egui::Color32::from_rgb(38, 18, 22)
+                                    } else {
+                                        egui::Color32::from_rgb(248, 220, 222)
+                                    },
+                                    danger_color(&self.theme),
                                     "Offline".to_string(),
                                 )
                             };
@@ -1683,15 +1709,11 @@ mod desktop {
                                 .fill(if dark {
                                     egui::Color32::from_rgb(18, 20, 28)
                                 } else {
-                                    egui::Color32::from_rgb(236, 240, 247)
+                                    egui::Color32::from_rgb(226, 233, 242)
                                 })
                                 .stroke(egui::Stroke::new(
                                     1.0_f32,
-                                    if dark {
-                                        egui::Color32::from_rgb(29, 33, 45)
-                                    } else {
-                                        egui::Color32::from_rgb(210, 215, 228)
-                                    },
+                                    chip_stroke(&self.theme, false),
                                 ))
                                 .rounding(egui::Rounding::same(8.0))
                                 .inner_margin(egui::Margin::symmetric(10.0, 4.0))
@@ -1700,7 +1722,7 @@ mod desktop {
                                         ui.label(
                                             egui::RichText::new("Ctrl+K")
                                                 .size(10.5)
-                                                .color(egui::Color32::from_rgb(120, 128, 145)),
+                                                .color(secondary_text(&self.theme)),
                                         );
                                         let resp = ui.add(
                                             egui::TextEdit::singleline(&mut self.query.search)
@@ -1758,17 +1780,17 @@ mod desktop {
                         .fill(if dark {
                             egui::Color32::from_rgb(10, 11, 14)
                         } else {
-                            egui::Color32::from_rgb(238, 241, 246)
+                            egui::Color32::from_rgb(226, 233, 242)
                         })
                         .stroke(egui::Stroke::new(
                             1.0_f32,
                             if dark {
                                 egui::Color32::from_rgb(29, 33, 45)
                             } else {
-                                egui::Color32::from_rgb(220, 224, 235)
+                                egui::Color32::from_rgb(186, 198, 214)
                             },
                         ))
-                        .inner_margin(egui::Margin::symmetric(18.0, 5.0)),
+                        .inner_margin(egui::Margin::symmetric(18.0, 6.0)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {

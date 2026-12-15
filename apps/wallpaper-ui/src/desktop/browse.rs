@@ -1,5 +1,4 @@
 use super::extension::open_url_in_default_browser;
-use super::theme::{muted_color, subtle_frame};
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -96,10 +95,10 @@ impl DesktopApp {
                     self.page = Page::Extension;
                 }
                 if snapshot.extension_status.registered {
-                    ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "● Extension Ready");
+                    ui.colored_label(success_color(&self.theme), "● Extension Ready");
                 } else {
                     ui.colored_label(
-                        egui::Color32::from_rgb(245, 158, 11),
+                        warning_color(&self.theme),
                         "● Extension Not Registered",
                     );
                 }

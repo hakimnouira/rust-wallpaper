@@ -36,7 +36,7 @@ jobs:
           }
 
       - name: Build release binaries
-        run: cargo build --release -p wallpaper-ui -p wallpaper-daemon -p wallpaper-installer
+        run: cargo build --release -p wallpaper-ui -p wallpaper-daemon -p wallpaper-installer -p wallpaper-cli
 
       - name: Package ZIP, Extension, and standalone Setup.exe
         shell: pwsh
@@ -51,6 +51,7 @@ jobs:
 
           Copy-Item "$root\target\release\RustWallpaper.exe" "$pkgDir\RustWallpaper.exe" -Force
           Copy-Item "$root\target\release\wallpaper-daemon.exe" "$pkgDir\wallpaper-daemon.exe" -Force
+          Copy-Item "$root\target\release\wallpaper-cli.exe" "$pkgDir\wallpaper-cli.exe" -Force
           Copy-Item "$root\target\release\RustWallpaper-Setup.exe" "$pkgDir\RustWallpaper-Setup.exe" -Force
           Copy-Item "$root\target\release\uninstall.exe" "$pkgDir\uninstall.exe" -Force
 
@@ -82,6 +83,7 @@ jobs:
             "RustWallpaper.exe",
             "RustWallpaper-Setup.exe",
             "wallpaper-daemon.exe",
+            "wallpaper-cli.exe",
             "uninstall.exe",
             "bin\mpv\mpv.exe",
             "bin\mpv\ffmpeg.exe",

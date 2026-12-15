@@ -39,7 +39,7 @@ impl DesktopApp {
             "Disconnected"
         });
         if let Some(error) = &snapshot.last_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            ui.colored_label(danger_color(&self.theme), error);
         }
         ui.small("Closing the window (X) quits both the UI and wallpaper daemon. Click 'Tray' in the top bar to keep Rust Wallpaper running in the notification area.");
         ui.horizontal(|ui| {
@@ -156,7 +156,7 @@ impl DesktopApp {
                             ui.label(format_file_size(p.estimated_gpu_framebuffer_bytes));
                             if p.adaptive_throttled {
                                 ui.colored_label(
-                                    egui::Color32::from_rgb(245, 158, 11),
+                                    warning_color(&self.theme),
                                     format!(
                                         "{} FPS",
                                         p.effective_fps_cap.unwrap_or(30)
@@ -316,7 +316,7 @@ impl DesktopApp {
             .changed();
         if snapshot.adaptive_active {
             ui.colored_label(
-                egui::Color32::from_rgb(245, 158, 11),
+                warning_color(&self.theme),
                 format!(
                     "Adaptive active: {} ({} FPS · {:.0}% scale)",
                     snapshot.adaptive_reason.as_deref().unwrap_or("Throttled"),
@@ -1234,13 +1234,17 @@ impl DesktopApp {
         ui.add_space(4.0);
         if let Some(ref active) = snapshot.active_automation_rule {
             egui::Frame::none()
-                .fill(egui::Color32::from_rgb(28, 42, 34))
+                .fill(if self.theme.dark_mode {
+                    egui::Color32::from_rgb(28, 42, 34)
+                } else {
+                    egui::Color32::from_rgb(214, 240, 224)
+                })
                 .rounding(6.0)
                 .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.colored_label(
-                            egui::Color32::from_rgb(130, 225, 160),
+                            success_color(&self.theme),
                             format!("Active rule: {active}"),
                         );
                     });
@@ -1535,7 +1539,7 @@ impl DesktopApp {
                 if self.theme.dark_mode {
                     egui::Color32::from_rgb(18, 20, 26)
                 } else {
-                    egui::Color32::from_rgb(232, 236, 242)
+                    egui::Color32::from_rgb(226, 233, 242)
                 },
             );
             let bar_count = 16usize;

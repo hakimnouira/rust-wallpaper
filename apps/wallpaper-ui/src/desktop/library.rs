@@ -35,11 +35,7 @@ impl DesktopApp {
             egui::RichText::new("Active Displays")
                 .size(13.0)
                 .strong()
-                .color(if dark {
-                    egui::Color32::from_rgb(209, 213, 219)
-                } else {
-                    egui::Color32::from_rgb(51, 65, 85)
-                }),
+                .color(primary_text(&self.theme)),
         );
         ui.add_space(4.0);
 
@@ -117,7 +113,7 @@ impl DesktopApp {
                     .fill(if dark {
                         egui::Color32::from_rgb(18, 20, 28)
                     } else {
-                        egui::Color32::from_rgb(246, 248, 252)
+                        egui::Color32::from_rgb(236, 241, 247)
                     })
                     .stroke(egui::Stroke::new(
                         if is_targeted { 1.5_f32 } else { 1.0_f32 },
@@ -126,7 +122,7 @@ impl DesktopApp {
                         } else if dark {
                             egui::Color32::from_rgb(29, 33, 45)
                         } else {
-                            egui::Color32::from_rgb(220, 224, 235)
+                            egui::Color32::from_rgb(186, 198, 214)
                         },
                     ))
                     .rounding(egui::Rounding::same(10.0))
@@ -151,13 +147,17 @@ impl DesktopApp {
                                 ui.painter().rect_filled(
                                     thumb_rect,
                                     egui::Rounding::same(6.0),
-                                    egui::Color32::from_rgb(12, 14, 20),
+                                    if dark {
+                                        egui::Color32::from_rgb(12, 14, 20)
+                                    } else {
+                                        egui::Color32::from_rgb(214, 222, 234)
+                                    },
                                 );
                             }
                             ui.painter().rect_stroke(
                                 thumb_rect,
                                 egui::Rounding::same(6.0),
-                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(35, 40, 56)),
+                                egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)),
                             );
 
                             ui.add_space(6.0);
@@ -176,15 +176,15 @@ impl DesktopApp {
                                 ui.label(
                                     egui::RichText::new(meta_line)
                                         .size(11.0)
-                                        .color(egui::Color32::from_rgb(138, 147, 166)),
+                                        .color(secondary_text(&self.theme)),
                                 );
 
                                 let (dot_col, state_label) = match item.player_suspended {
                                     Some(false) => {
-                                        (egui::Color32::from_rgb(34, 197, 94), "Playing")
+                                        (success_color(&self.theme), "Playing")
                                     }
-                                    Some(true) => (egui::Color32::from_rgb(245, 158, 11), "Paused"),
-                                    None => (egui::Color32::from_rgb(120, 128, 145), "Idle"),
+                                    Some(true) => (warning_color(&self.theme), "Paused"),
+                                    None => (secondary_text(&self.theme), "Idle"),
                                 };
                                 ui.horizontal(|ui| {
                                     let short_title = compact_wallpaper_title(&item.title, 22);
@@ -306,7 +306,7 @@ impl DesktopApp {
                         ui.add_space(6.0);
                         for w in &preview.warnings {
                             ui.colored_label(
-                                egui::Color32::from_rgb(245, 158, 11),
+                                warning_color(&self.theme),
                                 format!("⚠ {w}"),
                             );
                         }
@@ -314,7 +314,7 @@ impl DesktopApp {
                     if let Some(ref dup_title) = preview.duplicate_title {
                         ui.add_space(6.0);
                         ui.colored_label(
-                            egui::Color32::from_rgb(245, 158, 11),
+                            warning_color(&self.theme),
                             format!("Duplicate detected: already in library as \"{dup_title}\"."),
                         );
                     }
@@ -661,12 +661,16 @@ impl DesktopApp {
         if let Some(ref pl_id) = self.active_playlist_id {
             if let Some(pl) = snapshot.playlists.iter().find(|p| &p.id == pl_id) {
                 egui::Frame::group(ui.style())
-                    .fill(egui::Color32::from_rgb(20, 32, 46))
+                    .fill(if self.theme.dark_mode {
+                        egui::Color32::from_rgb(20, 32, 46)
+                    } else {
+                        egui::Color32::from_rgb(219, 234, 254)
+                    })
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.colored_label(
-                                egui::Color32::from_rgb(34, 197, 94),
+                                success_color(&self.theme),
                                 "Active Playlist:",
                             );
                             ui.strong(&pl.name);
@@ -724,7 +728,7 @@ impl DesktopApp {
                             snapshot.connected,
                             egui::Button::new(
                                 egui::RichText::new("🗑 Remove Selected")
-                                    .color(egui::Color32::from_rgb(230, 80, 80)),
+                                    .color(danger_color(&self.theme)),
                             ),
                         )
                         .clicked()
@@ -1014,17 +1018,17 @@ impl DesktopApp {
                             .fill(if self.theme.dark_mode {
                                 egui::Color32::from_rgb(20, 22, 28)
                             } else {
-                                egui::Color32::from_rgb(244, 246, 250)
+                                egui::Color32::from_rgb(236, 241, 247)
                             })
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
                                 if self.theme.dark_mode {
                                     egui::Color32::from_rgb(34, 36, 48)
                                 } else {
-                                    egui::Color32::from_rgb(220, 224, 235)
+                                    egui::Color32::from_rgb(186, 198, 214)
                                 },
                             ))
-                            .inner_margin(egui::Margin::same(12.0)),
+                            .inner_margin(egui::Margin::same(14.0)),
                     )
                     .show_inside(ui, |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1068,7 +1072,11 @@ impl DesktopApp {
                                         ui.painter().rect_filled(
                                             ui.available_rect_before_wrap(),
                                             egui::Rounding::same(6.0),
-                                            egui::Color32::from_rgb(16, 17, 22),
+                                            if self.theme.dark_mode {
+                                                egui::Color32::from_rgb(16, 17, 22)
+                                            } else {
+                                                egui::Color32::from_rgb(214, 222, 234)
+                                            },
                                         );
                                         ui.small("No Preview");
                                     }
@@ -1100,7 +1108,7 @@ impl DesktopApp {
                                 }
                                 if !inspector_playing.is_empty() {
                                     ui.colored_label(
-                                        egui::Color32::from_rgb(16, 185, 129),
+                                        success_color(&self.theme),
                                         format!("▶ Playing on {}", inspector_playing.join(", ")),
                                     );
                                 }
@@ -1215,19 +1223,27 @@ impl DesktopApp {
                                 let horiz_btn = egui::Button::new(
                                     egui::RichText::new("↔ Horizontal")
                                         .strong()
-                                        .color(if !is_vert { egui::Color32::WHITE } else { egui::Color32::from_gray(170) }),
+                                        .color(if !is_vert {
+                                            primary_text(&self.theme)
+                                        } else {
+                                            secondary_text(&self.theme)
+                                        }),
                                 )
-                                .fill(if !is_vert { egui::Color32::from_rgb(45, 52, 70) } else { egui::Color32::from_rgb(24, 26, 34) })
-                                .stroke(egui::Stroke::new(1.0_f32, if !is_vert { accent_color(&self.theme) } else { egui::Color32::from_rgb(45, 48, 60) }))
+                                .fill(chip_fill(&self.theme, !is_vert))
+                                .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, !is_vert)))
                                 .rounding(egui::Rounding::same(5.0));
 
                                 let vert_btn = egui::Button::new(
                                     egui::RichText::new("↕ Vertical (90°)")
                                         .strong()
-                                        .color(if is_vert { egui::Color32::WHITE } else { egui::Color32::from_gray(170) }),
+                                        .color(if is_vert {
+                                            primary_text(&self.theme)
+                                        } else {
+                                            secondary_text(&self.theme)
+                                        }),
                                 )
-                                .fill(if is_vert { egui::Color32::from_rgb(45, 52, 70) } else { egui::Color32::from_rgb(24, 26, 34) })
-                                .stroke(egui::Stroke::new(1.0_f32, if is_vert { accent_color(&self.theme) } else { egui::Color32::from_rgb(45, 48, 60) }))
+                                .fill(chip_fill(&self.theme, is_vert))
+                                .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, is_vert)))
                                 .rounding(egui::Rounding::same(5.0));
 
                                 let half_w = (ui.available_width() - 6.0) / 2.0;
@@ -1714,7 +1730,7 @@ impl DesktopApp {
                                 (wp.metadata.peak_ram_mb, wp.metadata.peak_cpu_percent)
                             {
                                 ui.colored_label(
-                                    egui::Color32::from_rgb(16, 185, 129),
+                                    success_color(&self.theme),
                                     format!("Peak RAM: {ram} MB  •  Peak CPU: {cpu:.1}%"),
                                 );
                                 ui.small("GPU Acceleration: Active (Fluid playback)");
@@ -1725,7 +1741,7 @@ impl DesktopApp {
                                     benchmark_req = Some(wp.id);
                                 }
                             } else {
-                                ui.colored_label(egui::Color32::from_gray(180), "Not measured yet");
+                                ui.colored_label(secondary_text(&self.theme), "Not measured yet");
                                 ui.small("Measures peak usage for first 10s, then turns off.");
                                 if ui.button("⚡ Measure Peak Usage (10s)").clicked() {
                                     benchmark_req = Some(wp.id);
@@ -1774,7 +1790,7 @@ impl DesktopApp {
                                 if ui
                                     .button(
                                         egui::RichText::new("🗑 Remove")
-                                            .color(egui::Color32::from_rgb(239, 68, 68)),
+                                            .color(danger_color(&self.theme)),
                                     )
                                     .clicked()
                                 {
@@ -1845,9 +1861,9 @@ impl DesktopApp {
                                                 "☆"
                                             };
                                             let star_color = if wallpaper.metadata.is_favorite {
-                                                egui::Color32::from_rgb(250, 204, 21)
+                                                warning_color(&self.theme)
                                             } else {
-                                                egui::Color32::from_gray(140)
+                                                secondary_text(&self.theme)
                                             };
                                             if ui
                                                 .add(
@@ -1875,7 +1891,7 @@ impl DesktopApp {
                                             );
                                             if !row_playing.is_empty() {
                                                 ui.colored_label(
-                                                    egui::Color32::from_rgb(16, 185, 129),
+                                                    success_color(&self.theme),
                                                     format!(
                                                         "▶ Playing ({})",
                                                         row_playing.join(", ")
@@ -1886,18 +1902,22 @@ impl DesktopApp {
                                                 wallpaper.metadata.resolution_category
                                             {
                                                 ui.colored_label(
-                                                    egui::Color32::from_rgb(60, 160, 240),
+                                                    accent_color(&self.theme),
                                                     format!("[{}]", cat),
                                                 );
                                             }
                                             if wallpaper.metadata.is_horizontal() {
                                                 ui.colored_label(
-                                                    egui::Color32::from_rgb(100, 180, 255),
+                                                    accent_color(&self.theme),
                                                     "[Landscape]",
                                                 );
                                             } else if wallpaper.metadata.is_vertical() {
                                                 ui.colored_label(
-                                                    egui::Color32::from_rgb(200, 130, 240),
+                                                    if self.theme.dark_mode {
+                                                        egui::Color32::from_rgb(200, 130, 240)
+                                                    } else {
+                                                        egui::Color32::from_rgb(126, 34, 206)
+                                                    },
                                                     "[Portrait]",
                                                 );
                                             }
@@ -1906,13 +1926,13 @@ impl DesktopApp {
                                                 wallpaper.metadata.peak_cpu_percent,
                                             ) {
                                                 ui.colored_label(
-                                                    egui::Color32::from_rgb(80, 210, 120),
+                                                    success_color(&self.theme),
                                                     format!("[⚡ {ram}MB • {cpu:.1}%]"),
                                                 );
                                             }
                                             if let Some(d) = wallpaper.metadata.duration_secs {
                                                 ui.colored_label(
-                                                    egui::Color32::from_rgb(180, 180, 180),
+                                                    secondary_text(&self.theme),
                                                     format_duration(d),
                                                 );
                                             }
@@ -2136,7 +2156,7 @@ impl DesktopApp {
                                         if ui
                                             .button(
                                                 egui::RichText::new("Remove Wallpaper")
-                                                    .color(egui::Color32::from_rgb(239, 68, 68)),
+                                                    .color(danger_color(&self.theme)),
                                             )
                                             .clicked()
                                         {
@@ -2174,16 +2194,20 @@ impl DesktopApp {
                                         ui.painter().rect_filled(
                                             thumb_rect,
                                             egui::Rounding::same(8.0),
-                                            egui::Color32::from_rgb(18, 20, 28),
+                                            if self.theme.dark_mode {
+                                                egui::Color32::from_rgb(18, 20, 28)
+                                            } else {
+                                                egui::Color32::from_rgb(214, 222, 234)
+                                            },
                                         );
                                     }
 
                                     let border_color = if is_current || card_hovered {
                                         accent_color(&self.theme)
                                     } else if is_playing {
-                                        egui::Color32::from_rgb(34, 197, 94)
+                                        success_color(&self.theme)
                                     } else {
-                                        egui::Color32::from_rgb(29, 33, 45)
+                                        chip_stroke(&self.theme, false)
                                     };
                                     ui.painter().rect_stroke(
                                         thumb_rect,
@@ -2340,11 +2364,7 @@ impl DesktopApp {
                                             as usize;
                                     let display_title =
                                         compact_wallpaper_title(wallpaper.title(), max_title_chars);
-                                    let title_col = if self.theme.dark_mode {
-                                        egui::Color32::from_rgb(243, 244, 246)
-                                    } else {
-                                        egui::Color32::from_rgb(15, 23, 42)
-                                    };
+                                    let title_col = primary_text(&self.theme);
                                     let card_painter = ui.painter().with_clip_rect(rect);
                                     let title_galley = card_painter.layout_no_wrap(
                                         display_title,
@@ -2370,9 +2390,9 @@ impl DesktopApp {
                                         format!("{res_part} · {right_part}")
                                     };
                                     let meta_col = if is_playing {
-                                        egui::Color32::from_rgb(34, 197, 94)
+                                        success_color(&self.theme)
                                     } else {
-                                        egui::Color32::from_rgb(138, 147, 166)
+                                        secondary_text(&self.theme)
                                     };
                                     let meta_galley = card_painter.layout_no_wrap(
                                         meta_str,
@@ -2694,7 +2714,7 @@ impl DesktopApp {
                             ui.strong(&playlist.name);
                             if is_active {
                                 ui.colored_label(
-                                    egui::Color32::from_rgb(80, 210, 120),
+                                    success_color(&self.theme),
                                     "▶ Active / Playing",
                                 );
                             }
@@ -2702,9 +2722,9 @@ impl DesktopApp {
                                 let is_now = playlist.time_slot.is_active_now();
                                 ui.colored_label(
                                     if is_now {
-                                        egui::Color32::from_rgb(56, 189, 248)
+                                        accent_color(&self.theme)
                                     } else {
-                                        egui::Color32::from_rgb(148, 163, 184)
+                                        secondary_text(&self.theme)
                                     },
                                     format!(
                                         "{} {}",
@@ -3005,7 +3025,7 @@ impl DesktopApp {
 
         if snapshot.health_issues.is_empty() {
             ui.colored_label(
-                egui::Color32::from_rgb(16, 185, 129),
+                success_color(&self.theme),
                 "✓ All wallpapers and active players look healthy (0 issues detected).",
             );
             return;
@@ -3020,7 +3040,7 @@ impl DesktopApp {
                         wallpaper_protocol::HealthIssueKind::PlayerFault => "Player Fault",
                     };
                     ui.colored_label(
-                        egui::Color32::from_rgb(245, 158, 11),
+                        warning_color(&self.theme),
                         format!("[{kind_label}]"),
                     );
                     ui.strong(&issue.title);

@@ -1,8 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use eframe::egui;
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
 const INSTALL_MANIFEST_FILE: &str = ".rustwallpaper-install.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UninstallCliArgs {
+    silent: bool,
+}
+
+fn parse_uninstall_args(args: &[String]) -> UninstallCliArgs {
+    let silent = args.iter().skip(1).any(|a| {
+        a.eq_ignore_ascii_case("/S")
+            || a.eq_ignore_ascii_case("--silent")
+            || a.eq_ignore_ascii_case("-s")
+    });
+    UninstallCliArgs { silent }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct InstallManifest {
@@ -372,41 +389,103 @@ fn perform_scoped_uninstall_with_env(
     Ok(report)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let is_silent = args
-        .iter()
-        .any(|a| a == "/S" || a == "--silent" || a == "-s");
+fn validate_user_data_dir_with_env(local_app_data: Option<&str>) -> Result<PathBuf, String> {
+    let raw = local_app_data
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "LOCALAPPDATA is not set; cannot locate user data directory.".to_string())?;
+    let base = PathBuf::from(raw);
+    if !base.is_absolute() {
+        return Err("LOCALAPPDATA must be an absolute path.".into());
+    }
+    if base
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("LOCALAPPDATA must not contain '..' segments.".into());
+    }
+    if is_drive_root_or_prefix_only(&base) {
+        return Err("LOCALAPPDATA cannot be a drive root.".into());
+    }
 
-    if !is_silent {
+    let candidate = base.join("RustWallpaper");
+    let has_expected_name = candidate
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "RustWallpaper");
+    if !has_expected_name {
+        return Err("User data directory must be named 'RustWallpaper'.".into());
+    }
+
+    let expected_norm = format!(
+        "{}\\rustwallpaper",
+        normalize_path_for_compare(&base).trim_end_matches('\\')
+    );
+    if normalize_path_for_compare(&candidate) != expected_norm {
+        return Err("User data directory must be directly under LOCALAPPDATA.".into());
+    }
+
+    Ok(candidate)
+}
+
+fn remove_user_data_dir_with_env(local_app_data: Option<&str>) -> Result<bool, String> {
+    let data_dir = validate_user_data_dir_with_env(local_app_data)?;
+    if !data_dir.exists() {
+        return Ok(false);
+    }
+    if !data_dir.is_dir() {
+        return Err(format!(
+            "User data path '{}' is not a directory.",
+            data_dir.display()
+        ));
+    }
+    std::fs::remove_dir_all(&data_dir).map_err(|e| {
+        format!(
+            "Failed to remove user data directory '{}': {e}",
+            data_dir.display()
+        )
+    })?;
+    Ok(true)
+}
+
+#[derive(Debug, Clone)]
+struct SelfCleanupPaths {
+    exe_str: String,
+    manifest_str: String,
+    dir_str: String,
+}
+
+impl SelfCleanupPaths {
+    fn spawn_cleanup(&self) {
+        let mut del_cmd = std::process::Command::new("cmd.exe");
+        del_cmd.args([
+            "/c",
+            &format!(
+                "timeout /t 1 /nobreak >nul & del /f /q \"{}\" & del /f /q \"{}\" & rmdir \"{}\"",
+                self.exe_str, self.manifest_str, self.dir_str
+            ),
+        ]);
         #[cfg(windows)]
         {
-            use windows::core::w;
-            use windows::Win32::UI::WindowsAndMessaging::{
-                MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO,
-            };
-            let ret = unsafe {
-                MessageBoxW(
-                    None,
-                    w!("Are you sure you want to completely remove Rust Wallpaper and all its components?"),
-                    w!("Rust Wallpaper Uninstall"),
-                    MB_YESNO | MB_ICONQUESTION,
-                )
-            };
-            if ret != IDYES {
-                return;
-            }
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            del_cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        let _ = del_cmd.spawn();
     }
+}
 
-    // 0. Restore desktop icons and Windows taskbar if hidden by Rust Wallpaper
-    #[cfg(windows)]
-    {
-        let _ = wallpaper_windows::set_desktop_icons_hidden(false);
-        wallpaper_windows::set_windows_taskbar_hidden(false);
-    }
+fn resolve_validated_install_dir() -> Result<PathBuf, String> {
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to determine uninstaller path: {e}"))?;
+    let install_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Uninstaller has no parent directory.".to_string())?;
+    let env_vars = collect_system_env_vars();
+    validate_uninstall_dir_with_env(install_dir, &env_vars)
+}
 
-    // 1. Terminate running application processes if any
+fn stop_running_processes(install_dir: &Path) {
     let mut kill_cmd = std::process::Command::new("taskkill");
     kill_cmd.args([
         "/F",
@@ -426,30 +505,32 @@ fn main() {
     let _ = kill_cmd.output();
 
     #[cfg(windows)]
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(install_dir) = current_exe.parent() {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let escaped_dir = install_dir.to_string_lossy().replace('\'', "''");
-            let ps_script = format!(
-                "Get-CimInstance Win32_Process -Filter \"Name='mpv.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
-                escaped_dir
-            );
-            let mut mpv_cmd = std::process::Command::new("powershell");
-            mpv_cmd.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &ps_script,
-            ]);
-            mpv_cmd.creation_flags(CREATE_NO_WINDOW);
-            let _ = mpv_cmd.output();
-        }
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let escaped_dir = install_dir.to_string_lossy().replace('\'', "''");
+        let ps_script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='mpv.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+            escaped_dir
+        );
+        let mut mpv_cmd = std::process::Command::new("powershell");
+        mpv_cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &ps_script,
+        ]);
+        mpv_cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = mpv_cmd.output();
     }
+    #[cfg(not(windows))]
+    let _ = install_dir;
+}
 
-    // 2. Remove desktop shortcut
+fn remove_shortcuts_and_registry() {
+    // Remove desktop shortcut
     if let Ok(userprofile) = std::env::var("USERPROFILE") {
         let desktop_lnk = PathBuf::from(&userprofile)
             .join("Desktop")
@@ -457,18 +538,18 @@ fn main() {
         let _ = std::fs::remove_file(desktop_lnk);
     }
 
-    // 3. Remove Start Menu shortcut
+    // Remove Start Menu shortcuts
     if let Ok(appdata) = std::env::var("APPDATA") {
-        let start_lnk = PathBuf::from(&appdata)
+        let programs_dir = PathBuf::from(&appdata)
             .join("Microsoft")
             .join("Windows")
             .join("Start Menu")
-            .join("Programs")
-            .join("Rust Wallpaper.lnk");
-        let _ = std::fs::remove_file(start_lnk);
+            .join("Programs");
+        let _ = std::fs::remove_file(programs_dir.join("Rust Wallpaper.lnk"));
+        let _ = std::fs::remove_file(programs_dir.join("Uninstall RustWallpaper.lnk"));
     }
 
-    // 4. Remove Windows Registry entries
+    // Remove Windows Registry entries
     #[cfg(windows)]
     {
         use windows::core::w;
@@ -513,77 +594,327 @@ fn main() {
         // Unregister browser extension keys
         wallpaper_windows::unregister_browser_extension();
     }
+}
 
-    // 5. Remove manifest-tracked files and schedule self-cleanup on exit (never rmdir /s /q).
-    let mut uninstall_error: Option<String> = None;
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(install_dir) = current_exe.parent() {
-            let env_vars = collect_system_env_vars();
-            match perform_scoped_uninstall_with_env(install_dir, true, &env_vars) {
-                Ok(_) => {
-                    let canonical_dir = std::fs::canonicalize(install_dir)
-                        .map(|p| strip_verbatim_prefix(&p))
-                        .unwrap_or_else(|_| install_dir.to_path_buf());
-                    let exe_str = strip_verbatim_prefix(&current_exe)
-                        .to_string_lossy()
-                        .into_owned();
-                    let manifest_str = canonical_dir
-                        .join(INSTALL_MANIFEST_FILE)
-                        .to_string_lossy()
-                        .into_owned();
-                    let dir_str = canonical_dir.to_string_lossy().into_owned();
-                    let mut del_cmd = std::process::Command::new("cmd.exe");
-                    del_cmd.args([
-                        "/c",
-                        &format!(
-                            "timeout /t 1 /nobreak >nul & del /f /q \"{}\" & del /f /q \"{}\" & rmdir \"{}\"",
-                            exe_str, manifest_str, dir_str
-                        ),
-                    ]);
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        const CREATE_NO_WINDOW: u32 = 0x08000000;
-                        del_cmd.creation_flags(CREATE_NO_WINDOW);
+enum UninstallOutcome {
+    Progress(f32, String),
+    Done {
+        cleanup: Option<SelfCleanupPaths>,
+        removed_user_data: bool,
+    },
+    Failed(String),
+}
+
+fn execute_uninstall(
+    delete_user_data: bool,
+    tx: Option<&mpsc::Sender<UninstallOutcome>>,
+) -> Result<(Option<SelfCleanupPaths>, bool), String> {
+    let report = |pct: f32, msg: &str| {
+        if let Some(sender) = tx {
+            let _ = sender.send(UninstallOutcome::Progress(pct, msg.to_string()));
+        }
+    };
+
+    report(0.10, "Restoring desktop icons and taskbar…");
+    #[cfg(windows)]
+    {
+        let _ = wallpaper_windows::set_desktop_icons_hidden(false);
+        wallpaper_windows::set_windows_taskbar_hidden(false);
+    }
+
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to determine uninstaller path: {e}"))?;
+    let install_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Uninstaller has no parent directory.".to_string())?
+        .to_path_buf();
+
+    report(0.25, "Stopping running Rust Wallpaper processes…");
+    stop_running_processes(&install_dir);
+
+    report(0.45, "Removing shortcuts and registry entries…");
+    remove_shortcuts_and_registry();
+
+    report(0.65, "Removing application files…");
+    let env_vars = collect_system_env_vars();
+    perform_scoped_uninstall_with_env(&install_dir, true, &env_vars)?;
+
+    let canonical_dir = std::fs::canonicalize(&install_dir)
+        .map(|p| strip_verbatim_prefix(&p))
+        .unwrap_or(install_dir);
+    let cleanup = SelfCleanupPaths {
+        exe_str: strip_verbatim_prefix(&current_exe)
+            .to_string_lossy()
+            .into_owned(),
+        manifest_str: canonical_dir
+            .join(INSTALL_MANIFEST_FILE)
+            .to_string_lossy()
+            .into_owned(),
+        dir_str: canonical_dir.to_string_lossy().into_owned(),
+    };
+
+    let mut removed_user_data = false;
+    if delete_user_data {
+        report(0.85, "Removing wallpaper library, downloads & settings…");
+        let local_app_data = std::env::var("LOCALAPPDATA").ok();
+        removed_user_data = remove_user_data_dir_with_env(local_app_data.as_deref())?;
+    }
+
+    report(1.0, "Uninstall complete.");
+    Ok((Some(cleanup), removed_user_data))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UninstallStep {
+    Confirm,
+    Uninstalling,
+    Finished,
+    Failed,
+}
+
+struct UninstallApp {
+    step: UninstallStep,
+    install_dir_display: String,
+    dir_validation_error: Option<String>,
+    delete_user_data: bool,
+    removed_user_data: bool,
+    progress_pct: f32,
+    progress_status: String,
+    error_message: Option<String>,
+    rx: Option<mpsc::Receiver<UninstallOutcome>>,
+    pending_self_cleanup: Option<SelfCleanupPaths>,
+}
+
+impl Default for UninstallApp {
+    fn default() -> Self {
+        let (install_dir_display, dir_validation_error) = match resolve_validated_install_dir() {
+            Ok(dir) => (dir.display().to_string(), None),
+            Err(err) => (
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.display().to_string()))
+                    .unwrap_or_else(|| "<unknown>".to_string()),
+                Some(err),
+            ),
+        };
+        Self {
+            step: UninstallStep::Confirm,
+            install_dir_display,
+            dir_validation_error,
+            delete_user_data: false,
+            removed_user_data: false,
+            progress_pct: 0.0,
+            progress_status: "Ready to uninstall…".into(),
+            error_message: None,
+            rx: None,
+            pending_self_cleanup: None,
+        }
+    }
+}
+
+impl eframe::App for UninstallApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(cleanup) = self.pending_self_cleanup.take() {
+            cleanup.spawn_cleanup();
+        }
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(50));
+
+        if let Some(ref rx) = self.rx {
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    UninstallOutcome::Progress(pct, status) => {
+                        self.progress_pct = pct;
+                        self.progress_status = status;
                     }
-                    let _ = del_cmd.spawn();
-                }
-                Err(err) => {
-                    uninstall_error = Some(err);
+                    UninstallOutcome::Done {
+                        cleanup,
+                        removed_user_data,
+                    } => {
+                        self.progress_pct = 1.0;
+                        self.pending_self_cleanup = cleanup;
+                        self.removed_user_data = removed_user_data;
+                        self.step = UninstallStep::Finished;
+                    }
+                    UninstallOutcome::Failed(err) => {
+                        self.error_message = Some(err);
+                        self.step = UninstallStep::Failed;
+                    }
                 }
             }
         }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(10.0);
+            match self.step {
+                UninstallStep::Confirm => {
+                    ui.heading(
+                        egui::RichText::new("Uninstall Rust Wallpaper")
+                            .size(22.0)
+                            .strong(),
+                    );
+                    ui.add_space(8.0);
+                    ui.label("Are you sure you want to remove Rust Wallpaper and all its application components?");
+                    ui.add_space(10.0);
+
+                    egui::Frame::group(ui.style())
+                        .fill(egui::Color32::from_rgb(26, 30, 40))
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("Install directory:").strong());
+                            ui.label(&self.install_dir_display);
+                        });
+
+                    if let Some(ref err) = self.dir_validation_error {
+                        ui.add_space(8.0);
+                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    }
+
+                    ui.add_space(14.0);
+                    ui.checkbox(
+                        &mut self.delete_user_data,
+                        "Also delete my wallpaper library, downloads & settings",
+                    );
+
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            let uninstall_btn = egui::Button::new(
+                                egui::RichText::new("Uninstall")
+                                    .color(egui::Color32::from_rgb(255, 110, 110))
+                                    .strong(),
+                            );
+                            if ui
+                                .add_enabled(self.dir_validation_error.is_none(), uninstall_btn)
+                                .clicked()
+                            {
+                                let delete_data = self.delete_user_data;
+                                let (tx, rx) = mpsc::channel();
+                                self.rx = Some(rx);
+                                self.step = UninstallStep::Uninstalling;
+                                std::thread::spawn(move || {
+                                    match execute_uninstall(delete_data, Some(&tx)) {
+                                        Ok((cleanup, removed_user_data)) => {
+                                            let _ = tx.send(UninstallOutcome::Done {
+                                                cleanup,
+                                                removed_user_data,
+                                            });
+                                        }
+                                        Err(err) => {
+                                            let _ = tx.send(UninstallOutcome::Failed(err));
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        ui.separator();
+                    });
+                }
+                UninstallStep::Uninstalling => {
+                    ui.heading("Uninstalling Rust Wallpaper…");
+                    ui.add_space(18.0);
+                    ui.add(
+                        egui::ProgressBar::new(self.progress_pct)
+                            .show_percentage()
+                            .animate(true),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(&self.progress_status);
+                }
+                UninstallStep::Finished => {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(12.0);
+                        ui.heading(
+                            egui::RichText::new("✔ Rust Wallpaper Uninstalled")
+                                .color(egui::Color32::from_rgb(0, 255, 160))
+                                .size(22.0)
+                                .strong(),
+                        );
+                        ui.add_space(14.0);
+                    });
+                    ui.label("Rust Wallpaper was successfully removed from your computer.");
+                    ui.add_space(6.0);
+                    if self.removed_user_data {
+                        ui.label("Your wallpaper library, downloads & settings were also deleted.");
+                    } else {
+                        ui.label("Your wallpaper library, downloads & settings were preserved.");
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
+                        if ui.button("Close").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        ui.separator();
+                    });
+                }
+                UninstallStep::Failed => {
+                    ui.heading(
+                        egui::RichText::new("Uninstall Failed")
+                            .color(egui::Color32::LIGHT_RED)
+                            .size(22.0)
+                            .strong(),
+                    );
+                    ui.add_space(12.0);
+                    if let Some(ref err) = self.error_message {
+                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
+                        if ui.button("Close").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        ui.separator();
+                    });
+                }
+            }
+        });
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let cli = parse_uninstall_args(&args);
+
+    if cli.silent {
+        if let Ok((Some(cleanup), _)) = execute_uninstall(false, None) {
+            cleanup.spawn_cleanup();
+        }
+        return;
     }
 
-    if !is_silent {
-        #[cfg(windows)]
-        {
-            use windows::core::{w, HSTRING};
-            use windows::Win32::UI::WindowsAndMessaging::{
-                MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
-            };
-            unsafe {
-                if let Some(err) = uninstall_error {
-                    let msg = HSTRING::from(format!(
-                        "Could not safely remove application files:\n{err}"
-                    ));
-                    MessageBoxW(
-                        None,
-                        windows::core::PCWSTR(msg.as_ptr()),
-                        w!("Rust Wallpaper Uninstall"),
-                        MB_OK | MB_ICONERROR,
-                    );
-                } else {
-                    MessageBoxW(
-                        None,
-                        w!("Rust Wallpaper was successfully removed from your computer."),
-                        w!("Rust Wallpaper Uninstall"),
-                        MB_OK | MB_ICONINFORMATION,
-                    );
-                }
+    let icon_data = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
+        .ok()
+        .map(|img| {
+            let rgba = img.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
             }
-        }
+        });
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([520.0, 320.0])
+        .with_resizable(false)
+        .with_title("Rust Wallpaper Uninstall");
+
+    if let Some(icon) = icon_data {
+        viewport = viewport.with_icon(icon);
     }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    let _ = eframe::run_native(
+        "Rust Wallpaper Uninstall",
+        options,
+        Box::new(|_cc| Ok(Box::new(UninstallApp::default()))),
+    );
 }
 
 #[cfg(test)]
@@ -688,5 +1019,53 @@ mod tests {
         assert!(!app_dir.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_uninstall_args_handles_silent_flags() {
+        use super::parse_uninstall_args;
+
+        assert!(!parse_uninstall_args(&["uninstall.exe".into()]).silent);
+        assert!(parse_uninstall_args(&["uninstall.exe".into(), "/S".into()]).silent);
+        assert!(parse_uninstall_args(&["uninstall.exe".into(), "/s".into()]).silent);
+        assert!(parse_uninstall_args(&["uninstall.exe".into(), "--silent".into()]).silent);
+        assert!(parse_uninstall_args(&["uninstall.exe".into(), "-s".into()]).silent);
+    }
+
+    #[test]
+    fn user_data_dir_validation_and_removal_is_scoped_to_localappdata_rustwallpaper() {
+        use super::{remove_user_data_dir_with_env, validate_user_data_dir_with_env};
+        use std::path::PathBuf;
+
+        assert!(validate_user_data_dir_with_env(None).is_err());
+        assert!(validate_user_data_dir_with_env(Some("")).is_err());
+        assert!(validate_user_data_dir_with_env(Some(r"relative\Local")).is_err());
+        assert!(validate_user_data_dir_with_env(Some(r"C:\")).is_err());
+        assert!(validate_user_data_dir_with_env(Some(r"C:\Users\Alice\..\Local")).is_err());
+
+        let valid = validate_user_data_dir_with_env(Some(r"C:\Users\Alice\AppData\Local")).unwrap();
+        assert_eq!(valid, PathBuf::from(r"C:\Users\Alice\AppData\Local\RustWallpaper"));
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fake_local = std::env::temp_dir().join(format!("rw-localappdata-test-{nanos}"));
+        let data_dir = fake_local.join("RustWallpaper");
+        let sibling_dir = fake_local.join("OtherApp");
+        std::fs::create_dir_all(data_dir.join("wallpapers")).unwrap();
+        std::fs::create_dir_all(&sibling_dir).unwrap();
+        std::fs::write(data_dir.join("settings.json"), b"{}").unwrap();
+        std::fs::write(sibling_dir.join("keep.txt"), b"keep").unwrap();
+
+        let removed = remove_user_data_dir_with_env(fake_local.to_str()).unwrap();
+        assert!(removed);
+        assert!(!data_dir.exists());
+        assert!(sibling_dir.join("keep.txt").is_file());
+
+        // Second call when already absent returns Ok(false)
+        assert!(!remove_user_data_dir_with_env(fake_local.to_str()).unwrap());
+
+        let _ = std::fs::remove_dir_all(&fake_local);
     }
 }

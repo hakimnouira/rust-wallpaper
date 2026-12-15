@@ -12,8 +12,12 @@ fn fullscreen_text(mode: FullscreenPauseMode) -> &'static str {
 impl DesktopApp {
     pub(super) fn render_overview(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.heading("Overview");
-        ui.small("Everything your desktop wallpaper engine is doing, in one place.");
-        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Everything your desktop wallpaper engine is doing, in one place.")
+                .small()
+                .color(secondary_text(&self.theme)),
+        );
+        ui.add_space(10.0);
 
         let playing = snapshot
             .players
@@ -72,7 +76,7 @@ impl DesktopApp {
             });
         });
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let total_mem_mb: u64 = snapshot
             .players
             .iter()
@@ -110,7 +114,7 @@ impl DesktopApp {
             }
         });
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let policy_frame = card_frame(&self.theme);
         let tips_frame = card_frame(&self.theme);
         ui.columns(2, |columns| {
@@ -120,7 +124,7 @@ impl DesktopApp {
                 ui.label(format!("Profile: {:?}", snapshot.profile));
                 if snapshot.adaptive_active {
                     ui.colored_label(
-                        egui::Color32::from_rgb(245, 158, 11),
+                        warning_color(&self.theme),
                         format!(
                             "Adaptive: {} ({} FPS · {:.0}% scale)",
                             snapshot.adaptive_reason.as_deref().unwrap_or("Throttled"),
@@ -164,7 +168,7 @@ impl DesktopApp {
             });
         });
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         card_frame(&self.theme).show(ui, |ui| {
             ui.strong("Displays at a glance");
             ui.add_space(4.0);
@@ -175,9 +179,9 @@ impl DesktopApp {
             for player in snapshot.players.iter().take(5) {
                 ui.horizontal(|ui| {
                     let dot = if player.suspended {
-                        egui::Color32::from_rgb(245, 158, 11)
+                        warning_color(&self.theme)
                     } else {
-                        egui::Color32::from_rgb(34, 197, 94)
+                        success_color(&self.theme)
                     };
                     let (dot_rect, _) =
                         ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
@@ -211,9 +215,9 @@ impl DesktopApp {
                         } else {
                             "Paused"
                         };
-                        (reason, egui::Color32::from_rgb(245, 158, 11))
+                        (reason, warning_color(&self.theme))
                     } else {
-                        ("Playing", egui::Color32::from_rgb(34, 197, 94))
+                        ("Playing", success_color(&self.theme))
                     };
                     ui.colored_label(status_color, status_text);
                     let mem_mb = player.memory_bytes / (1024 * 1024);
@@ -235,7 +239,7 @@ impl DesktopApp {
             }
         });
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         card_frame(&self.theme).show(ui, |ui| {
             ui.horizontal(|ui| {
                 super::icons::draw_icon(ui, super::icons::Icon::Bolt, 14.0, accent);
@@ -246,12 +250,12 @@ impl DesktopApp {
                 if let Some((on_battery, percent)) = wallpaper_windows::query_power_status() {
                     let (badge_color, badge_text) = if on_battery {
                         (
-                            egui::Color32::from_rgb(245, 158, 11),
+                            warning_color(&self.theme),
                             format!("On Battery ({percent}%) · Battery Saver Active"),
                         )
                     } else {
                         (
-                            egui::Color32::from_rgb(34, 197, 94),
+                            success_color(&self.theme),
                             format!("AC Power ({percent}%) · Full GPU Acceleration"),
                         )
                     };
@@ -266,7 +270,7 @@ impl DesktopApp {
                     ui.painter().circle_filled(
                         dot_rect.center(),
                         3.5,
-                        egui::Color32::from_rgb(34, 197, 94),
+                        success_color(&self.theme),
                     );
                     ui.small("Desktop AC Power · Unthrottled");
                 }

@@ -3,8 +3,12 @@ use super::*;
 impl DesktopApp {
     pub(super) fn render_monitors(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.heading("Monitor manager");
-        ui.label("Each display is controlled through the daemon's runtime supervisor.");
-        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new("Each display is controlled through the daemon's runtime supervisor.")
+                .small()
+                .color(secondary_text(&self.theme)),
+        );
+        ui.add_space(10.0);
         if snapshot.monitors.is_empty() {
             ui.label("No monitors reported yet.");
             return;
@@ -58,11 +62,7 @@ impl DesktopApp {
                     8.0,
                     egui::Stroke::new(1.0_f32, soft_accent(&self.theme)),
                 );
-                let text_color = if self.theme.colors().2 {
-                    egui::Color32::WHITE
-                } else {
-                    egui::Color32::from_gray(24)
-                };
+                let text_color = primary_text(&self.theme);
                 let label_text = format!(
                     "{}\n{}x{}",
                     monitor.device_name.trim_start_matches(r"\\.\"),
@@ -124,13 +124,17 @@ impl DesktopApp {
                         ui.painter().rect_filled(
                             thumb_rect,
                             egui::Rounding::same(6.0),
-                            egui::Color32::from_rgb(12, 14, 20),
+                            if self.theme.dark_mode {
+                                egui::Color32::from_rgb(12, 14, 20)
+                            } else {
+                                egui::Color32::from_rgb(214, 222, 234)
+                            },
                         );
                     }
                     ui.painter().rect_stroke(
                         thumb_rect,
                         egui::Rounding::same(6.0),
-                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(35, 40, 56)),
+                        egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)),
                     );
                     ui.add_space(8.0);
 
@@ -186,19 +190,19 @@ impl DesktopApp {
                                         "Paused"
                                     };
                                     ui.colored_label(
-                                        egui::Color32::from_rgb(245, 158, 11),
+                                        warning_color(&self.theme),
                                         format!("{reason} · {renderer} · {mem_mb} MB"),
                                     );
                                 } else {
                                     ui.colored_label(
-                                        egui::Color32::from_rgb(34, 197, 94),
+                                        success_color(&self.theme),
                                         format!("Playing · {renderer} · {mem_mb} MB"),
                                     );
                                 }
                             });
                         } else {
                             ui.colored_label(
-                                egui::Color32::from_rgb(138, 147, 166),
+                                secondary_text(&self.theme),
                                 "Idle (No wallpaper playing)",
                             );
                         }
