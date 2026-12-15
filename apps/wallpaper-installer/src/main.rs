@@ -5,6 +5,46 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct InstallerCliArgs {
+    silent: bool,
+    update_mode: bool,
+    auto_update: bool,
+    update_dir: Option<PathBuf>,
+}
+
+fn parse_installer_args(args: &[String]) -> InstallerCliArgs {
+    let mut parsed = InstallerCliArgs::default();
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg.eq_ignore_ascii_case("/S")
+            || arg.eq_ignore_ascii_case("--silent")
+            || arg.eq_ignore_ascii_case("-s")
+        {
+            parsed.silent = true;
+        } else if arg.eq_ignore_ascii_case("--auto-update") {
+            parsed.auto_update = true;
+            parsed.update_mode = true;
+        } else if arg.eq_ignore_ascii_case("--update") {
+            parsed.update_mode = true;
+            if let Some(next) = args.get(i + 1) {
+                if !next.starts_with('-') && !next.starts_with('/') && !next.trim().is_empty() {
+                    parsed.update_dir = Some(PathBuf::from(next));
+                    i += 1;
+                }
+            }
+        } else if let Some(dir) = arg.strip_prefix("--update=") {
+            parsed.update_mode = true;
+            if !dir.trim().is_empty() {
+                parsed.update_dir = Some(PathBuf::from(dir));
+            }
+        }
+        i += 1;
+    }
+    parsed
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum InstallStep {
     Welcome,
@@ -16,6 +56,8 @@ enum InstallStep {
 
 struct InstallerApp {
     step: InstallStep,
+    is_update_mode: bool,
+    auto_update: bool,
     install_dir: String,
     validation_error: Option<String>,
     create_desktop_shortcut: bool,
@@ -28,22 +70,89 @@ struct InstallerApp {
     progress_rx: Option<mpsc::Receiver<(f32, String)>>,
 }
 
-impl Default for InstallerApp {
-    fn default() -> Self {
-        let default_dir = get_default_install_dir();
-        Self {
+impl InstallerApp {
+    fn from_cli(cli: &InstallerCliArgs) -> Self {
+        let detected = detect_existing_install();
+        let is_update_mode = cli.update_mode || detected.is_some();
+        let target_dir = cli
+            .update_dir
+            .clone()
+            .or(detected)
+            .unwrap_or_else(get_default_install_dir);
+        let install_dir_str = target_dir.to_string_lossy().to_string();
+
+        let mut app = Self {
             step: InstallStep::Welcome,
-            install_dir: default_dir.to_string_lossy().to_string(),
+            is_update_mode,
+            auto_update: cli.auto_update,
+            install_dir: install_dir_str,
             validation_error: None,
             create_desktop_shortcut: true,
             create_start_menu_shortcut: true,
             start_on_boot: true,
             install_browser_extension: true,
             launch_on_finish: true,
-            progress_status: "Ready to install…".into(),
+            progress_status: if is_update_mode {
+                "Ready to update…".into()
+            } else {
+                "Ready to install…".into()
+            },
             progress_pct: 0.0,
             progress_rx: None,
+        };
+
+        if cli.auto_update {
+            app.start_installation();
         }
+
+        app
+    }
+
+    fn start_installation(&mut self) {
+        match validate_install_dir(Path::new(self.install_dir.trim())) {
+            Ok(target_path) => {
+                self.validation_error = None;
+                let desktop_sc = self.create_desktop_shortcut;
+                let start_sc = self.create_start_menu_shortcut;
+                let boot = self.start_on_boot;
+                let ext = self.install_browser_extension;
+
+                let (tx, rx) = mpsc::channel();
+                self.progress_rx = Some(rx);
+                self.step = InstallStep::Installing;
+                self.progress_status = if self.is_update_mode {
+                    "Starting update…".into()
+                } else {
+                    "Starting installation…".into()
+                };
+
+                std::thread::spawn(move || {
+                    if let Err(e) = execute_installation(
+                        target_path,
+                        desktop_sc,
+                        start_sc,
+                        boot,
+                        ext,
+                        tx.clone(),
+                    ) {
+                        let _ = tx.send((0.99, format!("ERROR: {e}")));
+                    }
+                });
+            }
+            Err(err) => {
+                self.validation_error = Some(err.clone());
+                if self.auto_update {
+                    self.progress_status = format!("ERROR: {err}");
+                    self.step = InstallStep::Failed;
+                }
+            }
+        }
+    }
+}
+
+impl Default for InstallerApp {
+    fn default() -> Self {
+        Self::from_cli(&InstallerCliArgs::default())
     }
 }
 
@@ -347,6 +456,95 @@ fn get_default_install_dir() -> PathBuf {
     } else {
         PathBuf::from("C:\\RustWallpaper")
     }
+}
+
+#[cfg(windows)]
+fn read_registry_install_location() -> Option<PathBuf> {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+        REG_VALUE_TYPE,
+    };
+
+    unsafe {
+        let mut hkey = windows::Win32::System::Registry::HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustWallpaper"),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+
+        let mut data_type = REG_VALUE_TYPE::default();
+        let mut byte_len: u32 = 0;
+        let query_len = RegQueryValueExW(
+            hkey,
+            w!("InstallLocation"),
+            None,
+            Some(&mut data_type),
+            None,
+            Some(&mut byte_len),
+        );
+        if query_len.0 != 0 || byte_len == 0 || data_type != REG_SZ {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+
+        let mut buf = vec![0u8; byte_len as usize];
+        let query_val = RegQueryValueExW(
+            hkey,
+            w!("InstallLocation"),
+            None,
+            Some(&mut data_type),
+            Some(buf.as_mut_ptr()),
+            Some(&mut byte_len),
+        );
+        let _ = RegCloseKey(hkey);
+        if query_val.0 != 0 {
+            return None;
+        }
+
+        let u16_slice =
+            std::slice::from_raw_parts(buf.as_ptr() as *const u16, (byte_len as usize) / 2);
+        let end = u16_slice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(u16_slice.len());
+        let path_str = String::from_utf16_lossy(&u16_slice[..end]);
+        let trimmed = path_str.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn read_registry_install_location() -> Option<PathBuf> {
+    None
+}
+
+fn detect_existing_install() -> Option<PathBuf> {
+    if let Some(reg_dir) = read_registry_install_location() {
+        if reg_dir.is_dir()
+            && (has_valid_install_marker(&reg_dir) || reg_dir.join("RustWallpaper.exe").is_file())
+        {
+            return Some(reg_dir);
+        }
+    }
+
+    let default_dir = get_default_install_dir();
+    if has_valid_install_marker(&default_dir) {
+        return Some(default_dir);
+    }
+
+    None
 }
 
 fn create_shortcut(
@@ -653,12 +851,19 @@ fn execute_installation(
     let _ = tx.send((0.55, "Installing uninstaller…".into()));
     let uninstaller_exe = find_file_candidate(&["uninstall.exe"])
         .ok_or_else(|| "Release package is missing uninstall.exe".to_string())?;
-    copy_required(
-        &uninstaller_exe,
-        &target_dir.join("uninstall.exe"),
-        "uninstaller",
-    )?;
+    let dest_uninstaller_exe = target_dir.join("uninstall.exe");
+    copy_required(&uninstaller_exe, &dest_uninstaller_exe, "uninstaller")?;
     owned_files.insert("uninstall.exe".into());
+
+    // 3b. Install CLI companion binary if present in the package.
+    if let Some(cli_exe) = find_file_candidate(&["wallpaper-cli.exe"]) {
+        copy_required(
+            &cli_exe,
+            &target_dir.join("wallpaper-cli.exe"),
+            "wallpaper CLI",
+        )?;
+        owned_files.insert("wallpaper-cli.exe".into());
+    }
 
     // 4. Copy packaged branding and demo wallpapers.
     let _ = tx.send((0.65, "Installing application assets…".into()));
@@ -734,13 +939,16 @@ fn execute_installation(
     if create_start_menu {
         let appdata = std::env::var("APPDATA")
             .map_err(|_| "APPDATA is not set; cannot create Start Menu shortcut".to_string())?;
-        let start_menu_shortcut = PathBuf::from(appdata)
+        let programs_dir = PathBuf::from(appdata)
             .join("Microsoft")
             .join("Windows")
             .join("Start Menu")
-            .join("Programs")
-            .join("Rust Wallpaper.lnk");
+            .join("Programs");
+        let start_menu_shortcut = programs_dir.join("Rust Wallpaper.lnk");
         create_shortcut(&dest_main_exe, &start_menu_shortcut, icon_opt, &target_dir)?;
+
+        let uninstall_shortcut = programs_dir.join("Uninstall RustWallpaper.lnk");
+        create_shortcut(&dest_uninstaller_exe, &uninstall_shortcut, icon_opt, &target_dir)?;
     }
 
     // 7. Register Uninstaller in Windows Add/Remove Programs
@@ -841,7 +1049,19 @@ impl eframe::App for InstallerApp {
                 if failed {
                     self.step = InstallStep::Failed;
                 } else if pct >= 1.0 {
-                    self.step = InstallStep::Finished;
+                    if self.auto_update {
+                        let target_exe =
+                            PathBuf::from(&self.install_dir).join("RustWallpaper.exe");
+                        if let Err(error) = std::process::Command::new(&target_exe).spawn() {
+                            self.progress_status =
+                                format!("Updated, but could not relaunch RustWallpaper.exe: {error}");
+                            self.step = InstallStep::Finished;
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    } else {
+                        self.step = InstallStep::Finished;
+                    }
                 }
             }
         }
@@ -852,8 +1072,13 @@ impl eframe::App for InstallerApp {
             match &self.step {
                 InstallStep::Welcome => {
                     ui.vertical_centered(|ui| {
+                        let title = if self.is_update_mode {
+                            "Update RustWallpaper"
+                        } else {
+                            "Welcome to Rust Wallpaper Setup"
+                        };
                         ui.heading(
-                            egui::RichText::new("Welcome to Rust Wallpaper Setup")
+                            egui::RichText::new(title)
                                 .size(24.0)
                                 .strong(),
                         );
@@ -865,19 +1090,34 @@ impl eframe::App for InstallerApp {
                         ui.add_space(16.0);
                     });
 
-                    egui::Frame::group(ui.style())
-                        .fill(egui::Color32::from_rgb(26, 30, 40))
-                        .inner_margin(16.0)
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new("✨ Features & Highlights:").strong());
-                            ui.add_space(6.0);
-                            ui.label("• Hardware-accelerated MPV video, 0 MB native static images & OpenGL 4K scenes.");
-                            ui.label("• Ultra-low RAM daemon + fast boot-up with Windows startup support.");
-                            ui.label("• Multi-monitor support with independent per-display playback controls.");
-                            ui.label("• Native Desktop Widgets, Mac/Windows Dock & custom Desktop Icon Packs.");
-                            ui.label("• Browser Extension for DesktopHut, MotionBGs, MyLiveWallpapers, Wallhaven & Pixabay.");
-                            ui.label("• Smart resource management: auto-pauses during full-screen games & apps.");
-                        });
+                    if self.is_update_mode {
+                        egui::Frame::group(ui.style())
+                            .fill(egui::Color32::from_rgb(24, 34, 44))
+                            .inner_margin(16.0)
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Existing installation detected:").strong());
+                                ui.add_space(6.0);
+                                ui.label(format!("Install directory: {}", self.install_dir));
+                                ui.add_space(6.0);
+                                ui.label("• Running RustWallpaper and daemon processes will be stopped cleanly.");
+                                ui.label("• Application binaries, CLI, and extension files will be upgraded in-place.");
+                                ui.label("• Your wallpaper library, downloads, and settings (%LOCALAPPDATA%\\RustWallpaper) will be preserved.");
+                            });
+                    } else {
+                        egui::Frame::group(ui.style())
+                            .fill(egui::Color32::from_rgb(26, 30, 40))
+                            .inner_margin(16.0)
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("✨ Features & Highlights:").strong());
+                                ui.add_space(6.0);
+                                ui.label("• Hardware-accelerated MPV video, 0 MB native static images & OpenGL 4K scenes.");
+                                ui.label("• Ultra-low RAM daemon + fast boot-up with Windows startup support.");
+                                ui.label("• Multi-monitor support with independent per-display playback controls.");
+                                ui.label("• Native Desktop Widgets, Mac/Windows Dock & custom Desktop Icon Packs.");
+                                ui.label("• Browser Extension for DesktopHut, MotionBGs, MyLiveWallpapers, Wallhaven & Pixabay.");
+                                ui.label("• Smart resource management: auto-pauses during full-screen games & apps.");
+                            });
+                    }
 
                     ui.add_space(20.0);
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
@@ -897,7 +1137,11 @@ impl eframe::App for InstallerApp {
                 }
 
                 InstallStep::Options => {
-                    ui.heading("Installation Options");
+                    ui.heading(if self.is_update_mode {
+                        "Update Options"
+                    } else {
+                        "Installation Options"
+                    });
                     ui.add_space(10.0);
 
                     ui.label("Destination Folder:");
@@ -943,46 +1187,20 @@ impl eframe::App for InstallerApp {
                             if ui.button("< Back").clicked() {
                                 self.step = InstallStep::Welcome;
                             }
+                            let action_label = if self.is_update_mode {
+                                "Update"
+                            } else {
+                                "Install"
+                            };
                             if ui
                                 .button(
-                                    egui::RichText::new("Install")
+                                    egui::RichText::new(action_label)
                                         .color(egui::Color32::from_rgb(0, 255, 160))
                                         .strong(),
                                 )
                                 .clicked()
                             {
-                                match validate_install_dir(Path::new(self.install_dir.trim())) {
-                                    Ok(target_path) => {
-                                        self.validation_error = None;
-                                        let desktop_sc = self.create_desktop_shortcut;
-                                        let start_sc = self.create_start_menu_shortcut;
-                                        let boot = self.start_on_boot;
-                                        let ext = self.install_browser_extension;
-
-                                        let (tx, rx) = mpsc::channel();
-                                        self.progress_rx = Some(rx);
-                                        self.step = InstallStep::Installing;
-
-                                        std::thread::spawn(move || {
-                                            match execute_installation(
-                                                target_path,
-                                                desktop_sc,
-                                                start_sc,
-                                                boot,
-                                                ext,
-                                                tx.clone(),
-                                            ) {
-                                                Ok(_) => {}
-                                                Err(e) => {
-                                                    let _ = tx.send((0.99, format!("ERROR: {e}")));
-                                                }
-                                            }
-                                        });
-                                    }
-                                    Err(err) => {
-                                        self.validation_error = Some(err);
-                                    }
-                                }
+                                self.start_installation();
                             }
                         });
                         ui.separator();
@@ -990,7 +1208,11 @@ impl eframe::App for InstallerApp {
                 }
 
                 InstallStep::Installing => {
-                    ui.heading("Installing Rust Wallpaper…");
+                    ui.heading(if self.is_update_mode {
+                        "Updating RustWallpaper…"
+                    } else {
+                        "Installing Rust Wallpaper…"
+                    });
                     ui.add_space(20.0);
 
                     ui.add(
@@ -1097,13 +1319,15 @@ impl eframe::App for InstallerApp {
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let is_silent = args
-        .iter()
-        .any(|a| a == "/S" || a == "--silent" || a == "-s");
+    let cli = parse_installer_args(&args);
 
-    if is_silent {
+    if cli.silent {
         let (tx, _rx) = mpsc::channel();
-        let target_dir = get_default_install_dir();
+        let target_dir = cli
+            .update_dir
+            .clone()
+            .or_else(detect_existing_install)
+            .unwrap_or_else(get_default_install_dir);
         match execute_installation(target_dir, true, true, true, true, tx) {
             Ok(exe) => {
                 let _ = std::process::Command::new(exe).spawn();
@@ -1115,6 +1339,13 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
+
+    let app = InstallerApp::from_cli(&cli);
+    let window_title = if app.is_update_mode {
+        "Update RustWallpaper"
+    } else {
+        "Rust Wallpaper Setup"
+    };
 
     let icon_data = image::load_from_memory(include_bytes!("../../../assets/icon.png"))
         .ok()
@@ -1131,7 +1362,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([580.0, 420.0])
         .with_resizable(false)
-        .with_title("Rust Wallpaper Setup");
+        .with_title(window_title);
 
     if let Some(icon) = icon_data {
         viewport = viewport.with_icon(icon);
@@ -1143,9 +1374,9 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Rust Wallpaper Setup",
+        window_title,
         options,
-        Box::new(|_cc| Ok(Box::new(InstallerApp::default()))),
+        Box::new(move |_cc| Ok(Box::new(app))),
     )
 }
 
@@ -1267,6 +1498,61 @@ mod tests {
         assert_eq!(
             suggest_install_dir(Path::new(r"D:\Apps\RustWallpaper")),
             PathBuf::from(r"D:\Apps\RustWallpaper")
+        );
+    }
+
+    #[test]
+    fn parse_installer_args_handles_update_and_auto_update_flags() {
+        use super::{parse_installer_args, InstallerCliArgs};
+
+        assert_eq!(
+            parse_installer_args(&["setup.exe".into()]),
+            InstallerCliArgs::default()
+        );
+
+        let update_only = parse_installer_args(&["setup.exe".into(), "--update".into()]);
+        assert!(update_only.update_mode);
+        assert!(!update_only.auto_update);
+        assert_eq!(update_only.update_dir, None);
+
+        let update_with_dir = parse_installer_args(&[
+            "setup.exe".into(),
+            "--update".into(),
+            r"D:\Apps\RustWallpaper".into(),
+        ]);
+        assert!(update_with_dir.update_mode);
+        assert!(!update_with_dir.auto_update);
+        assert_eq!(
+            update_with_dir.update_dir,
+            Some(PathBuf::from(r"D:\Apps\RustWallpaper"))
+        );
+
+        let update_eq = parse_installer_args(&[
+            "setup.exe".into(),
+            r"--update=C:\Custom\RustWallpaper".into(),
+        ]);
+        assert!(update_eq.update_mode);
+        assert_eq!(
+            update_eq.update_dir,
+            Some(PathBuf::from(r"C:\Custom\RustWallpaper"))
+        );
+
+        let auto = parse_installer_args(&["setup.exe".into(), "--auto-update".into()]);
+        assert!(auto.update_mode);
+        assert!(auto.auto_update);
+        assert!(!auto.silent);
+
+        let combined = parse_installer_args(&[
+            "setup.exe".into(),
+            "--auto-update".into(),
+            "--update".into(),
+            r"D:\Apps\RustWallpaper".into(),
+        ]);
+        assert!(combined.update_mode);
+        assert!(combined.auto_update);
+        assert_eq!(
+            combined.update_dir,
+            Some(PathBuf::from(r"D:\Apps\RustWallpaper"))
         );
     }
 }
