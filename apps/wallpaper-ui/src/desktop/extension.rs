@@ -1,4 +1,3 @@
-use super::theme::{muted_color, subtle_frame};
 use super::*;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -94,7 +93,7 @@ impl DesktopApp {
             "Enable Extension"
         };
         let toggle_color = if enabled {
-            egui::Color32::from_rgb(220, 80, 80)
+            danger_color(&self.theme)
         } else {
             accent
         };
@@ -102,9 +101,9 @@ impl DesktopApp {
         card_frame(&self.theme).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (dot_color, status_text) = if enabled {
-                    (egui::Color32::from_rgb(34, 197, 94), "Extension Active")
+                    (success_color(&self.theme), "Extension Active")
                 } else {
-                    (egui::Color32::from_rgb(138, 147, 166), "Extension Disabled")
+                    (secondary_text(&self.theme), "Extension Disabled")
                 };
                 let (dot_rect, _) =
                     ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
@@ -154,22 +153,22 @@ impl DesktopApp {
                         ui.label(&browser.name);
 
                         if browser.installed {
-                            ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "Installed");
+                            ui.colored_label(success_color(&self.theme), "Installed");
                         } else {
-                            ui.colored_label(egui::Color32::from_rgb(156, 163, 175), "Not found");
+                            ui.colored_label(muted, "Not found");
                         }
 
                         if is_running {
                             ui.separator();
-                            ui.colored_label(egui::Color32::from_rgb(56, 189, 248), "● Running");
+                            ui.colored_label(accent, "● Running");
                         }
 
                         ui.separator();
                         if browser.registered {
-                            ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "Registered");
+                            ui.colored_label(success_color(&self.theme), "Registered");
                         } else {
                             ui.colored_label(
-                                egui::Color32::from_rgb(245, 158, 11),
+                                warning_color(&self.theme),
                                 "Not registered",
                             );
                         }
@@ -359,7 +358,7 @@ impl DesktopApp {
                             egui::RichText::new(&info.code)
                                 .monospace()
                                 .strong()
-                                .color(egui::Color32::from_rgb(52, 211, 153)),
+                                .color(success_color(&self.theme)),
                         );
                         if ui.button("Copy Code").clicked() {
                             ui.ctx().copy_text(info.code.clone());
@@ -372,7 +371,7 @@ impl DesktopApp {
                         );
                     } else {
                         ui.colored_label(
-                            egui::Color32::from_rgb(245, 158, 11),
+                            warning_color(&self.theme),
                             "Pairing code expired — generate a new one.",
                         );
                     }
@@ -393,10 +392,10 @@ impl DesktopApp {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or("Package Ready");
-                        ui.colored_label(egui::Color32::from_rgb(34, 197, 94), format!("● {name}"));
+                        ui.colored_label(success_color(&self.theme), format!("● {name}"));
                     } else {
                         ui.colored_label(
-                            egui::Color32::from_rgb(245, 158, 11),
+                            warning_color(&self.theme),
                             "● CWS ZIP not found",
                         );
                     }
@@ -449,16 +448,16 @@ impl DesktopApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Package:").small().color(muted));
                 if ext.unpacked_available {
-                    ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "Unpacked Ready");
+                    ui.colored_label(success_color(&self.theme), "Unpacked Ready");
                 } else {
-                    ui.colored_label(egui::Color32::from_rgb(245, 158, 11), "Unpacked Missing");
+                    ui.colored_label(warning_color(&self.theme), "Unpacked Missing");
                 }
 
                 ui.separator();
                 if ext.crx_available {
-                    ui.colored_label(egui::Color32::from_rgb(34, 197, 94), "CRX Ready");
+                    ui.colored_label(success_color(&self.theme), "CRX Ready");
                 } else {
-                    ui.colored_label(egui::Color32::from_rgb(156, 163, 175), "CRX Missing");
+                    ui.colored_label(muted, "CRX Missing");
                 }
 
                 ui.separator();
@@ -471,12 +470,12 @@ impl DesktopApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if snapshot.connected {
                         ui.colored_label(
-                            egui::Color32::from_rgb(52, 211, 153),
+                            success_color(&self.theme),
                             "● Daemon Connected",
                         );
                     } else {
                         ui.colored_label(
-                            egui::Color32::from_rgb(239, 68, 68),
+                            danger_color(&self.theme),
                             "● Daemon Disconnected",
                         );
                     }

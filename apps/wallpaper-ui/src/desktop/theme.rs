@@ -32,7 +32,7 @@ impl ThemePreset {
             Self::Graphite => "Graphite (neutral)",
             Self::Aurora => "Aurora (teal)",
             Self::Ember => "Ember (warm)",
-            Self::Frost => "Frost (light)",
+            Self::Frost => "Frost (soft light)",
             Self::Custom => "Custom",
         }
     }
@@ -43,7 +43,7 @@ impl ThemePreset {
             Self::Graphite => Some(("#38BDF8", "#121214", true)),
             Self::Aurora => Some(("#10B981", "#0D1514", true)),
             Self::Ember => Some(("#F59E0B", "#171412", true)),
-            Self::Frost => Some(("#3B82F6", "#F8FAFC", false)),
+            Self::Frost => Some(("#2563EB", "#DCE4EE", false)),
             Self::Custom => None,
         }
     }
@@ -114,14 +114,19 @@ impl UiTheme {
             egui::Visuals::light()
         };
 
-        let border = shade(background, if dark { 0.16 } else { -0.14 });
-        let raised = shade(background, if dark { 0.05 } else { -0.035 });
-        let sunken = shade(background, if dark { -0.07 } else { -0.06 });
-        let text = if dark {
-            egui::Color32::from_gray(232)
+        let border = if dark {
+            shade(background, 0.16)
         } else {
-            egui::Color32::from_gray(32)
+            egui::Color32::from_rgb(186, 198, 214)
         };
+        let raised = if dark {
+            shade(background, 0.05)
+        } else {
+            egui::Color32::from_rgb(236, 241, 247)
+        };
+        let sunken = shade(background, -0.07);
+        let text = primary_text(self);
+        let muted = secondary_text(self);
 
         visuals.panel_fill = background;
         visuals.window_fill = background;
@@ -129,27 +134,46 @@ impl UiTheme {
         visuals.extreme_bg_color = sunken;
         visuals.code_bg_color = sunken;
         visuals.hyperlink_color = accent;
-        visuals.selection.bg_fill = shade(accent, if dark { -0.30 } else { 0.55 });
+        visuals.selection.bg_fill = if dark {
+            shade(accent, -0.30)
+        } else {
+            mix(accent, egui::Color32::WHITE, 0.72)
+        };
         visuals.selection.stroke.color = accent;
 
         visuals.widgets.noninteractive.bg_fill = raised;
         visuals.widgets.noninteractive.weak_bg_fill = raised;
         visuals.widgets.noninteractive.bg_stroke.color = border;
-        visuals.widgets.noninteractive.fg_stroke.color =
-            shade(text, if dark { -0.30 } else { 0.30 });
+        visuals.widgets.noninteractive.fg_stroke.color = muted;
 
         visuals.widgets.inactive.weak_bg_fill = raised;
         visuals.widgets.inactive.bg_fill = raised;
         visuals.widgets.inactive.bg_stroke.color = border;
         visuals.widgets.inactive.fg_stroke.color = text;
 
-        visuals.widgets.hovered.weak_bg_fill = shade(accent, if dark { -0.42 } else { 0.68 });
-        visuals.widgets.hovered.bg_fill = shade(accent, if dark { -0.38 } else { 0.62 });
+        visuals.widgets.hovered.weak_bg_fill = if dark {
+            shade(accent, -0.42)
+        } else {
+            mix(accent, egui::Color32::WHITE, 0.80)
+        };
+        visuals.widgets.hovered.bg_fill = if dark {
+            shade(accent, -0.38)
+        } else {
+            mix(accent, egui::Color32::WHITE, 0.74)
+        };
         visuals.widgets.hovered.bg_stroke.color = accent;
         visuals.widgets.hovered.fg_stroke.color = text;
 
-        visuals.widgets.active.weak_bg_fill = shade(accent, if dark { -0.26 } else { 0.48 });
-        visuals.widgets.active.bg_fill = shade(accent, if dark { -0.22 } else { 0.42 });
+        visuals.widgets.active.weak_bg_fill = if dark {
+            shade(accent, -0.26)
+        } else {
+            mix(accent, egui::Color32::WHITE, 0.64)
+        };
+        visuals.widgets.active.bg_fill = if dark {
+            shade(accent, -0.22)
+        } else {
+            mix(accent, egui::Color32::WHITE, 0.58)
+        };
         visuals.widgets.active.bg_stroke.color = accent;
         visuals.widgets.active.fg_stroke.color = text;
 
@@ -180,18 +204,18 @@ pub fn card_frame(theme: &UiTheme) -> egui::Frame {
         .fill(if dark {
             egui::Color32::from_rgb(18, 20, 28)
         } else {
-            egui::Color32::from_rgb(246, 248, 252)
+            egui::Color32::from_rgb(236, 241, 247)
         })
         .stroke(egui::Stroke::new(
             1.0_f32,
             if dark {
                 egui::Color32::from_rgb(29, 33, 45)
             } else {
-                egui::Color32::from_rgb(220, 224, 235)
+                egui::Color32::from_rgb(186, 198, 214)
             },
         ))
         .rounding(egui::Rounding::same(10.0))
-        .inner_margin(egui::Margin::same(12.0))
+        .inner_margin(egui::Margin::same(14.0))
         .outer_margin(egui::Margin::same(2.0))
 }
 
@@ -203,14 +227,14 @@ pub fn subtle_frame(theme: &UiTheme) -> egui::Frame {
         .fill(if dark {
             egui::Color32::from_rgb(14, 16, 22)
         } else {
-            egui::Color32::from_rgb(240, 243, 248)
+            egui::Color32::from_rgb(226, 233, 242)
         })
         .stroke(egui::Stroke::new(
             1.0_f32,
             if dark {
                 egui::Color32::from_rgb(29, 33, 45)
             } else {
-                egui::Color32::from_rgb(222, 226, 236)
+                egui::Color32::from_rgb(192, 204, 220)
             },
         ))
         .rounding(egui::Rounding::same(10.0))
@@ -224,15 +248,96 @@ pub fn accent_color(theme: &UiTheme) -> egui::Color32 {
 
 pub fn soft_accent(theme: &UiTheme) -> egui::Color32 {
     let (accent, _, dark) = theme.colors();
-    shade(accent, if dark { -0.48 } else { 0.68 })
+    if dark {
+        shade(accent, -0.48)
+    } else {
+        mix(accent, egui::Color32::WHITE, 0.82)
+    }
+}
+
+pub fn primary_text(theme: &UiTheme) -> egui::Color32 {
+    let (_, _, dark) = theme.colors();
+    if dark {
+        egui::Color32::from_rgb(236, 240, 246)
+    } else {
+        egui::Color32::from_rgb(18, 24, 38)
+    }
+}
+
+pub fn secondary_text(theme: &UiTheme) -> egui::Color32 {
+    let (_, _, dark) = theme.colors();
+    if dark {
+        egui::Color32::from_rgb(148, 163, 184)
+    } else {
+        egui::Color32::from_rgb(71, 85, 105)
+    }
+}
+
+pub fn chip_fill(theme: &UiTheme, active: bool) -> egui::Color32 {
+    let (_, _, dark) = theme.colors();
+    if active {
+        soft_accent(theme)
+    } else if dark {
+        egui::Color32::from_rgb(24, 27, 36)
+    } else {
+        egui::Color32::from_rgb(226, 233, 242)
+    }
+}
+
+pub fn chip_stroke(theme: &UiTheme, active: bool) -> egui::Color32 {
+    let (accent, _, dark) = theme.colors();
+    if active {
+        accent
+    } else if dark {
+        egui::Color32::from_rgb(42, 47, 62)
+    } else {
+        egui::Color32::from_rgb(186, 198, 214)
+    }
+}
+
+#[allow(dead_code)]
+pub fn badge_fill(theme: &UiTheme) -> egui::Color32 {
+    let (_, _, dark) = theme.colors();
+    if dark {
+        egui::Color32::from_rgb(26, 31, 44)
+    } else {
+        egui::Color32::from_rgb(219, 228, 240)
+    }
+}
+
+pub fn success_color(theme: &UiTheme) -> egui::Color32 {
+    let (_, _, dark) = theme.colors();
+    if dark {
+        egui::Color32::from_rgb(34, 197, 94)
+    } else {
+        egui::Color32::from_rgb(21, 128, 61)
+    }
+}
+
+pub fn warning_color(theme: &UiTheme) -> egui::Color32 {
+    let (_, _, dark) = theme.colors();
+    if dark {
+        egui::Color32::from_rgb(245, 158, 11)
+    } else {
+        egui::Color32::from_rgb(180, 83, 9)
+    }
+}
+
+pub fn danger_color(theme: &UiTheme) -> egui::Color32 {
+    let (_, _, dark) = theme.colors();
+    if dark {
+        egui::Color32::from_rgb(239, 68, 68)
+    } else {
+        egui::Color32::from_rgb(185, 28, 28)
+    }
 }
 
 pub fn monitor_fill(theme: &UiTheme, selected: bool, primary: bool) -> egui::Color32 {
     let (accent, background, dark) = theme.colors();
     if selected {
-        mix(accent, background, if dark { 0.45 } else { 0.58 })
+        mix(accent, background, if dark { 0.45 } else { 0.68 })
     } else if primary {
-        mix(accent, background, if dark { 0.78 } else { 0.86 })
+        mix(accent, background, if dark { 0.78 } else { 0.84 })
     } else {
         shade(background, if dark { 0.08 } else { -0.05 })
     }
@@ -240,12 +345,7 @@ pub fn monitor_fill(theme: &UiTheme, selected: bool, primary: bool) -> egui::Col
 
 #[allow(dead_code)]
 pub fn muted_color(theme: &UiTheme) -> egui::Color32 {
-    let (_, _, dark) = theme.colors();
-    if dark {
-        egui::Color32::from_gray(160)
-    } else {
-        egui::Color32::from_gray(110)
-    }
+    secondary_text(theme)
 }
 
 fn config_path() -> Option<std::path::PathBuf> {

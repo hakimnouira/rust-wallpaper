@@ -4,8 +4,14 @@ use super::*;
 impl DesktopApp {
     pub(super) fn render_appearance(&mut self, ui: &mut egui::Ui) {
         ui.heading("Appearance");
-        ui.small("Saved locally in the UI process. Changing the theme never restarts playback.");
-        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(
+                "Saved locally in the UI process. Changing the theme never restarts playback.",
+            )
+            .small()
+            .color(secondary_text(&self.theme)),
+        );
+        ui.add_space(10.0);
 
         let theme_before = self.theme.clone();
         let (accent, background, dark) = self.theme.colors();
@@ -27,8 +33,10 @@ impl DesktopApp {
                             if active { 2.0_f32 } else { 1.0_f32 },
                             if active {
                                 p_acc
-                            } else {
+                            } else if preview_theme.colors().2 {
                                 egui::Color32::from_rgb(45, 50, 66)
+                            } else {
+                                egui::Color32::from_rgb(186, 198, 214)
                             },
                         ))
                         .rounding(egui::Rounding::same(8.0))
@@ -40,13 +48,11 @@ impl DesktopApp {
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().circle_filled(swatch_rect.center(), 5.5, p_acc);
-                                ui.label(egui::RichText::new(preset.label()).size(12.0).color(
-                                    if preview_theme.colors().2 {
-                                        egui::Color32::from_rgb(236, 239, 245)
-                                    } else {
-                                        egui::Color32::from_rgb(20, 24, 34)
-                                    },
-                                ));
+                                ui.label(
+                                    egui::RichText::new(preset.label())
+                                        .size(12.0)
+                                        .color(primary_text(&preview_theme)),
+                                );
                             });
                         })
                         .response
@@ -61,6 +67,8 @@ impl DesktopApp {
                 self.theme = UiTheme::default();
             }
         });
+
+        ui.add_space(6.0);
 
         card_frame(&self.theme).show(ui, |ui| {
             ui.strong("Colors");
@@ -86,6 +94,8 @@ impl DesktopApp {
             }
         });
 
+        ui.add_space(6.0);
+
         card_frame(&self.theme).show(ui, |ui| {
             ui.strong("Layout");
             ui.add_space(4.0);
@@ -99,16 +109,43 @@ impl DesktopApp {
             ui.small("Compact for small laptops, larger for high-DPI displays.");
         });
 
+        ui.add_space(6.0);
+
         card_frame(&self.theme).show(ui, |ui| {
             ui.strong("Preview");
             ui.add_space(6.0);
             let mut preview_volume = 65_u32;
             ui.horizontal(|ui| {
-                let _ = ui.button("Primary button");
+                let _ = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new("Primary button")
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(accent),
+                );
                 let _ = ui.button("Secondary");
+                egui::Frame::none()
+                    .fill(badge_fill(&self.theme))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("● Active")
+                                .small()
+                                .strong()
+                                .color(success_color(&self.theme)),
+                        );
+                    });
                 ui.add(egui::Slider::new(&mut preview_volume, 0..=100).text("Volume"));
             });
+            ui.add_space(4.0);
             ui.label("Sample text uses the active theme colors.");
+            ui.label(
+                egui::RichText::new("Secondary muted helper text for contrast verification.")
+                    .small()
+                    .color(secondary_text(&self.theme)),
+            );
         });
 
         if self.theme != theme_before {
