@@ -90,11 +90,11 @@ impl DesktopApp {
         });
         ui.add_space(10.0);
 
-        ui.label("Connection");
+        ui.label(self.i18n.t("settings.connection"));
         ui.label(if snapshot.connected {
-            "Connected to local wallpaper daemon"
+            self.i18n.t("settings.connected_daemon")
         } else {
-            "Disconnected"
+            self.i18n.t("settings.disconnected")
         });
         if let Some(error) = &snapshot.last_error {
             ui.colored_label(danger_color(&self.theme), error);
@@ -131,7 +131,7 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
-        ui.label("Software Updates");
+        ui.label(self.i18n.t("settings.updates_section"));
         ui.small("Check GitHub Releases for new versions and install in-place updates.");
         ui.add_space(4.0);
         card_frame(&self.theme).show(ui, |ui| {
@@ -1352,7 +1352,7 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
-        ui.label("Windows Startup");
+        ui.label(self.i18n.t("settings.startup_section"));
         ui.add_space(4.0);
 
         let mut autostart = self.autostart_enabled;
@@ -1409,7 +1409,7 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
-        ui.label("Desktop Icons (Clean Desktop Mode)");
+        ui.label(self.i18n.t("settings.desktop_icons_section"));
         ui.add_space(4.0);
         let mut icons_hidden = snapshot.desktop_icons_hidden;
         if ui
@@ -1459,14 +1459,14 @@ impl DesktopApp {
         }
 
         ui.separator();
-        ui.label("Backup & Restore Setup");
+        ui.label(self.i18n.t("settings.backup_section"));
         ui.small("Export monitor assignments, playlists, playback settings, and automation rules (credentials and machine-specific paths are excluded).");
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Export Setup…").clicked() {
+            if ui.button(self.i18n.t("settings.export_setup")).clicked() {
                 self.send(Command::ExportSetup, "Generating portable setup backup…");
             }
-            if ui.button("Restore Setup…").clicked() {
+            if ui.button(self.i18n.t("settings.restore_setup")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Setup Backup JSON", &["json"])
                     .pick_file()
@@ -1488,7 +1488,7 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
-        ui.label("Flexible Automation Rules");
+        ui.label(self.i18n.t("settings.automation_section"));
         ui.small("Automatically switch profiles or playlists by time window or power state, with cooldown protection.");
         ui.add_space(4.0);
         if let Some(ref active) = snapshot.active_automation_rule {
@@ -1688,7 +1688,7 @@ impl DesktopApp {
         }
 
         ui.separator();
-        ui.label("Wallpaper Transitions");
+        ui.label(self.i18n.t("settings.transitions_section"));
         ui.small("Choose how Rust Wallpaper transitions when switching wallpapers.");
         ui.add_space(4.0);
         let mut tr = snapshot.transition;
@@ -1721,29 +1721,35 @@ impl DesktopApp {
 
         ui.add_space(6.0);
         ui.separator();
-        ui.label("Accessibility Controls");
+        ui.label(self.i18n.t("settings.accessibility_section"));
         ui.small("Tune motion intensity, contrast, or quickly pause all live wallpapers.");
         ui.add_space(4.0);
         let mut acc = snapshot.accessibility;
         let mut acc_changed = false;
         ui.horizontal_wrapped(|ui| {
             let pause_label = if acc.quick_pause_all {
-                "▶ Resume All Wallpapers"
+                format!("▶ {}", self.i18n.t("settings.resume_all"))
             } else {
-                "⏸ Quick Pause All"
+                format!("⏸ {}", self.i18n.t("settings.quick_pause_all"))
             };
             if ui.button(pause_label).clicked() {
                 acc.quick_pause_all = !acc.quick_pause_all;
                 acc_changed = true;
             }
             if ui
-                .checkbox(&mut acc.reduced_motion, "Reduced Motion (15 FPS cap)")
+                .checkbox(
+                    &mut acc.reduced_motion,
+                    self.i18n.t("settings.reduced_motion"),
+                )
                 .changed()
             {
                 acc_changed = true;
             }
             if ui
-                .checkbox(&mut acc.lower_contrast, "Lower Contrast")
+                .checkbox(
+                    &mut acc.lower_contrast,
+                    self.i18n.t("settings.lower_contrast"),
+                )
                 .changed()
             {
                 acc_changed = true;
@@ -1843,7 +1849,7 @@ impl DesktopApp {
         });
 
         ui.separator();
-        ui.label("About Rust Wallpaper");
+        ui.label(self.i18n.t("settings.about_section"));
         ui.small("High-performance live wallpaper engine for Windows. GPU accelerated video decoding ensures fluid playback with near-zero CPU and battery usage.");
         ui.add_space(4.0);
         ui.small("Browser extension management moved to the 'Extension' page in the sidebar.");

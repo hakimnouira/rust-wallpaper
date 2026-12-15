@@ -3,7 +3,7 @@ use super::*;
 
 impl DesktopApp {
     pub(super) fn render_appearance(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Appearance");
+        ui.heading(self.i18n.t("appearance.heading"));
         ui.label(
             egui::RichText::new(
                 "Saved locally in the UI process. Changing the theme never restarts playback.",

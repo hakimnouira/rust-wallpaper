@@ -1,6 +1,6 @@
-//! Internationalization (i18n) with 6 built-in locales (`en`, `fr`, `es`, `ar`, `zh`, `ja`)
-//! and runtime auto-discovery of external `locales/*.json` files so developers can add
-//! new languages without recompiling.
+//! Internationalization (i18n) with 6 built-in locales (`en`, `fr`, `es`, `ar`, `zh`, `ja`),
+//! runtime auto-discovery of external `locales/*.json` files, and pure-Rust Arabic contextual
+//! shaping + BiDi visual reordering for LTR UI renderers like `egui`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,12 +23,260 @@ pub struct LocaleMeta {
     pub rtl: bool,
 }
 
-/// On-disk JSON format for `locales/<code >.json`.
+/// On-disk JSON format for `locales/<code>.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocaleFile {
     pub meta: LocaleMeta,
     #[serde(default)]
     pub strings: BTreeMap<String, String>,
+}
+
+/// Arabic Presentation Forms-B table: `(isolated, final, initial, medial)`.
+/// `None` for initial/medial means the letter only connects to the preceding (right) letter.
+fn arabic_forms(ch: char) -> Option<(char, char, Option<char>, Option<char>)> {
+    match ch {
+        '\u{0621}' => Some(('\u{FE80}', '\u{FE80}', None, None)), // ء Hamza (non-joining)
+        '\u{0622}' => Some(('\u{FE81}', '\u{FE82}', None, None)), // آ Alef Madda
+        '\u{0623}' => Some(('\u{FE83}', '\u{FE84}', None, None)), // أ Alef Hamza Above
+        '\u{0624}' => Some(('\u{FE85}', '\u{FE86}', None, None)), // ؤ Waw Hamza
+        '\u{0625}' => Some(('\u{FE87}', '\u{FE88}', None, None)), // إ Alef Hamza Below
+        '\u{0626}' => Some(('\u{FE89}', '\u{FE8A}', Some('\u{FE8B}'), Some('\u{FE8C}'))), // ئ Yeh Hamza
+        '\u{0627}' => Some(('\u{FE8D}', '\u{FE8E}', None, None)),                         // ا Alef
+        '\u{0628}' => Some(('\u{FE8F}', '\u{FE90}', Some('\u{FE91}'), Some('\u{FE92}'))), // ب Beh
+        '\u{0629}' => Some(('\u{FE93}', '\u{FE94}', None, None)), // ة Teh Marbuta
+        '\u{062A}' => Some(('\u{FE95}', '\u{FE96}', Some('\u{FE97}'), Some('\u{FE98}'))), // ت Teh
+        '\u{062B}' => Some(('\u{FE99}', '\u{FE9A}', Some('\u{FE9B}'), Some('\u{FE9C}'))), // ث Theh
+        '\u{062C}' => Some(('\u{FE9D}', '\u{FE9E}', Some('\u{FE9F}'), Some('\u{FEA0}'))), // ج Jeem
+        '\u{062D}' => Some(('\u{FEA1}', '\u{FEA2}', Some('\u{FEA3}'), Some('\u{FEA4}'))), // ح Hah
+        '\u{062E}' => Some(('\u{FEA5}', '\u{FEA6}', Some('\u{FEA7}'), Some('\u{FEA8}'))), // خ Khah
+        '\u{062F}' => Some(('\u{FEA9}', '\u{FEAA}', None, None)), // د Dal
+        '\u{0630}' => Some(('\u{FEAB}', '\u{FEAC}', None, None)), // ذ Thal
+        '\u{0631}' => Some(('\u{FEAD}', '\u{FEAE}', None, None)), // ر Reh
+        '\u{0632}' => Some(('\u{FEAF}', '\u{FEB0}', None, None)), // ز Zain
+        '\u{0633}' => Some(('\u{FEB1}', '\u{FEB2}', Some('\u{FEB3}'), Some('\u{FEB4}'))), // س Seen
+        '\u{0634}' => Some(('\u{FEB5}', '\u{FEB6}', Some('\u{FEB7}'), Some('\u{FEB8}'))), // ش Sheen
+        '\u{0635}' => Some(('\u{FEB9}', '\u{FEBA}', Some('\u{FEBB}'), Some('\u{FEBC}'))), // ص Sad
+        '\u{0636}' => Some(('\u{FEBD}', '\u{FEBE}', Some('\u{FEBF}'), Some('\u{FEC0}'))), // ض Dad
+        '\u{0637}' => Some(('\u{FEC1}', '\u{FEC2}', Some('\u{FEC3}'), Some('\u{FEC4}'))), // ط Tah
+        '\u{0638}' => Some(('\u{FEC5}', '\u{FEC6}', Some('\u{FEC7}'), Some('\u{FEC8}'))), // ظ Zah
+        '\u{0639}' => Some(('\u{FEC9}', '\u{FECA}', Some('\u{FECB}'), Some('\u{FECC}'))), // ع Ain
+        '\u{063A}' => Some(('\u{FECD}', '\u{FECE}', Some('\u{FECF}'), Some('\u{FED0}'))), // غ Ghain
+        '\u{0640}' => Some(('\u{0640}', '\u{0640}', Some('\u{0640}'), Some('\u{0640}'))), // ـ Tatweel
+        '\u{0641}' => Some(('\u{FED1}', '\u{FED2}', Some('\u{FED3}'), Some('\u{FED4}'))), // ف Feh
+        '\u{0642}' => Some(('\u{FED5}', '\u{FED6}', Some('\u{FED7}'), Some('\u{FED8}'))), // ق Qaf
+        '\u{0643}' => Some(('\u{FED9}', '\u{FEDA}', Some('\u{FEDB}'), Some('\u{FEDC}'))), // ك Kaf
+        '\u{0644}' => Some(('\u{FEDD}', '\u{FEDE}', Some('\u{FEDF}'), Some('\u{FEE0}'))), // ل Lam
+        '\u{0645}' => Some(('\u{FEE1}', '\u{FEE2}', Some('\u{FEE3}'), Some('\u{FEE4}'))), // م Meem
+        '\u{0646}' => Some(('\u{FEE5}', '\u{FEE6}', Some('\u{FEE7}'), Some('\u{FEE8}'))), // ن Noon
+        '\u{0647}' => Some(('\u{FEE9}', '\u{FEEA}', Some('\u{FEEB}'), Some('\u{FEEC}'))), // ه Heh
+        '\u{0648}' => Some(('\u{FEED}', '\u{FEEE}', None, None)),                         // و Waw
+        '\u{0649}' => Some(('\u{FEEF}', '\u{FEF0}', None, None)), // ى Alef Maksura
+        '\u{064A}' => Some(('\u{FEF1}', '\u{FEF2}', Some('\u{FEF3}'), Some('\u{FEF4}'))), // ي Yeh
+        _ => None,
+    }
+}
+
+fn is_arabic_diacritic(ch: char) -> bool {
+    matches!(ch, '\u{064B}'..='\u{065F}' | '\u{0670}')
+}
+
+fn is_arabic_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'
+    )
+}
+
+fn lam_alef_ligature(alef: char, join_prev: bool) -> Option<char> {
+    match (alef, join_prev) {
+        ('\u{0622}', false) => Some('\u{FEF5}'),
+        ('\u{0622}', true) => Some('\u{FEF6}'),
+        ('\u{0623}', false) => Some('\u{FEF7}'),
+        ('\u{0623}', true) => Some('\u{FEF8}'),
+        ('\u{0625}', false) => Some('\u{FEF9}'),
+        ('\u{0625}', true) => Some('\u{FEFA}'),
+        ('\u{0627}', false) => Some('\u{FEFB}'),
+        ('\u{0627}', true) => Some('\u{FEFC}'),
+        _ => None,
+    }
+}
+
+fn connects_left(ch: char) -> bool {
+    arabic_forms(ch).is_some_and(|(_, _, init, _)| init.is_some())
+}
+
+fn connects_right(ch: char) -> bool {
+    ch != '\u{0621}' && arabic_forms(ch).is_some()
+}
+
+fn mirror_bracket(ch: char) -> char {
+    match ch {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        _ => ch,
+    }
+}
+
+/// Applies Arabic contextual letter shaping (Presentation Forms-B + Lam-Alef ligatures)
+/// and visual RTL reordering so an LTR renderer (`egui`) displays connected, properly
+/// ordered Arabic while keeping embedded Latin/numeric runs readable left-to-right.
+pub fn shape_arabic_for_ltr_renderer(input: &str) -> String {
+    if !input.chars().any(is_arabic_char) {
+        return input.to_string();
+    }
+
+    input
+        .split('\n')
+        .map(shape_arabic_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn shape_arabic_line(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut shaped: Vec<char> = Vec::with_capacity(chars.len());
+
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if is_arabic_diacritic(ch) {
+            // Skip combining marks in LTR bitmap glyph renderers that don't anchor diacritics
+            i += 1;
+            continue;
+        }
+
+        // Find previous non-diacritic character
+        let prev = {
+            let mut p = i;
+            let mut found = None;
+            while p > 0 {
+                p -= 1;
+                if !is_arabic_diacritic(chars[p]) {
+                    found = Some(chars[p]);
+                    break;
+                }
+            }
+            found
+        };
+
+        // Find next non-diacritic character index
+        let next_idx = {
+            let mut n = i + 1;
+            while n < chars.len() && is_arabic_diacritic(chars[n]) {
+                n += 1;
+            }
+            if n < chars.len() {
+                Some(n)
+            } else {
+                None
+            }
+        };
+
+        let join_prev = prev.is_some_and(connects_left);
+
+        // Handle Lam + Alef ligature
+        if ch == '\u{0644}' {
+            if let Some(ni) = next_idx {
+                if let Some(lig) = lam_alef_ligature(chars[ni], join_prev) {
+                    shaped.push(lig);
+                    i = ni + 1;
+                    continue;
+                }
+            }
+        }
+
+        if let Some((iso, fin, init, med)) = arabic_forms(ch) {
+            let join_next = next_idx.is_some_and(|ni| connects_right(chars[ni]));
+            let glyph = match (join_prev, join_next) {
+                (true, true) => med.unwrap_or(fin),
+                (true, false) => fin,
+                (false, true) => init.unwrap_or(iso),
+                (false, false) => iso,
+            };
+            shaped.push(glyph);
+        } else {
+            shaped.push(ch);
+        }
+        i += 1;
+    }
+
+    // Visual RTL reordering for LTR renderer:
+    // Segment into LTR tokens (ASCII letters/digits + internal '.', '-', '_', '+', '/', ':')
+    // vs RTL/neutral tokens, then reverse overall order while preserving LTR token internals.
+    let mut tokens: Vec<(bool, String)> = Vec::new(); // (is_ltr, text)
+    let mut cur = String::new();
+    let mut cur_ltr: Option<bool> = None;
+
+    for ch in shaped {
+        let is_ltr_char = ch.is_ascii_alphanumeric();
+        let is_rtl_char = is_arabic_char(ch);
+        let target_ltr = if is_ltr_char {
+            true
+        } else if is_rtl_char {
+            false
+        } else {
+            matches!(ch, '.' | '_' | '/' | '-' | '+') && cur_ltr == Some(true)
+        };
+
+        if cur_ltr == Some(target_ltr) {
+            cur.push(ch);
+        } else {
+            if !cur.is_empty() {
+                tokens.push((cur_ltr.unwrap_or(false), std::mem::take(&mut cur)));
+            }
+            cur_ltr = Some(target_ltr);
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push((cur_ltr.unwrap_or(false), cur));
+    }
+
+    // Merge adjacent LTR tokens separated only by single ASCII spaces (e.g. "Rust Wallpaper", "15 FPS")
+    let mut merged: Vec<(bool, String)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        if tokens[idx].0
+            && idx + 2 < tokens.len()
+            && !tokens[idx + 1].0
+            && tokens[idx + 1].1 == " "
+            && tokens[idx + 2].0
+        {
+            let mut combined = tokens[idx].1.clone();
+            while idx + 2 < tokens.len()
+                && !tokens[idx + 1].0
+                && tokens[idx + 1].1 == " "
+                && tokens[idx + 2].0
+            {
+                combined.push(' ');
+                combined.push_str(&tokens[idx + 2].1);
+                idx += 2;
+            }
+            merged.push((true, combined));
+            idx += 1;
+        } else {
+            merged.push(tokens[idx].clone());
+            idx += 1;
+        }
+    }
+
+    let mut out = String::with_capacity(line.len() * 2);
+    for (is_ltr, tok) in merged.into_iter().rev() {
+        if is_ltr {
+            out.push_str(&tok);
+        } else {
+            for c in tok.chars().rev() {
+                out.push(mirror_bracket(c));
+            }
+        }
+    }
+    out
 }
 
 /// Runtime translator supporting built-in and external JSON translation packs.
@@ -60,15 +308,26 @@ impl Translator {
         this
     }
 
+    fn insert_locale(&mut self, mut parsed: LocaleFile) {
+        let code = parsed.meta.code.trim().to_ascii_lowercase();
+        if code.is_empty() {
+            return;
+        }
+        if parsed.meta.rtl {
+            parsed.meta.native_name = shape_arabic_for_ltr_renderer(&parsed.meta.native_name);
+            for val in parsed.strings.values_mut() {
+                *val = shape_arabic_for_ltr_renderer(val);
+            }
+        }
+        self.locales.insert(code, parsed);
+    }
+
     fn load_builtins(&mut self) {
         for raw in [
             BUILTIN_EN, BUILTIN_FR, BUILTIN_ES, BUILTIN_AR, BUILTIN_ZH, BUILTIN_JA,
         ] {
             if let Ok(parsed) = serde_json::from_str::<LocaleFile>(raw) {
-                let code = parsed.meta.code.trim().to_ascii_lowercase();
-                if !code.is_empty() {
-                    self.locales.insert(code, parsed);
-                }
+                self.insert_locale(parsed);
             }
         }
     }
@@ -79,8 +338,12 @@ impl Translator {
         self.locales.clear();
         self.load_builtins();
         let mut loaded_external = 0usize;
-        for dir in &self.search_dirs {
-            loaded_external += load_locales_from_dir(dir, &mut self.locales);
+        let dirs = self.search_dirs.clone();
+        for dir in &dirs {
+            for parsed in load_locales_from_dir(dir) {
+                self.insert_locale(parsed);
+                loaded_external += 1;
+            }
         }
         if !self.locales.contains_key(&self.active_code) {
             self.active_code = "en".to_string();
@@ -162,11 +425,11 @@ impl Translator {
     }
 }
 
-fn load_locales_from_dir(dir: &Path, locales: &mut BTreeMap<String, LocaleFile>) -> usize {
+fn load_locales_from_dir(dir: &Path) -> Vec<LocaleFile> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
+        return Vec::new();
     };
-    let mut count = 0usize;
+    let mut loaded = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -187,13 +450,12 @@ fn load_locales_from_dir(dir: &Path, locales: &mut BTreeMap<String, LocaleFile>)
             if let Ok(parsed) = serde_json::from_str::<LocaleFile>(&raw) {
                 let code = parsed.meta.code.trim().to_ascii_lowercase();
                 if !code.is_empty() && !parsed.strings.is_empty() {
-                    locales.insert(code, parsed);
-                    count += 1;
+                    loaded.push(parsed);
                 }
             }
         }
     }
-    count
+    loaded
 }
 
 #[cfg(test)]
@@ -223,6 +485,17 @@ mod tests {
         }
         assert!(tr.locales["ar"].meta.rtl);
         assert!(!tr.locales["en"].meta.rtl);
+    }
+
+    #[test]
+    fn arabic_shaper_connects_forms_and_preserves_embedded_ltr() {
+        let shaped = shape_arabic_for_ltr_renderer("العربية");
+        // Should contain presentation forms (U+FE70..=U+FEFC) and visual reversal (ends with Alef \u{FE8D})
+        assert!(shaped.ends_with('\u{FE8D}'));
+        assert!(shaped.starts_with('\u{FE94}')); // final Teh Marbuta on visual left
+
+        let mixed = shape_arabic_for_ltr_renderer("حول Rust Wallpaper");
+        assert!(mixed.contains("Rust Wallpaper"));
     }
 
     #[test]

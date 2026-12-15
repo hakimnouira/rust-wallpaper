@@ -11,7 +11,7 @@ fn fullscreen_text(mode: FullscreenPauseMode) -> &'static str {
 
 impl DesktopApp {
     pub(super) fn render_overview(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        ui.heading("Overview");
+        ui.heading(self.i18n.t("overview.heading"));
         ui.label(
             egui::RichText::new("Everything your desktop wallpaper engine is doing, in one place.")
                 .small()

@@ -49,7 +49,7 @@ impl DesktopApp {
         let muted = muted_color(&self.theme);
 
         ui.horizontal(|ui| {
-            ui.heading("Browser Companion Extension");
+            ui.heading(self.i18n.t("extension.heading"));
             let ext_ver = if snapshot.extension_status.version.is_empty() {
                 wallpaper_windows::EXTENSION_VERSION
             } else {

@@ -85,7 +85,7 @@ impl DesktopApp {
         let muted = muted_color(&self.theme);
 
         ui.horizontal(|ui| {
-            ui.heading("Browse Wallpapers & Icon Packs");
+            ui.heading(self.i18n.t("browse.heading"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button("Extension Setup")

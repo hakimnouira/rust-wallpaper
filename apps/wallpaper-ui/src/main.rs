@@ -1663,7 +1663,7 @@ mod desktop {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("Tray")
+                                        egui::RichText::new(self.i18n.t("topbar.tray"))
                                             .size(12.0)
                                             .color(secondary_text(&self.theme)),
                                     )
@@ -1884,7 +1884,7 @@ mod desktop {
                                 .add_enabled(
                                     snapshot.connected,
                                     egui::Button::new(
-                                        egui::RichText::new("+ Import")
+                                        egui::RichText::new(self.i18n.t("topbar.import"))
                                             .size(12.5)
                                             .strong()
                                             .color(accent),

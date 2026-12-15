@@ -458,7 +458,7 @@ impl DesktopApp {
 
                 // Quick filter chips
                 if ui
-                    .selectable_label(!self.query.is_filtered(), "All")
+                    .selectable_label(!self.query.is_filtered(), self.i18n.t("library.all"))
                     .clicked()
                 {
                     self.query.reset_filters();
@@ -485,13 +485,16 @@ impl DesktopApp {
                     };
                 }
                 if ui
-                    .selectable_label(self.query.favorites_only, "Favorites")
+                    .selectable_label(self.query.favorites_only, self.i18n.t("library.favorites"))
                     .clicked()
                 {
                     self.query.favorites_only = !self.query.favorites_only;
                 }
                 if ui
-                    .selectable_label(self.query.recently_played_only, "Recent")
+                    .selectable_label(
+                        self.query.recently_played_only,
+                        self.i18n.t("library.recent"),
+                    )
                     .clicked()
                 {
                     self.query.recently_played_only = !self.query.recently_played_only;
@@ -951,10 +954,10 @@ impl DesktopApp {
         if snapshot.wallpapers.is_empty() {
             ui.add_space(32.0);
             ui.vertical_centered(|ui| {
-                ui.heading("📂 Your library is empty");
+                ui.heading(format!("📂 {}", self.i18n.t("library.empty_title")));
                 ui.label("Import an MP4, WebM, MKV or MOV video file to get started.");
                 ui.add_space(8.0);
-                if ui.button("Browse files…").clicked() {
+                if ui.button(self.i18n.t("library.browse_files")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter(
                             "Media, Web & ZIP Wallpapers",
@@ -979,7 +982,7 @@ impl DesktopApp {
         if filtered.is_empty() {
             ui.add_space(32.0);
             ui.vertical_centered(|ui| {
-                ui.heading("🔍 No matching wallpapers");
+                ui.heading(format!("🔍 {}", self.i18n.t("library.no_matches")));
                 ui.label("No wallpapers match the active search and filter criteria.");
                 ui.add_space(8.0);
                 if ui.button("Reset Filters").clicked() {
@@ -2830,7 +2833,7 @@ impl DesktopApp {
     }
 
     fn render_scene_creator_subtab(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        ui.heading("Scene Creator with Live Preview");
+        ui.heading(self.i18n.t("library.scene_creator_heading"));
         ui.small("Design a procedural live scene with visual presets, colors, effects, and motion, then add it directly to your library.");
         ui.add_space(8.0);
 
@@ -3033,9 +3036,12 @@ impl DesktopApp {
 
     fn render_health_subtab(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.horizontal(|ui| {
-            ui.heading("Wallpaper Health & Repair");
+            ui.heading(self.i18n.t("library.health_heading"));
             if ui
-                .add_enabled(snapshot.connected, egui::Button::new("Refresh"))
+                .add_enabled(
+                    snapshot.connected,
+                    egui::Button::new(self.i18n.t("library.health_refresh")),
+                )
                 .clicked()
             {
                 self.send(Command::GetHealthIssues, "Scanning wallpaper health…");
@@ -3047,7 +3053,7 @@ impl DesktopApp {
         if snapshot.health_issues.is_empty() {
             ui.colored_label(
                 success_color(&self.theme),
-                "✓ All wallpapers and active players look healthy (0 issues detected).",
+                format!("✓ {}", self.i18n.t("library.health_ok")),
             );
             return;
         }

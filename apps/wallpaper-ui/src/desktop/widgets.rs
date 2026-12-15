@@ -189,7 +189,7 @@ impl DesktopApp {
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.heading("Desktop Widgets & Live Telemetry");
+                ui.heading(self.i18n.t("widgets.heading"));
                 ui.small(
                     "Minimalist Rainmeter-style transparent overlays & interactive HTML5 HUDs.",
                 );

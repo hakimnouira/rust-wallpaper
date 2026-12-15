@@ -4,11 +4,9 @@ impl DesktopApp {
     pub(super) fn render_monitors(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.heading(self.i18n.t("monitors.heading"));
         ui.label(
-            egui::RichText::new(
-                "Each display is controlled through the daemon's runtime supervisor.",
-            )
-            .small()
-            .color(secondary_text(&self.theme)),
+            egui::RichText::new(self.i18n.t("monitors.subtitle"))
+                .small()
+                .color(secondary_text(&self.theme)),
         );
         ui.add_space(10.0);
         if snapshot.monitors.is_empty() {
@@ -17,7 +15,7 @@ impl DesktopApp {
         }
 
         card_frame(&self.theme).show(ui, |ui| {
-            ui.strong("Display layout");
+            ui.strong(self.i18n.t("monitors.display_layout"));
             ui.small("Click a screen to make it the assignment target.");
             let min_x = snapshot.monitors.iter().map(|m| m.x).min().unwrap_or(0);
             let min_y = snapshot.monitors.iter().map(|m| m.y).min().unwrap_or(0);
@@ -338,13 +336,19 @@ impl DesktopApp {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(snapshot.connected, egui::Button::new("Pause all"))
+                .add_enabled(
+                    snapshot.connected,
+                    egui::Button::new(self.i18n.t("monitors.pause_all")),
+                )
                 .clicked()
             {
                 self.send(Command::Pause { monitor: None }, "Pause all requested…");
             }
             if ui
-                .add_enabled(snapshot.connected, egui::Button::new("Resume all"))
+                .add_enabled(
+                    snapshot.connected,
+                    egui::Button::new(self.i18n.t("monitors.resume_all")),
+                )
                 .clicked()
             {
                 self.send(Command::Resume { monitor: None }, "Resume all requested…");
@@ -352,7 +356,7 @@ impl DesktopApp {
             if snapshot.monitors.len() > 1 {
                 let is_span = self.selected_monitor.as_deref() == Some(r"\\.\SPAN");
                 if ui
-                    .selectable_label(is_span, "Target Panoramic Span (All Displays)")
+                    .selectable_label(is_span, self.i18n.t("monitors.span"))
                     .clicked()
                 {
                     self.selected_monitor = Some(r"\\.\SPAN".to_string());
@@ -362,7 +366,7 @@ impl DesktopApp {
 
         ui.add_space(12.0);
         card_frame(&self.theme).show(ui, |ui| {
-            ui.strong("Monitor Layout Profiles");
+            ui.strong(self.i18n.t("monitors.layout_profiles"));
             ui.small("Save display assignments and auto-restore them when you dock, undock, or reconnect displays.");
             if !snapshot.active_topology_signature.is_empty() {
                 ui.small(format!(
@@ -379,7 +383,10 @@ impl DesktopApp {
                 );
                 ui.checkbox(&mut self.new_layout_profile_auto, "Auto-apply on match");
                 if ui
-                    .add_enabled(snapshot.connected, egui::Button::new("Save Current Layout"))
+                    .add_enabled(
+                        snapshot.connected,
+                        egui::Button::new(self.i18n.t("monitors.save_layout")),
+                    )
                     .clicked()
                 {
                     let name = self.new_layout_profile_name.trim().to_string();
