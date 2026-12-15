@@ -2887,7 +2887,7 @@ impl DesktopApp {
                         let y = horizon + (row as f32 / 6.0) * rect.height() * 0.42;
                         painter.line_segment(
                             [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                            egui::Stroke::new(1.0, primary),
+                            egui::Stroke::new(1.0_f32, primary),
                         );
                     }
                     for col in 0..10 {
@@ -2897,7 +2897,7 @@ impl DesktopApp {
                                 egui::pos2(rect.center().x + (x - rect.center().x) * 0.3, horizon),
                                 egui::pos2(x, rect.bottom()),
                             ],
-                            egui::Stroke::new(1.0, primary),
+                            egui::Stroke::new(1.0_f32, primary),
                         );
                     }
                 }

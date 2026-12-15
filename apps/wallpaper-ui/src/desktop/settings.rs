@@ -83,7 +83,7 @@ impl DesktopApp {
                 );
                 egui::Frame::none()
                     .fill(badge_fill(&self.theme))
-                    .stroke(egui::Stroke::new(1.0, chip_stroke(&self.theme, false)))
+                    .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)))
                     .rounding(egui::Rounding::same(6.0))
                     .inner_margin(egui::Margin::symmetric(8.0, 2.0))
                     .show(ui, |ui| {
@@ -197,7 +197,7 @@ impl DesktopApp {
                             .color(primary_text(&self.theme)),
                         )
                         .fill(chip_fill(&self.theme, false))
-                        .stroke(egui::Stroke::new(1.0, chip_stroke(&self.theme, false))),
+                        .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false))),
                     )
                     .clicked()
                 {
@@ -221,7 +221,7 @@ impl DesktopApp {
                                         .color(accent),
                                     )
                                     .fill(soft_accent(&self.theme))
-                                    .stroke(egui::Stroke::new(1.0, accent)),
+                                    .stroke(egui::Stroke::new(1.0_f32, accent)),
                                 )
                                 .clicked()
                             {
@@ -240,7 +240,10 @@ impl DesktopApp {
                                         .color(primary_text(&self.theme)),
                                 )
                                 .fill(chip_fill(&self.theme, false))
-                                .stroke(egui::Stroke::new(1.0, chip_stroke(&self.theme, false))),
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    chip_stroke(&self.theme, false),
+                                )),
                             )
                             .clicked()
                     {
