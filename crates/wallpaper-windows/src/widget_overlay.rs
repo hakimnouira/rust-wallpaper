@@ -21,6 +21,8 @@ pub enum WidgetInteraction {
     PomodoroToggle,
     PomodoroReset,
     TodoToggle(usize),
+    StocksToggleMode,
+    QuickSearchOpen,
 }
 
 /// Premultiplied BGRA pixel buffer (matches Win32 32-bit DIB layout).
@@ -645,6 +647,13 @@ pub fn widget_base_dimensions(cfg: &DesktopWidgetConfig) -> (f32, f32) {
         DesktopWidgetKind::QuickNotes => (300.0, 224.0),
         DesktopWidgetKind::PomodoroTimer => (260.0, 206.0),
         DesktopWidgetKind::StorageNetwork => (320.0, 214.0),
+        DesktopWidgetKind::Greeting => (300.0, 88.0),
+        DesktopWidgetKind::QuickSearch => (320.0, 68.0),
+        DesktopWidgetKind::StocksTicker => (340.0, 108.0),
+        DesktopWidgetKind::CustomApi => (300.0, 152.0),
+        DesktopWidgetKind::ServiceMonitor => (300.0, 176.0),
+        DesktopWidgetKind::RssFeed => (320.0, 180.0),
+        DesktopWidgetKind::CalendarEvents => (320.0, 180.0),
     }
 }
 
@@ -862,7 +871,10 @@ pub fn render_widget_buffer_themed(
             );
             let bar_w = width as f32 - pad * 2.0;
 
-            let cpu_line = format!("CPU  {:.0}%", stats.cpu_usage_pct);
+            let cpu_line = match stats.cpu_temp_c {
+                Some(t) => format!("CPU  {:.0}%   {:.0}°C", stats.cpu_usage_pct, t),
+                None => format!("CPU  {:.0}%", stats.cpu_usage_pct),
+            };
             draw_text(
                 &mut buf,
                 bold,
@@ -1576,7 +1588,20 @@ pub fn render_widget_buffer_themed(
             );
             let mut y = pad + 26.0 * s;
             let bar_w = width as f32 - pad * 2.0;
-            for drv in stats.drives.iter().take(3) {
+            let filter_lower = cfg.drive_filter.trim().to_ascii_lowercase();
+            let filtered_drives: Vec<_> = stats
+                .drives
+                .iter()
+                .filter(|d| {
+                    filter_lower.is_empty()
+                        || filter_lower.split(',').any(|tok| {
+                            !tok.trim().is_empty()
+                                && d.mount.to_ascii_lowercase().contains(tok.trim())
+                        })
+                })
+                .take(3)
+                .collect();
+            for drv in filtered_drives {
                 let name = if drv.label.is_empty() {
                     drv.mount.clone()
                 } else {
@@ -1614,6 +1639,342 @@ pub fn render_widget_buffer_themed(
                 accent,
                 2.0 * s,
             );
+        }
+        DesktopWidgetKind::Greeting => {
+            use chrono::Timelike;
+            let now = Local::now();
+            let greeting =
+                wallpaper_core::widgets::greeting_for_hour(now.hour(), &cfg.greeting_name);
+            draw_text(&mut buf, bold, "GREETING", pad, pad, 10.5 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                &greeting,
+                pad,
+                pad + 22.0 * s,
+                20.0 * s,
+                text_col,
+            );
+            let date_line = now.format("%A, %B %d").to_string();
+            draw_text(
+                &mut buf,
+                regular,
+                &date_line,
+                pad,
+                pad + 48.0 * s,
+                12.0 * s,
+                muted_col,
+            );
+        }
+        DesktopWidgetKind::QuickSearch => {
+            let box_x = pad - 2.0 * s;
+            let box_y = 14.0 * s;
+            let box_w = width as f32 - (pad - 2.0 * s) * 2.0;
+            let box_h = 40.0 * s;
+            buf.fill_rounded_rect(box_x, box_y, box_w, box_h, 12.0 * s, track_col);
+            buf.stroke_rounded_rect(box_x, box_y, box_w, box_h, 12.0 * s, 1.0 * s, accent);
+            let engine_label = match cfg.search_engine.trim().to_ascii_lowercase().as_str() {
+                "duckduckgo" | "ddg" => "DDG",
+                "bing" => "Bing",
+                "brave" => "Brave",
+                e if e.contains("{q}") => "Custom",
+                _ => "Google",
+            };
+            draw_text(
+                &mut buf,
+                bold,
+                "Search the web…",
+                box_x + 14.0 * s,
+                box_y + 12.0 * s,
+                13.5 * s,
+                muted_col,
+            );
+            let badge_w = 54.0 * s;
+            let badge_x = box_x + box_w - badge_w - 8.0 * s;
+            buf.fill_rounded_rect(
+                badge_x,
+                box_y + 9.0 * s,
+                badge_w,
+                22.0 * s,
+                7.0 * s,
+                [accent[0], accent[1], accent[2], scale_alpha(55, op)],
+            );
+            draw_text(
+                &mut buf,
+                bold,
+                engine_label,
+                badge_x + 8.0 * s,
+                box_y + 13.0 * s,
+                11.0 * s,
+                text_col,
+            );
+        }
+        DesktopWidgetKind::StocksTicker => {
+            let mode_hint = if cfg.stocks_show_percent {
+                "STOCKS · % CHANGE (click)"
+            } else {
+                "STOCKS · PRICE (click)"
+            };
+            draw_text(&mut buf, bold, mode_hint, pad, pad, 10.5 * s, title_col);
+            let items: Vec<(String, String, [u8; 4])> = if !stats.stocks.is_empty() {
+                stats
+                    .stocks
+                    .iter()
+                    .take(4)
+                    .map(|q| {
+                        let up = q.change_pct.unwrap_or(0.0) >= 0.0;
+                        let val_col = if q.change_pct.is_none() {
+                            muted_col
+                        } else if up {
+                            [52, 211, 153, scale_alpha(240, op)]
+                        } else {
+                            [251, 113, 133, scale_alpha(240, op)]
+                        };
+                        let val_text = if cfg.stocks_show_percent {
+                            q.change_pct
+                                .map(|c| format!("{c:+.2}%"))
+                                .unwrap_or_else(|| "—".into())
+                        } else {
+                            q.price
+                                .map(|p| {
+                                    if p >= 1000.0 {
+                                        format!("${p:.0}")
+                                    } else {
+                                        format!("${p:.2}")
+                                    }
+                                })
+                                .unwrap_or_else(|| "—".into())
+                        };
+                        (q.symbol.clone(), val_text, val_col)
+                    })
+                    .collect()
+            } else {
+                cfg.stocks_symbols
+                    .iter()
+                    .take(4)
+                    .map(|sym| (sym.clone(), "…".to_string(), muted_col))
+                    .collect()
+            };
+            let count = items.len().max(1);
+            let col_w = (width as f32 - pad * 2.0) / (count as f32);
+            let block_y = pad + 24.0 * s;
+            for (idx, (sym, val, vcol)) in items.into_iter().enumerate() {
+                let bx = pad + idx as f32 * col_w;
+                buf.fill_rounded_rect(
+                    bx,
+                    block_y,
+                    (col_w - 6.0 * s).max(20.0),
+                    52.0 * s,
+                    9.0 * s,
+                    track_col,
+                );
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &sym,
+                    bx + 8.0 * s,
+                    block_y + 8.0 * s,
+                    11.0 * s,
+                    muted_col,
+                );
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &val,
+                    bx + 8.0 * s,
+                    block_y + 27.0 * s,
+                    13.5 * s,
+                    vcol,
+                );
+            }
+        }
+        DesktopWidgetKind::CustomApi => {
+            let heading = if cfg.custom_api_label.trim().is_empty() {
+                "CUSTOM API".to_string()
+            } else {
+                cfg.custom_api_label.to_ascii_uppercase()
+            };
+            draw_text(&mut buf, bold, &heading, pad, pad, 11.0 * s, title_col);
+            let mut y = pad + 26.0 * s;
+            if stats.custom_api_values.is_empty() {
+                let msg = if cfg.custom_api_url.trim().is_empty() {
+                    "Set URL & JSON fields in Widgets tab"
+                } else {
+                    "Waiting for JSON response…"
+                };
+                draw_text(&mut buf, regular, msg, pad, y, 12.0 * s, muted_col);
+            } else {
+                for metric in stats.custom_api_values.iter().take(4) {
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        &metric.label,
+                        pad,
+                        y,
+                        12.0 * s,
+                        muted_col,
+                    );
+                    draw_text(
+                        &mut buf,
+                        bold,
+                        &metric.value,
+                        width as f32 * 0.48,
+                        y,
+                        12.5 * s,
+                        text_col,
+                    );
+                    y += 24.0 * s;
+                }
+            }
+        }
+        DesktopWidgetKind::ServiceMonitor => {
+            draw_text(
+                &mut buf,
+                bold,
+                "SERVICE MONITOR",
+                pad,
+                pad,
+                11.0 * s,
+                title_col,
+            );
+            let mut y = pad + 26.0 * s;
+            if stats.service_statuses.is_empty() {
+                for svc in cfg.monitored_services.iter().take(4) {
+                    let dot = [148, 163, 184, scale_alpha(200, op)];
+                    buf.fill_rounded_rect(pad, y + 4.0 * s, 8.0 * s, 8.0 * s, 4.0 * s, dot);
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        &svc.name,
+                        pad + 16.0 * s,
+                        y,
+                        12.5 * s,
+                        text_col,
+                    );
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        "…",
+                        width as f32 - pad - 48.0 * s,
+                        y,
+                        12.0 * s,
+                        muted_col,
+                    );
+                    y += 26.0 * s;
+                }
+            } else {
+                for svc in stats.service_statuses.iter().take(5) {
+                    let dot = if svc.up {
+                        [52, 211, 153, scale_alpha(245, op)]
+                    } else {
+                        [251, 113, 133, scale_alpha(245, op)]
+                    };
+                    buf.fill_rounded_rect(pad, y + 4.0 * s, 8.0 * s, 8.0 * s, 4.0 * s, dot);
+                    draw_text(
+                        &mut buf,
+                        bold,
+                        &svc.name,
+                        pad + 16.0 * s,
+                        y,
+                        12.5 * s,
+                        text_col,
+                    );
+                    let status_txt = if svc.up {
+                        format!("{} ms", svc.latency_ms)
+                    } else if let Some(code) = svc.status_code {
+                        format!("HTTP {code}")
+                    } else {
+                        "Down".to_string()
+                    };
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        &status_txt,
+                        width as f32 - pad - 68.0 * s,
+                        y,
+                        11.5 * s,
+                        if svc.up { muted_col } else { dot },
+                    );
+                    y += 26.0 * s;
+                }
+            }
+        }
+        DesktopWidgetKind::RssFeed => {
+            let heading = if cfg.rss_feed_title.trim().is_empty() {
+                "RSS FEED".to_string()
+            } else {
+                cfg.rss_feed_title.to_ascii_uppercase()
+            };
+            draw_text(&mut buf, bold, &heading, pad, pad, 11.0 * s, title_col);
+            let mut y = pad + 26.0 * s;
+            if stats.rss_headlines.is_empty() {
+                let msg = if cfg.rss_feed_url.trim().is_empty() {
+                    "Set RSS/Atom feed URL in Widgets tab"
+                } else {
+                    "Loading headlines…"
+                };
+                draw_text(&mut buf, regular, msg, pad, y, 12.0 * s, muted_col);
+            } else {
+                for title in stats.rss_headlines.iter().take(5) {
+                    let short = if title.chars().count() > 38 {
+                        let prefix: String = title.chars().take(37).collect();
+                        format!("{prefix}…")
+                    } else {
+                        title.clone()
+                    };
+                    buf.fill_rounded_rect(pad, y + 6.0 * s, 5.0 * s, 5.0 * s, 2.5 * s, accent);
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        &short,
+                        pad + 12.0 * s,
+                        y,
+                        12.0 * s,
+                        text_col,
+                    );
+                    y += 26.0 * s;
+                }
+            }
+        }
+        DesktopWidgetKind::CalendarEvents => {
+            draw_text(
+                &mut buf,
+                bold,
+                "UPCOMING EVENTS",
+                pad,
+                pad,
+                11.0 * s,
+                title_col,
+            );
+            let mut y = pad + 26.0 * s;
+            if stats.calendar_events.is_empty() {
+                let msg = if cfg.ical_url.trim().is_empty() {
+                    "Set iCal (.ics) URL in Widgets tab"
+                } else {
+                    "No upcoming events found"
+                };
+                draw_text(&mut buf, regular, msg, pad, y, 12.0 * s, muted_col);
+            } else {
+                for (date_lbl, summary) in stats.calendar_events.iter().take(5) {
+                    let short = if summary.chars().count() > 26 {
+                        let prefix: String = summary.chars().take(25).collect();
+                        format!("{prefix}…")
+                    } else {
+                        summary.clone()
+                    };
+                    draw_text(&mut buf, bold, date_lbl, pad, y, 11.5 * s, accent);
+                    draw_text(
+                        &mut buf,
+                        regular,
+                        &short,
+                        pad + 86.0 * s,
+                        y,
+                        12.0 * s,
+                        text_col,
+                    );
+                    y += 26.0 * s;
+                }
+            }
         }
     }
 
@@ -2174,6 +2535,12 @@ pub(crate) mod platform {
                                 hit = Some(WidgetInteraction::TodoToggle(idx));
                             }
                         }
+                        DesktopWidgetKind::StocksTicker if ly >= 36.0 => {
+                            hit = Some(WidgetInteraction::StocksToggleMode);
+                        }
+                        DesktopWidgetKind::QuickSearch => {
+                            hit = Some(WidgetInteraction::QuickSearchOpen);
+                        }
                         _ => {}
                     }
                     if let Some(act) = hit {
@@ -2352,7 +2719,7 @@ mod tests {
             for preset in WidgetThemePreset::ALL {
                 let buf = render_widget_buffer_themed(&cfg, &stats, &fonts, preset, false, None);
                 assert!(buf.width >= 180);
-                assert!(buf.height >= 100);
+                assert!(buf.height >= 64);
                 assert_eq!(
                     buf.data.len(),
                     (buf.width as usize) * (buf.height as usize) * 4

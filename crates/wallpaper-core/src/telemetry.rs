@@ -11,11 +11,40 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
-use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
+use sysinfo::{
+    Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System,
+};
 
 const WEATHER_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const STOCKS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const SERVICES_CACHE_TTL: Duration = Duration::from_secs(30);
+const RSS_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const ICAL_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const GPU_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+const MAX_CUSTOM_API_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct StockQuote {
+    pub symbol: String,
+    pub price: Option<f64>,
+    pub change_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CustomApiMetric {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ServiceStatus {
+    pub name: String,
+    pub url: String,
+    pub up: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: u32,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WeatherStats {
@@ -79,6 +108,40 @@ pub struct SystemStats {
     pub audio_bars: Vec<f32>,
     #[serde(default)]
     pub active_window_title: String,
+    #[serde(default)]
+    pub cpu_temp_c: Option<f32>,
+    #[serde(default)]
+    pub stocks: Vec<StockQuote>,
+    #[serde(default)]
+    pub custom_api_label: String,
+    #[serde(default)]
+    pub custom_api_values: Vec<CustomApiMetric>,
+    #[serde(default)]
+    pub service_statuses: Vec<ServiceStatus>,
+    #[serde(default)]
+    pub rss_headlines: Vec<String>,
+    #[serde(default)]
+    pub calendar_events: Vec<(String, String)>,
+}
+
+#[derive(Debug, Default)]
+struct ExtraWidgetCache {
+    stocks: Vec<StockQuote>,
+    last_stocks_fetch: Option<Instant>,
+    last_stocks_key: String,
+    custom_api_label: String,
+    custom_api_values: Vec<CustomApiMetric>,
+    last_custom_api_fetch: Option<Instant>,
+    last_custom_api_key: String,
+    service_statuses: Vec<ServiceStatus>,
+    last_services_fetch: Option<Instant>,
+    last_services_key: String,
+    rss_headlines: Vec<String>,
+    last_rss_fetch: Option<Instant>,
+    last_rss_key: String,
+    calendar_events: Vec<(String, String)>,
+    last_ical_fetch: Option<Instant>,
+    last_ical_key: String,
 }
 
 #[derive(Debug, Default)]
@@ -104,6 +167,15 @@ pub struct TelemetrySampler {
     preferred_city: Option<String>,
     net_down_history: Vec<f32>,
     net_up_history: Vec<f32>,
+    components: Components,
+    last_temp_sample: Option<Instant>,
+    cpu_temp_c: Option<f32>,
+    extra_cache: Arc<Mutex<ExtraWidgetCache>>,
+    stocks_fetching: Arc<AtomicBool>,
+    custom_api_fetching: Arc<AtomicBool>,
+    services_fetching: Arc<AtomicBool>,
+    rss_fetching: Arc<AtomicBool>,
+    ical_fetching: Arc<AtomicBool>,
 }
 
 impl Default for TelemetrySampler {
@@ -137,6 +209,193 @@ impl TelemetrySampler {
             preferred_city: None,
             net_down_history: Vec::with_capacity(24),
             net_up_history: Vec::with_capacity(24),
+            components: Components::new(),
+            last_temp_sample: None,
+            cpu_temp_c: None,
+            extra_cache: Arc::new(Mutex::new(ExtraWidgetCache::default())),
+            stocks_fetching: Arc::new(AtomicBool::new(false)),
+            custom_api_fetching: Arc::new(AtomicBool::new(false)),
+            services_fetching: Arc::new(AtomicBool::new(false)),
+            rss_fetching: Arc::new(AtomicBool::new(false)),
+            ical_fetching: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Triggers background fetches for optional Tier-1 desktop widgets (Stocks, Custom API,
+    /// Service Monitor) only when those widgets are enabled, and attaches cached results to `stats`.
+    pub fn enrich_with_extra_widgets(
+        &mut self,
+        stats: &mut SystemStats,
+        widgets: &crate::widgets::WidgetOverlaySettings,
+    ) {
+        let now = Instant::now();
+
+        if let Some(stocks_cfg) = widgets.get(crate::widgets::DesktopWidgetKind::StocksTicker) {
+            if stocks_cfg.enabled && !stocks_cfg.stocks_symbols.is_empty() {
+                let key = stocks_cfg.stocks_symbols.join(",");
+                let needs_fetch = self.extra_cache.lock().ok().is_some_and(|c| {
+                    c.last_stocks_key != key
+                        || c.last_stocks_fetch
+                            .is_none_or(|t| now.duration_since(t) >= STOCKS_CACHE_TTL)
+                });
+                if needs_fetch && !self.stocks_fetching.swap(true, Ordering::SeqCst) {
+                    let symbols = stocks_cfg.stocks_symbols.clone();
+                    let cache = Arc::clone(&self.extra_cache);
+                    let flag = Arc::clone(&self.stocks_fetching);
+                    let _ = std::thread::Builder::new()
+                        .name("rw-stocks-fetch".into())
+                        .spawn(move || {
+                            let quotes = fetch_stocks_blocking(&symbols);
+                            if let Ok(mut c) = cache.lock() {
+                                c.stocks = quotes;
+                                c.last_stocks_fetch = Some(Instant::now());
+                                c.last_stocks_key = key;
+                            }
+                            flag.store(false, Ordering::SeqCst);
+                        });
+                }
+                if let Ok(c) = self.extra_cache.lock() {
+                    stats.stocks = c.stocks.clone();
+                }
+            }
+        }
+
+        if let Some(api_cfg) = widgets.get(crate::widgets::DesktopWidgetKind::CustomApi) {
+            if api_cfg.enabled && !api_cfg.custom_api_url.trim().is_empty() {
+                let url = api_cfg.custom_api_url.trim().to_string();
+                let fields = api_cfg.custom_api_fields.clone();
+                let label = api_cfg.custom_api_label.clone();
+                let ttl =
+                    Duration::from_secs(api_cfg.custom_api_refresh_secs.clamp(5, 3600) as u64);
+                let key = format!("{url}|{label}|{}", fields.len());
+                let needs_fetch = self.extra_cache.lock().ok().is_some_and(|c| {
+                    c.last_custom_api_key != key
+                        || c.last_custom_api_fetch
+                            .is_none_or(|t| now.duration_since(t) >= ttl)
+                });
+                if needs_fetch && !self.custom_api_fetching.swap(true, Ordering::SeqCst) {
+                    let cache = Arc::clone(&self.extra_cache);
+                    let flag = Arc::clone(&self.custom_api_fetching);
+                    let label_clone = label.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("rw-customapi-fetch".into())
+                        .spawn(move || {
+                            let values = fetch_custom_api_blocking(&url, &fields);
+                            if let Ok(mut c) = cache.lock() {
+                                c.custom_api_label = label_clone;
+                                c.custom_api_values = values;
+                                c.last_custom_api_fetch = Some(Instant::now());
+                                c.last_custom_api_key = key;
+                            }
+                            flag.store(false, Ordering::SeqCst);
+                        });
+                }
+                if let Ok(c) = self.extra_cache.lock() {
+                    stats.custom_api_label = if c.custom_api_label.is_empty() {
+                        label
+                    } else {
+                        c.custom_api_label.clone()
+                    };
+                    stats.custom_api_values = c.custom_api_values.clone();
+                }
+            }
+        }
+
+        if let Some(svc_cfg) = widgets.get(crate::widgets::DesktopWidgetKind::ServiceMonitor) {
+            if svc_cfg.enabled && !svc_cfg.monitored_services.is_empty() {
+                let key = svc_cfg
+                    .monitored_services
+                    .iter()
+                    .map(|s| format!("{}={}", s.name, s.url))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                let needs_fetch = self.extra_cache.lock().ok().is_some_and(|c| {
+                    c.last_services_key != key
+                        || c.last_services_fetch
+                            .is_none_or(|t| now.duration_since(t) >= SERVICES_CACHE_TTL)
+                });
+                if needs_fetch && !self.services_fetching.swap(true, Ordering::SeqCst) {
+                    let services = svc_cfg.monitored_services.clone();
+                    let cache = Arc::clone(&self.extra_cache);
+                    let flag = Arc::clone(&self.services_fetching);
+                    let _ = std::thread::Builder::new()
+                        .name("rw-svc-monitor".into())
+                        .spawn(move || {
+                            let statuses = check_services_blocking(&services);
+                            if let Ok(mut c) = cache.lock() {
+                                c.service_statuses = statuses;
+                                c.last_services_fetch = Some(Instant::now());
+                                c.last_services_key = key;
+                            }
+                            flag.store(false, Ordering::SeqCst);
+                        });
+                }
+                if let Ok(c) = self.extra_cache.lock() {
+                    stats.service_statuses = c.service_statuses.clone();
+                }
+            }
+        }
+
+        if let Some(rss_cfg) = widgets.get(crate::widgets::DesktopWidgetKind::RssFeed) {
+            if rss_cfg.enabled && !rss_cfg.rss_feed_url.trim().is_empty() {
+                let url = rss_cfg.rss_feed_url.trim().to_string();
+                let needs_fetch = self.extra_cache.lock().ok().is_some_and(|c| {
+                    c.last_rss_key != url
+                        || c.last_rss_fetch
+                            .is_none_or(|t| now.duration_since(t) >= RSS_CACHE_TTL)
+                });
+                if needs_fetch && !self.rss_fetching.swap(true, Ordering::SeqCst) {
+                    let cache = Arc::clone(&self.extra_cache);
+                    let flag = Arc::clone(&self.rss_fetching);
+                    let _ = std::thread::Builder::new()
+                        .name("rw-rss-fetch".into())
+                        .spawn(move || {
+                            let titles = fetch_text_limited(&url)
+                                .map(|xml| crate::widgets::parse_rss_titles(&xml, 5))
+                                .unwrap_or_default();
+                            if let Ok(mut c) = cache.lock() {
+                                c.rss_headlines = titles;
+                                c.last_rss_fetch = Some(Instant::now());
+                                c.last_rss_key = url;
+                            }
+                            flag.store(false, Ordering::SeqCst);
+                        });
+                }
+                if let Ok(c) = self.extra_cache.lock() {
+                    stats.rss_headlines = c.rss_headlines.clone();
+                }
+            }
+        }
+
+        if let Some(ical_cfg) = widgets.get(crate::widgets::DesktopWidgetKind::CalendarEvents) {
+            if ical_cfg.enabled && !ical_cfg.ical_url.trim().is_empty() {
+                let url = ical_cfg.ical_url.trim().to_string();
+                let needs_fetch = self.extra_cache.lock().ok().is_some_and(|c| {
+                    c.last_ical_key != url
+                        || c.last_ical_fetch
+                            .is_none_or(|t| now.duration_since(t) >= ICAL_CACHE_TTL)
+                });
+                if needs_fetch && !self.ical_fetching.swap(true, Ordering::SeqCst) {
+                    let cache = Arc::clone(&self.extra_cache);
+                    let flag = Arc::clone(&self.ical_fetching);
+                    let _ = std::thread::Builder::new()
+                        .name("rw-ical-fetch".into())
+                        .spawn(move || {
+                            let events = fetch_text_limited(&url)
+                                .map(|ics| crate::widgets::parse_ical_events(&ics, 5))
+                                .unwrap_or_default();
+                            if let Ok(mut c) = cache.lock() {
+                                c.calendar_events = events;
+                                c.last_ical_fetch = Some(Instant::now());
+                                c.last_ical_key = url;
+                            }
+                            flag.store(false, Ordering::SeqCst);
+                        });
+                }
+                if let Ok(c) = self.extra_cache.lock() {
+                    stats.calendar_events = c.calendar_events.clone();
+                }
+            }
         }
     }
 
@@ -212,6 +471,27 @@ impl TelemetrySampler {
             0.0
         };
 
+        if self
+            .last_temp_sample
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5))
+        {
+            self.components.refresh(true);
+            self.cpu_temp_c = self
+                .components
+                .iter()
+                .filter(|c| {
+                    let l = c.label().to_ascii_lowercase();
+                    l.contains("cpu")
+                        || l.contains("package")
+                        || l.contains("tctl")
+                        || l.contains("core")
+                })
+                .filter_map(|c| c.temperature())
+                .filter(|t| t.is_finite() && *t > 0.0 && *t < 150.0)
+                .reduce(f32::max);
+            self.last_temp_sample = Some(now);
+        }
+
         let (disk_used_gb, disk_total_gb, disk_pct, drives) = summarize_disks(&self.disks);
         let uptime_secs = System::uptime();
         let (battery_pct, on_battery) = query_battery_status();
@@ -266,6 +546,13 @@ impl TelemetrySampler {
             media: None,
             audio_bars: Vec::new(),
             active_window_title: String::new(),
+            cpu_temp_c: self.cpu_temp_c,
+            stocks: Vec::new(),
+            custom_api_label: String::new(),
+            custom_api_values: Vec::new(),
+            service_statuses: Vec::new(),
+            rss_headlines: Vec::new(),
+            calendar_events: Vec::new(),
         }
     }
 
@@ -632,6 +919,180 @@ pub fn wmo_weather_condition(code: u64) -> &'static str {
         95 | 96 | 99 => "Thunderstorm",
         _ => "Cloudy",
     }
+}
+
+fn fetch_stocks_blocking(symbols: &[String]) -> Vec<StockQuote> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(5))
+        .build();
+    symbols
+        .iter()
+        .take(6)
+        .filter_map(|raw| {
+            let sym = raw.trim().to_ascii_uppercase();
+            if sym.is_empty() {
+                return None;
+            }
+            let encoded = url::form_urlencoded::byte_serialize(sym.as_bytes()).collect::<String>();
+            let endpoint = format!(
+                "https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?interval=1d&range=2d"
+            );
+            let body: Option<serde_json::Value> = agent
+                .get(&endpoint)
+                .set("User-Agent", "RustWallpaper/2.1")
+                .call()
+                .ok()
+                .and_then(|r| r.into_json().ok());
+            let meta = body
+                .as_ref()
+                .and_then(|v| v.get("chart"))
+                .and_then(|v| v.get("result"))
+                .and_then(|v| v.get(0))
+                .and_then(|v| v.get("meta"));
+            let price = meta
+                .and_then(|m| m.get("regularMarketPrice"))
+                .and_then(|v| v.as_f64());
+            let prev = meta
+                .and_then(|m| {
+                    m.get("chartPreviousClose")
+                        .or_else(|| m.get("previousClose"))
+                })
+                .and_then(|v| v.as_f64());
+            let change_pct = match (price, prev) {
+                (Some(p), Some(pr)) if pr.abs() > 1e-9 => Some(((p - pr) / pr) * 100.0),
+                _ => None,
+            };
+            Some(StockQuote {
+                symbol: sym,
+                price,
+                change_pct,
+            })
+        })
+        .collect()
+}
+
+fn fetch_custom_api_blocking(
+    raw_url: &str,
+    fields: &[crate::widgets::CustomApiField],
+) -> Vec<CustomApiMetric> {
+    if !(raw_url.starts_with("http://") || raw_url.starts_with("https://")) {
+        return vec![CustomApiMetric {
+            label: "Error".to_string(),
+            value: "URL must be http(s)".to_string(),
+        }];
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(5))
+        .redirects(3)
+        .build();
+    let resp = match agent.get(raw_url).call() {
+        Ok(r) => r,
+        Err(_) => {
+            return vec![CustomApiMetric {
+                label: "Status".to_string(),
+                value: "Unreachable".to_string(),
+            }];
+        }
+    };
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let mut limited = resp.into_reader().take((MAX_CUSTOM_API_BYTES + 1) as u64);
+    if limited.read_to_end(&mut buf).is_err() || buf.len() > MAX_CUSTOM_API_BYTES {
+        return vec![CustomApiMetric {
+            label: "Error".to_string(),
+            value: "Response too large".to_string(),
+        }];
+    }
+    let json: serde_json::Value = match serde_json::from_slice(&buf) {
+        Ok(v) => v,
+        Err(_) => {
+            return vec![CustomApiMetric {
+                label: "Error".to_string(),
+                value: "Invalid JSON".to_string(),
+            }];
+        }
+    };
+    fields
+        .iter()
+        .take(6)
+        .map(|f| {
+            let extracted = crate::widgets::extract_json_path(&json, &f.json_path)
+                .unwrap_or_else(|| "—".into());
+            let val = if f.suffix.is_empty() || extracted == "—" {
+                extracted
+            } else {
+                format!("{extracted}{}", f.suffix)
+            };
+            CustomApiMetric {
+                label: f.label.clone(),
+                value: val,
+            }
+        })
+        .collect()
+}
+
+fn check_services_blocking(services: &[crate::widgets::MonitoredService]) -> Vec<ServiceStatus> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(3))
+        .redirects(3)
+        .build();
+    services
+        .iter()
+        .take(6)
+        .filter(|s| !s.name.trim().is_empty() && !s.url.trim().is_empty())
+        .map(|s| {
+            let url = s.url.trim().to_string();
+            let started = Instant::now();
+            match agent.get(&url).call() {
+                Ok(resp) => {
+                    let code = resp.status();
+                    ServiceStatus {
+                        name: s.name.clone(),
+                        url,
+                        up: code < 400,
+                        status_code: Some(code),
+                        latency_ms: started.elapsed().as_millis().min(9999) as u32,
+                    }
+                }
+                Err(ureq::Error::Status(code, _)) => ServiceStatus {
+                    name: s.name.clone(),
+                    url,
+                    up: false,
+                    status_code: Some(code),
+                    latency_ms: started.elapsed().as_millis().min(9999) as u32,
+                },
+                Err(_) => ServiceStatus {
+                    name: s.name.clone(),
+                    url,
+                    up: false,
+                    status_code: None,
+                    latency_ms: started.elapsed().as_millis().min(9999) as u32,
+                },
+            }
+        })
+        .collect()
+}
+
+fn fetch_text_limited(raw_url: &str) -> Option<String> {
+    if !(raw_url.starts_with("http://") || raw_url.starts_with("https://")) {
+        return None;
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(5))
+        .redirects(3)
+        .build();
+    let resp = agent.get(raw_url).call().ok()?;
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let mut limited = resp.into_reader().take((MAX_CUSTOM_API_BYTES + 1) as u64);
+    if limited.read_to_end(&mut buf).is_err() || buf.len() > MAX_CUSTOM_API_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 #[cfg(test)]

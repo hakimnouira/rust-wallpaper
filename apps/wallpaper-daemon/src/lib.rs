@@ -602,6 +602,23 @@ pub fn run_daemon_with_options(
                                 }
                             }
                         }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::StocksToggleMode => {
+                            if let Some(s) = widgets_config
+                                .get_mut(wallpaper_core::DesktopWidgetKind::StocksTicker)
+                            {
+                                s.stocks_show_percent = !s.stocks_show_percent;
+                                cfg_dirty = true;
+                            }
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::QuickSearchOpen => {
+                            if let Some(q) =
+                                widgets_config.get(wallpaper_core::DesktopWidgetKind::QuickSearch)
+                            {
+                                let url =
+                                    wallpaper_core::widgets::build_search_url(&q.search_engine, "");
+                                let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+                            }
+                        }
                     }
                 }
                 if cfg_dirty {
@@ -1379,6 +1396,7 @@ pub fn run_daemon_with_options(
                         .is_some_and(|w| w.enabled)
                         || widgets_config.mac_top_bar.enabled;
                     let mut stats = telemetry_sampler.sample_with_options(poll_gpu, fetch_weather);
+                    telemetry_sampler.enrich_with_extra_widgets(&mut stats, &widgets_config);
                     let media_snap = if widgets_config
                         .get(wallpaper_core::DesktopWidgetKind::MediaPlayer)
                         .is_some_and(|w| w.enabled)

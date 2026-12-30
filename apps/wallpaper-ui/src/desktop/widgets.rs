@@ -492,9 +492,18 @@ impl DesktopApp {
                                 }
                             });
                         }
-                        DesktopWidgetKind::SystemMonitor
-                        | DesktopWidgetKind::UptimeBattery
-                        | DesktopWidgetKind::StorageNetwork => {}
+                        DesktopWidgetKind::SystemMonitor | DesktopWidgetKind::UptimeBattery => {}
+                        DesktopWidgetKind::StorageNetwork => {
+                            ui.horizontal(|ui| {
+                                ui.label("Drive Filter (blank = all, e.g. C:, D:):");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.drive_filter)
+                                            .desired_width(140.0),
+                                    )
+                                    .changed();
+                            });
+                        }
                         DesktopWidgetKind::MediaPlayer => {
                             changed |= ui
                                 .checkbox(
@@ -624,6 +633,299 @@ impl DesktopApp {
                                         widget.pomodoro_work_mins.max(1) * 60;
                                     changed = true;
                                 }
+                            });
+                        }
+                        DesktopWidgetKind::Greeting => {
+                            ui.horizontal(|ui| {
+                                ui.label("Display Name (optional):");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.greeting_name)
+                                            .hint_text("e.g. Hakim")
+                                            .desired_width(160.0),
+                                    )
+                                    .changed();
+                            });
+                        }
+                        DesktopWidgetKind::QuickSearch => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Search Engine:");
+                                for (code, label) in [
+                                    ("google", "Google"),
+                                    ("duckduckgo", "DuckDuckGo"),
+                                    ("bing", "Bing"),
+                                    ("brave", "Brave"),
+                                ] {
+                                    if ui
+                                        .selectable_label(
+                                            widget.search_engine.eq_ignore_ascii_case(code),
+                                            label,
+                                        )
+                                        .clicked()
+                                    {
+                                        widget.search_engine = code.to_string();
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Custom URL ({q}):");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.search_engine)
+                                            .desired_width(220.0),
+                                    )
+                                    .changed();
+                            });
+                        }
+                        DesktopWidgetKind::StocksTicker => {
+                            let mut joined = widget.stocks_symbols.join(", ");
+                            ui.horizontal(|ui| {
+                                ui.label("Tickers (comma-sep):");
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut joined)
+                                            .hint_text("AAPL, NVDA, BTC-USD")
+                                            .desired_width(200.0),
+                                    )
+                                    .changed()
+                                {
+                                    widget.stocks_symbols = joined
+                                        .split(',')
+                                        .map(|s| s.trim().to_ascii_uppercase())
+                                        .filter(|s| !s.is_empty())
+                                        .take(6)
+                                        .collect();
+                                    changed = true;
+                                }
+                                changed |= ui
+                                    .checkbox(&mut widget.stocks_show_percent, "Show % Change")
+                                    .changed();
+                            });
+                        }
+                        DesktopWidgetKind::CustomApi => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small("Presets:");
+                                if ui.small_button("GitHub Repo").clicked() {
+                                    widget.custom_api_label = "GitHub Repo".to_string();
+                                    widget.custom_api_url =
+                                        "https://api.github.com/repos/hakimnouira/rust-wallpaper"
+                                            .to_string();
+                                    widget.custom_api_fields = vec![
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "Stars".into(),
+                                            json_path: "stargazers_count".into(),
+                                            suffix: String::new(),
+                                        },
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "Forks".into(),
+                                            json_path: "forks_count".into(),
+                                            suffix: String::new(),
+                                        },
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "Issues".into(),
+                                            json_path: "open_issues_count".into(),
+                                            suffix: String::new(),
+                                        },
+                                    ];
+                                    changed = true;
+                                }
+                                if ui.small_button("Home Assistant").clicked() {
+                                    widget.custom_api_label = "Home Assistant".to_string();
+                                    widget.custom_api_url =
+                                        "http://homeassistant.local:8123/api/states/sensor.temperature"
+                                            .to_string();
+                                    widget.custom_api_fields = vec![
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "Sensor".into(),
+                                            json_path: "attributes.friendly_name".into(),
+                                            suffix: String::new(),
+                                        },
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "State".into(),
+                                            json_path: "state".into(),
+                                            suffix: String::new(),
+                                        },
+                                    ];
+                                    changed = true;
+                                }
+                                if ui.small_button("Glances").clicked() {
+                                    widget.custom_api_label = "Glances".to_string();
+                                    widget.custom_api_url =
+                                        "http://localhost:61208/api/4/quicklook".to_string();
+                                    widget.custom_api_fields = vec![
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "CPU".into(),
+                                            json_path: "cpu".into(),
+                                            suffix: "%".into(),
+                                        },
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "RAM".into(),
+                                            json_path: "mem".into(),
+                                            suffix: "%".into(),
+                                        },
+                                    ];
+                                    changed = true;
+                                }
+                                if ui.small_button("qBittorrent").clicked() {
+                                    widget.custom_api_label = "qBittorrent".to_string();
+                                    widget.custom_api_url =
+                                        "http://localhost:8080/api/v2/transfer/info".to_string();
+                                    widget.custom_api_fields = vec![
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "DL B/s".into(),
+                                            json_path: "dl_info_speed".into(),
+                                            suffix: String::new(),
+                                        },
+                                        wallpaper_core::widgets::CustomApiField {
+                                            label: "UL B/s".into(),
+                                            json_path: "up_info_speed".into(),
+                                            suffix: String::new(),
+                                        },
+                                    ];
+                                    changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Label:");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.custom_api_label)
+                                            .desired_width(120.0),
+                                    )
+                                    .changed();
+                                ui.label("Refresh (s):");
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut widget.custom_api_refresh_secs)
+                                            .range(5..=3600),
+                                    )
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("JSON URL:");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.custom_api_url)
+                                            .hint_text("https://api.example.com/status.json")
+                                            .desired_width(260.0),
+                                    )
+                                    .changed();
+                            });
+                            let mut remove_idx: Option<usize> = None;
+                            for (idx, field) in widget.custom_api_fields.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    changed |= ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut field.label)
+                                                .hint_text("Label")
+                                                .desired_width(90.0),
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut field.json_path)
+                                                .hint_text("data.items[0].value")
+                                                .desired_width(150.0),
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut field.suffix)
+                                                .hint_text("unit")
+                                                .desired_width(48.0),
+                                        )
+                                        .changed();
+                                    if ui.small_button("✕").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
+                            }
+                            if let Some(idx) = remove_idx {
+                                widget.custom_api_fields.remove(idx);
+                                changed = true;
+                            }
+                            if widget.custom_api_fields.len() < 6
+                                && ui.small_button("+ Add Field").clicked()
+                            {
+                                widget
+                                    .custom_api_fields
+                                    .push(wallpaper_core::widgets::CustomApiField {
+                                        label: "Metric".to_string(),
+                                        json_path: "value".to_string(),
+                                        suffix: String::new(),
+                                    });
+                                changed = true;
+                            }
+                        }
+                        DesktopWidgetKind::ServiceMonitor => {
+                            let mut remove_idx: Option<usize> = None;
+                            for (idx, svc) in widget.monitored_services.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    changed |= ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut svc.name)
+                                                .hint_text("Name")
+                                                .desired_width(100.0),
+                                        )
+                                        .changed();
+                                    changed |= ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut svc.url)
+                                                .hint_text("https://example.com")
+                                                .desired_width(210.0),
+                                        )
+                                        .changed();
+                                    if ui.small_button("✕").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
+                            }
+                            if let Some(idx) = remove_idx {
+                                widget.monitored_services.remove(idx);
+                                changed = true;
+                            }
+                            if widget.monitored_services.len() < 6
+                                && ui.small_button("+ Add Service").clicked()
+                            {
+                                widget
+                                    .monitored_services
+                                    .push(wallpaper_core::widgets::MonitoredService {
+                                        name: "Service".to_string(),
+                                        url: "https://".to_string(),
+                                    });
+                                changed = true;
+                            }
+                        }
+                        DesktopWidgetKind::RssFeed => {
+                            ui.horizontal(|ui| {
+                                ui.label("Title:");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.rss_feed_title)
+                                            .desired_width(120.0),
+                                    )
+                                    .changed();
+                                ui.label("Feed URL:");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.rss_feed_url)
+                                            .hint_text("https://news.ycombinator.com/rss")
+                                            .desired_width(220.0),
+                                    )
+                                    .changed();
+                            });
+                        }
+                        DesktopWidgetKind::CalendarEvents => {
+                            ui.horizontal(|ui| {
+                                ui.label("iCal (.ics) URL:");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut widget.ical_url)
+                                            .hint_text("https://example.com/calendar.ics")
+                                            .desired_width(260.0),
+                                    )
+                                    .changed();
                             });
                         }
                     }

@@ -36,6 +36,20 @@ pub struct TodoItem {
     pub done: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CustomApiField {
+    pub label: String,
+    pub json_path: String,
+    #[serde(default)]
+    pub suffix: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct MonitoredService {
+    pub name: String,
+    pub url: String,
+}
+
 /// Kind of native transparent floating desktop widget overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,10 +64,17 @@ pub enum DesktopWidgetKind {
     QuickNotes,
     PomodoroTimer,
     StorageNetwork,
+    Greeting,
+    QuickSearch,
+    StocksTicker,
+    CustomApi,
+    ServiceMonitor,
+    RssFeed,
+    CalendarEvents,
 }
 
 impl DesktopWidgetKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 17] = [
         Self::Clock,
         Self::SystemMonitor,
         Self::Weather,
@@ -64,6 +85,13 @@ impl DesktopWidgetKind {
         Self::QuickNotes,
         Self::PomodoroTimer,
         Self::StorageNetwork,
+        Self::Greeting,
+        Self::QuickSearch,
+        Self::StocksTicker,
+        Self::CustomApi,
+        Self::ServiceMonitor,
+        Self::RssFeed,
+        Self::CalendarEvents,
     ];
 
     pub fn id(self) -> &'static str {
@@ -78,6 +106,13 @@ impl DesktopWidgetKind {
             Self::QuickNotes => "quick_notes",
             Self::PomodoroTimer => "pomodoro_timer",
             Self::StorageNetwork => "storage_network",
+            Self::Greeting => "greeting",
+            Self::QuickSearch => "quick_search",
+            Self::StocksTicker => "stocks_ticker",
+            Self::CustomApi => "custom_api",
+            Self::ServiceMonitor => "service_monitor",
+            Self::RssFeed => "rss_feed",
+            Self::CalendarEvents => "calendar_events",
         }
     }
 
@@ -93,6 +128,13 @@ impl DesktopWidgetKind {
             Self::QuickNotes => "Quick Notes & To-Do",
             Self::PomodoroTimer => "Pomodoro Timer",
             Self::StorageNetwork => "Drives & Network",
+            Self::Greeting => "Greeting",
+            Self::QuickSearch => "Quick Search",
+            Self::StocksTicker => "Stocks Ticker",
+            Self::CustomApi => "Custom JSON API",
+            Self::ServiceMonitor => "Service Monitor",
+            Self::RssFeed => "RSS / News Feed",
+            Self::CalendarEvents => "Calendar Events (iCal)",
         }
     }
 
@@ -108,8 +150,212 @@ impl DesktopWidgetKind {
             Self::QuickNotes => (740, 320),
             Self::PomodoroTimer => (380, 360),
             Self::StorageNetwork => (380, 540),
+            Self::Greeting => (40, 780),
+            Self::QuickSearch => (380, 780),
+            Self::StocksTicker => (740, 580),
+            Self::CustomApi => (740, 700),
+            Self::ServiceMonitor => (1080, 40),
+            Self::RssFeed => (1080, 236),
+            Self::CalendarEvents => (1080, 432),
         }
     }
+}
+
+fn default_search_engine() -> String {
+    "google".to_string()
+}
+fn default_stocks_symbols() -> Vec<String> {
+    vec![
+        "AAPL".to_string(),
+        "NVDA".to_string(),
+        "BTC-USD".to_string(),
+    ]
+}
+fn default_custom_api_refresh() -> u32 {
+    60
+}
+
+/// Returns a time-of-day greeting string for `hour` (0..=23) and optional display `name`.
+pub fn greeting_for_hour(hour: u32, name: &str) -> String {
+    let base = match hour % 24 {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        18..=21 => "Good evening",
+        _ => "Good night",
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}, {trimmed}")
+    }
+}
+
+/// Builds a browser launch URL for the Quick Search widget.
+pub fn build_search_url(engine: &str, query: &str) -> String {
+    let q = query.trim();
+    if q.starts_with("http://") || q.starts_with("https://") {
+        return q.to_string();
+    }
+    let encoded: String = q
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let e = engine.trim();
+    if e.contains("{q}") {
+        return e.replace("{q}", &encoded);
+    }
+    match e.to_ascii_lowercase().as_str() {
+        "duckduckgo" | "ddg" => format!("https://duckduckgo.com/?q={encoded}"),
+        "bing" => format!("https://www.bing.com/search?q={encoded}"),
+        "brave" => format!("https://search.brave.com/search?q={encoded}"),
+        _ => format!("https://www.google.com/search?q={encoded}"),
+    }
+}
+
+/// Extracts a scalar value from JSON using a simple dot/bracket path (e.g. `data.items[0].price`).
+pub fn extract_json_path(value: &serde_json::Value, path: &str) -> Option<String> {
+    let mut cur = value;
+    for raw_part in path.trim().split('.') {
+        if raw_part.is_empty() {
+            continue;
+        }
+        // Handle `key[0]` segments cleanly.
+        let mut rest = raw_part;
+        while let Some(open) = rest.find('[') {
+            let key = &rest[..open];
+            if !key.is_empty() {
+                cur = cur.get(key)?;
+            }
+            let close = rest[open..].find(']')? + open;
+            let idx: usize = rest[open + 1..close].trim().parse().ok()?;
+            cur = cur.get(idx)?;
+            rest = &rest[close + 1..];
+        }
+        if !rest.is_empty() {
+            if let Ok(idx) = rest.parse::<usize>() {
+                if let Some(el) = cur.get(idx) {
+                    cur = el;
+                    continue;
+                }
+            }
+            cur = cur.get(rest)?;
+        }
+    }
+    match cur {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => {
+            if let Some(f) = n.as_f64() {
+                if f.fract() == 0.0 && f.abs() < 1e12 {
+                    Some(format!("{f:.0}"))
+                } else {
+                    Some(format!("{f:.2}"))
+                }
+            } else {
+                Some(n.to_string())
+            }
+        }
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        serde_json::Value::Null => Some("—".to_string()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// Extracts up to `max_items` headline titles from an RSS or Atom XML feed.
+pub fn parse_rss_titles(xml: &str, max_items: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while out.len() < max_items {
+        let item_pos = rest.find("<item").or_else(|| rest.find("<entry"));
+        let Some(start) = item_pos else { break };
+        rest = &rest[start..];
+        let Some(t_open) = rest.find("<title") else {
+            break;
+        };
+        let after_open = &rest[t_open..];
+        let Some(gt) = after_open.find('>') else {
+            break;
+        };
+        let inner = &after_open[gt + 1..];
+        let Some(t_close) = inner.find("</title>") else {
+            break;
+        };
+        let raw = inner[..t_close].trim();
+        let un_cdata = raw
+            .strip_prefix("<![CDATA[")
+            .and_then(|s| s.strip_suffix("]]>"))
+            .unwrap_or(raw);
+        let decoded = un_cdata
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'");
+        let clean = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !clean.is_empty() {
+            out.push(clean);
+        }
+        rest = &inner[t_close + 8..];
+    }
+    out
+}
+
+/// Extracts upcoming `(date_label, summary)` entries from an iCalendar (`.ics`) payload.
+pub fn parse_ical_events(ics: &str, max_items: usize) -> Vec<(String, String)> {
+    let mut events: Vec<(String, String, String)> = Vec::new();
+    let mut in_event = false;
+    let mut summary = String::new();
+    let mut dtstart = String::new();
+
+    for raw_line in ics.lines() {
+        let line = raw_line.trim();
+        if line == "BEGIN:VEVENT" {
+            in_event = true;
+            summary.clear();
+            dtstart.clear();
+        } else if line == "END:VEVENT" && in_event {
+            if !summary.is_empty() {
+                let date_label = format_ical_dt(&dtstart);
+                events.push((dtstart.clone(), date_label, summary.clone()));
+            }
+            in_event = false;
+        } else if in_event {
+            if let Some(val) = line.strip_prefix("SUMMARY:") {
+                summary = val.trim().replace("\\,", ",").replace("\\;", ";");
+            } else if let Some(val) = line.strip_prefix("DTSTART:").or_else(|| {
+                line.strip_prefix("DTSTART;")
+                    .and_then(|s| s.split_once(':').map(|x| x.1))
+            }) {
+                dtstart = val.trim().to_string();
+            }
+        }
+    }
+    events.sort_by(|a, b| a.0.cmp(&b.0));
+    events.truncate(max_items);
+    events
+        .into_iter()
+        .map(|(_, label, sum)| (label, sum))
+        .collect()
+}
+
+fn format_ical_dt(raw: &str) -> String {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() >= 8 {
+        let m = &digits[4..6];
+        let d = &digits[6..8];
+        if digits.len() >= 12 {
+            return format!("{m}/{d} {}:{}", &digits[8..10], &digits[10..12]);
+        }
+        return format!("{m}/{d}");
+    }
+    "TBD".to_string()
 }
 
 fn default_scale() -> f32 {
@@ -173,6 +419,32 @@ pub struct DesktopWidgetConfig {
     pub pomodoro_remaining_secs: u32,
     #[serde(default)]
     pub media_compact: bool,
+    #[serde(default)]
+    pub greeting_name: String,
+    #[serde(default = "default_search_engine")]
+    pub search_engine: String,
+    #[serde(default = "default_stocks_symbols")]
+    pub stocks_symbols: Vec<String>,
+    #[serde(default)]
+    pub stocks_show_percent: bool,
+    #[serde(default)]
+    pub custom_api_label: String,
+    #[serde(default)]
+    pub custom_api_url: String,
+    #[serde(default = "default_custom_api_refresh")]
+    pub custom_api_refresh_secs: u32,
+    #[serde(default)]
+    pub custom_api_fields: Vec<CustomApiField>,
+    #[serde(default)]
+    pub monitored_services: Vec<MonitoredService>,
+    #[serde(default)]
+    pub drive_filter: String,
+    #[serde(default)]
+    pub rss_feed_title: String,
+    #[serde(default)]
+    pub rss_feed_url: String,
+    #[serde(default)]
+    pub ical_url: String,
 }
 
 impl Default for DesktopWidgetConfig {
@@ -219,6 +491,22 @@ impl DesktopWidgetConfig {
             pomodoro_is_break: false,
             pomodoro_remaining_secs: 25 * 60,
             media_compact: false,
+            greeting_name: String::new(),
+            search_engine: default_search_engine(),
+            stocks_symbols: default_stocks_symbols(),
+            stocks_show_percent: false,
+            custom_api_label: "Custom API".to_string(),
+            custom_api_url: String::new(),
+            custom_api_refresh_secs: default_custom_api_refresh(),
+            custom_api_fields: Vec::new(),
+            monitored_services: vec![MonitoredService {
+                name: "Cloudflare".to_string(),
+                url: "https://1.1.1.1".to_string(),
+            }],
+            drive_filter: String::new(),
+            rss_feed_title: "RSS Feed".to_string(),
+            rss_feed_url: String::new(),
+            ical_url: String::new(),
         }
     }
 }
@@ -1216,7 +1504,7 @@ mod tests {
         let mut settings = WidgetOverlaySettings::default();
         settings.widgets.clear();
         settings.reset_defaults();
-        assert_eq!(settings.widgets.len(), 10);
+        assert_eq!(settings.widgets.len(), DesktopWidgetKind::ALL.len());
 
         let clock = settings.get(DesktopWidgetKind::Clock).expect("clock");
         assert!(clock.enabled);
@@ -1243,5 +1531,60 @@ mod tests {
         let hud = list.iter().find(|w| w.id == "widget-pc-hud");
         assert!(hud.is_some());
         assert!(hud.unwrap().html_content.contains("/api/system-stats"));
+    }
+
+    #[test]
+    fn tier1_widget_helpers_work() {
+        assert_eq!(greeting_for_hour(8, ""), "Good morning");
+        assert_eq!(greeting_for_hour(14, "Hakim"), "Good afternoon, Hakim");
+        assert_eq!(greeting_for_hour(19, "Ali"), "Good evening, Ali");
+        assert_eq!(greeting_for_hour(23, ""), "Good night");
+
+        assert_eq!(
+            build_search_url("duckduckgo", "rust wallpaper"),
+            "https://duckduckgo.com/?q=rust+wallpaper"
+        );
+        assert_eq!(
+            build_search_url("https://example.com/?s={q}", "test 1"),
+            "https://example.com/?s=test+1"
+        );
+        assert_eq!(
+            build_search_url("google", "https://github.com"),
+            "https://github.com"
+        );
+
+        let val = serde_json::json!({
+            "data": {
+                "items": [{ "price": 123.456, "count": 42, "ok": true }]
+            }
+        });
+        assert_eq!(
+            extract_json_path(&val, "data.items[0].price").as_deref(),
+            Some("123.46")
+        );
+        assert_eq!(
+            extract_json_path(&val, "data.items.0.count").as_deref(),
+            Some("42")
+        );
+        assert_eq!(
+            extract_json_path(&val, "data.items[0].ok").as_deref(),
+            Some("true")
+        );
+        assert_eq!(extract_json_path(&val, "data.missing"), None);
+
+        let rss = r#"<rss><channel><title>Feed</title><item><title><![CDATA[Hello &amp; World]]></title></item><item><title>Second Post</title></item></channel></rss>"#;
+        assert_eq!(
+            parse_rss_titles(rss, 5),
+            vec!["Hello & World".to_string(), "Second Post".to_string()]
+        );
+
+        let ics = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261231T153000Z\nSUMMARY:New Year Sync\nEND:VEVENT\nBEGIN:VEVENT\nDTSTART;VALUE=DATE:20270101\nSUMMARY:Holiday\nEND:VEVENT\nEND:VCALENDAR";
+        assert_eq!(
+            parse_ical_events(ics, 5),
+            vec![
+                ("12/31 15:30".to_string(), "New Year Sync".to_string()),
+                ("01/01".to_string(), "Holiday".to_string()),
+            ]
+        );
     }
 }
