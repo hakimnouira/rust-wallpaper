@@ -2152,6 +2152,55 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
             ));
         }
         if is_web_wallpaper_source(&assignment.video_path) {
+            if let Some(dir) = assignment.video_path.parent() {
+                let settings = wallpaper_core::SceneUserSettings::load_from_scene_dir(dir);
+                if !settings.use_browser_fallback {
+                    // Option A: Prefer a previously baked looping H.264 video (zero Chromium RAM).
+                    let baked_mp4 = dir.join("rw_baked.mp4");
+                    if baked_mp4.is_file() {
+                        info!(
+                            device = %device,
+                            baked = %baked_mp4.display(),
+                            "Playing baked low-RAM video instead of Chromium web scene"
+                        );
+                        return self
+                            .play_video_on_monitor(device, baked_mp4, assignment.config.clone())
+                            .map_err(|error| {
+                                wallpaper_core::monitors::StartError::Failed(error.to_string())
+                            });
+                    }
+                    // Option B: Auto-convert DesktopHut 2.5D WebGL bundles to NativeScenePlayer
+                    // (OpenGL 3.3, ~60-90 MB RAM, zero Chromium processes).
+                    if wallpaper_core::scene_pkg::is_desktophut_web_bundle(dir) {
+                        match wallpaper_core::scene_pkg::convert_desktophut_to_native_scene(dir) {
+                            Ok(_) => {
+                                info!(
+                                    device = %device,
+                                    scene_dir = %dir.display(),
+                                    "Converted DesktopHut web bundle to native OpenGL 3.3 scene (low RAM)"
+                                );
+                                match self.play_scene_on_monitor(device, dir, &assignment.config) {
+                                    Ok(()) => return Ok(()),
+                                    Err(err) => {
+                                        warn!(
+                                            device = %device,
+                                            %err,
+                                            "Native scene playback failed; falling back to web player"
+                                        );
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                warn!(
+                                    device = %device,
+                                    %err,
+                                    "Could not convert DesktopHut bundle; falling back to web player"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             return self
                 .play_web_on_monitor(device, &source_str)
                 .map_err(|error| wallpaper_core::monitors::StartError::Failed(error.to_string()));

@@ -839,6 +839,113 @@ fn find_chromium_hwnd(pid: u32, job_handle: Option<isize>, timeout: Duration) ->
     None
 }
 
+/// Locates `ffmpeg.exe` bundled alongside `mpv.exe` (or on `PATH`).
+pub fn find_ffmpeg_executable() -> Option<PathBuf> {
+    if let Ok(mpv) = crate::mpv::find_mpv_executable() {
+        if let Some(dir) = mpv.parent() {
+            let candidate = dir.join("ffmpeg.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("bin").join("mpv").join("ffmpeg.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|p| p.join("ffmpeg.exe"))
+            .find(|p| p.is_file())
+    })
+}
+
+/// Option A helper: bakes any local web wallpaper (`index.html`) into a looping H.264
+/// `rw_baked.mp4` using headless Chromium + bundled `ffmpeg.exe` (`gdigrab` + `libx264`),
+/// so future playback runs inside `mpv.exe` (`d3d11va`) with zero Chromium RAM overhead.
+pub fn bake_web_scene_to_mp4(
+    index_html: &Path,
+    duration_secs: u32,
+    width: u32,
+    height: u32,
+) -> Result<PathBuf, String> {
+    let dir = index_html
+        .parent()
+        .ok_or_else(|| "web scene missing parent directory".to_string())?;
+    let out_mp4 = dir.join("rw_baked.mp4");
+    let ffmpeg = find_ffmpeg_executable()
+        .ok_or_else(|| "ffmpeg.exe not found next to mpv.exe or on PATH".to_string())?;
+    let browser = find_web_browser_executable()
+        .ok_or_else(|| "No Chromium-based browser found to bake web scene".to_string())?;
+
+    let dur = duration_secs.clamp(3, 60);
+    let url = resolve_web_url(&index_html.to_string_lossy());
+    let data_dir = std::env::temp_dir().join(format!("rw_bake_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&data_dir);
+    seed_kiosk_profile(&data_dir);
+
+    let mut chrome_cmd = Command::new(&browser);
+    chrome_cmd
+        .arg(format!("--app={url}"))
+        .arg(format!("--user-data-dir={}", data_dir.to_string_lossy()))
+        .arg("--no-first-run")
+        .arg("--disable-gpu-sandbox")
+        .arg("--autoplay-policy=no-user-gesture-required")
+        .arg(format!(
+            "--window-size={},{}",
+            width.max(640),
+            height.max(360)
+        ))
+        .arg("--window-position=0,0");
+    let mut chrome = chrome_cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch browser for baking: {e}"))?;
+
+    // Allow shaders and assets to finish compiling before recording.
+    std::thread::sleep(Duration::from_secs(4));
+
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-f",
+            "gdigrab",
+            "-framerate",
+            "30",
+            "-t",
+            &dur.to_string(),
+            "-video_size",
+            &format!("{}x{}", width.max(640), height.max(360)),
+            "-i",
+            "desktop",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&out_mp4)
+        .status();
+
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    let _ = std::fs::remove_dir_all(&data_dir);
+
+    match status {
+        Ok(s) if s.success() && out_mp4.is_file() => Ok(out_mp4),
+        Ok(s) => Err(format!("ffmpeg exited with status {s}")),
+        Err(e) => Err(format!("failed to run ffmpeg: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

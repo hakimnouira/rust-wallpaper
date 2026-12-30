@@ -2379,6 +2379,135 @@ const SCENE_PLAYER_JS: &str = r##"(() => {
 })();
 "##;
 
+/// Returns `true` if `dir` looks like a DesktopHut-style 2.5D WebGL bundle
+/// (`data.js` + `engine.js` + `wallpaper.js`) that can be converted to a native
+/// OpenGL 3.3 `NativeScenePlayer` scene bundle with zero Chromium RAM overhead.
+pub fn is_desktophut_web_bundle(dir: &Path) -> bool {
+    dir.join("data.js").is_file()
+        && dir.join("engine.js").is_file()
+        && dir.join("wallpaper.js").is_file()
+}
+
+/// Converts a DesktopHut-style WebGL bundle into a native `scene_meta.json` + extracted
+/// full-resolution artwork texture inside `dir` so `NativeScenePlayer` can render it
+/// directly in OpenGL 3.3 (~60-90 MB RAM instead of ~370-445 MB Chromium).
+pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePkgError> {
+    let meta_path = dir.join("scene_meta.json");
+    if meta_path.is_file() {
+        return Ok(meta_path);
+    }
+    let data_js = fs::read_to_string(dir.join("data.js"))?;
+    let marker = "data:image/";
+    let Some(start) = data_js.find(marker) else {
+        return Err(ScenePkgError::InvalidSceneJson(
+            "data.js does not contain an embedded data:image/ photo".into(),
+        ));
+    };
+    let rest = &data_js[start + marker.len()..];
+    let Some(b64_marker) = rest.find(";base64,") else {
+        return Err(ScenePkgError::InvalidSceneJson(
+            "data.js embedded photo is not base64-encoded".into(),
+        ));
+    };
+    let mime = &rest[..b64_marker].to_ascii_lowercase();
+    let ext = match mime.as_str() {
+        "png" => "png",
+        "webp" => "webp",
+        _ => "jpg",
+    };
+    let b64_start = &rest[b64_marker + ";base64,".len()..];
+    let b64_end = b64_start
+        .find(['"', '\'', '}', ','])
+        .unwrap_or(b64_start.len());
+    let raw_bytes = decode_base64_simple(&b64_start[..b64_end])
+        .map_err(|e| ScenePkgError::InvalidSceneJson(format!("base64 decode failed: {e}")))?;
+
+    let tex_name = format!("rw_native_photo.{ext}");
+    let tex_path = dir.join(&tex_name);
+    fs::write(&tex_path, &raw_bytes)?;
+
+    let (w, h) = image::image_dimensions(&tex_path).unwrap_or((1920, 1080));
+    let bundle = CompiledSceneBundle {
+        width: w,
+        height: h,
+        clear_color: [0.0, 0.0, 0.0],
+        parallax: true,
+        parallax_amount: 0.35,
+        has_clock: false,
+        fonts: Vec::new(),
+        objects: vec![CompiledObject {
+            id: 1,
+            parent: None,
+            kind: "image".to_string(),
+            name: "DesktopHut Artwork".to_string(),
+            visible: true,
+            origin: [w as f32 * 0.5, h as f32 * 0.5, 0.0],
+            size: Some([w as f32, h as f32]),
+            scale: [1.0, 1.0, 1.0],
+            angles: [0.0, 0.0, 0.0],
+            alpha: 1.0,
+            color: [1.0, 1.0, 1.0],
+            blending: "normal".to_string(),
+            texture: Some(tex_name),
+            texture_size: Some([w, h]),
+            font_family: None,
+            pointsize: 0.0,
+            horizontalalign: "center".to_string(),
+            verticalalign: "center".to_string(),
+            padding: [0.0, 0.0],
+            spacing: [0.0, 0.0],
+            text_value: None,
+            text_script: None,
+            text_script_props: Value::Object(serde_json::Map::new()),
+            text_binding: None,
+            effects: Vec::new(),
+        }],
+        particles: Vec::new(),
+        audio: Vec::new(),
+    };
+    let json = serde_json::to_string_pretty(&bundle)
+        .map_err(|e| ScenePkgError::InvalidSceneJson(e.to_string()))?;
+    fs::write(&meta_path, json)?;
+    Ok(meta_path)
+}
+
+fn decode_base64_simple(input: &str) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let mut buf = [0u8; 4];
+    let mut count = 0usize;
+    let mut pad = 0usize;
+
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                pad += 1;
+                0
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err("invalid base64 character"),
+        };
+        buf[count] = val;
+        count += 1;
+        if count == 4 {
+            out.push((buf[0] << 2) | (buf[1] >> 4));
+            if pad < 2 {
+                out.push((buf[1] << 4) | (buf[2] >> 2));
+            }
+            if pad == 0 {
+                out.push((buf[2] << 6) | buf[3]);
+            }
+            count = 0;
+            pad = 0;
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2617,5 +2746,31 @@ mod tests {
         assert!(!SCENE_PLAYER_JS.contains("new Function"));
         assert!(!SCENE_PLAYER_JS.contains("eval("));
         assert!(!SCENE_PLAYER_JS.contains("compileSceneScript"));
+    }
+
+    #[test]
+    fn desktophut_bundle_converts_to_native_scene_meta() {
+        let tmp = std::env::temp_dir().join(format!("rw_dh_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).expect("mkdir");
+        fs::write(tmp.join("engine.js"), "window.Wallpaper=function(){};").unwrap();
+        fs::write(tmp.join("wallpaper.js"), "Wallpaper({});").unwrap();
+        // Minimal 1x1 PNG encoded as base64
+        let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        fs::write(
+            tmp.join("data.js"),
+            format!("window.WP_DATA={{photo:\"data:image/png;base64,{tiny_png_b64}\"}};"),
+        )
+        .unwrap();
+
+        assert!(is_desktophut_web_bundle(&tmp));
+        let meta = convert_desktophut_to_native_scene(&tmp).expect("convert");
+        assert!(meta.is_file());
+        assert!(tmp.join("rw_native_photo.png").is_file());
+        let parsed: CompiledSceneBundle =
+            serde_json::from_str(&fs::read_to_string(&meta).unwrap()).expect("parse meta");
+        assert_eq!((parsed.width, parsed.height), (1, 1));
+        assert!(parsed.parallax);
+        assert_eq!(parsed.objects.len(), 1);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
