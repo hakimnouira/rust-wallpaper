@@ -8,6 +8,11 @@
 use std::path::{Path, PathBuf};
 use wallpaper_core::WallpaperScaleMode;
 
+/// Converts an RGB triple `(r, g, b)` to a Win32 `COLORREF` (`0x00BBGGRR`).
+pub fn rgb_to_colorref(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
 /// Returns `true` if the image can be passed directly to `IDesktopWallpaper` without
 /// decoding or re-encoding (native Explorer format + Fill + 0° rotation).
 pub fn is_fast_path_eligible(
@@ -366,12 +371,26 @@ mod platform {
             .map_err(|e| format!("IDesktopWallpaper::GetWallpaper failed: {e}"))?;
         Ok(CoTaskMemPwstr(current).to_string_lossy())
     }
+
+    /// Sets the desktop fallback background color behind aspect-fit static wallpapers
+    /// via `IDesktopWallpaper::SetBackgroundColor` so transitions/letterboxes never flash white.
+    pub fn apply_desktop_background_color(r: u8, g: u8, b: u8) -> Result<(), String> {
+        let _com = ComInitGuard::new()?;
+        let wp: IDesktopWallpaper =
+            unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
+                .map_err(|e| format!("CoCreateInstance(DesktopWallpaper) failed: {e}"))?;
+        let color = windows::Win32::Foundation::COLORREF(super::rgb_to_colorref(r, g, b));
+        unsafe {
+            wp.SetBackgroundColor(color)
+                .map_err(|e| format!("IDesktopWallpaper::SetBackgroundColor failed: {e}"))
+        }
+    }
 }
 
 #[cfg(windows)]
 pub use platform::{
-    apply_static_desktop_wallpaper, apply_static_desktop_wallpaper_span,
-    query_monitor_desktop_wallpaper,
+    apply_desktop_background_color, apply_static_desktop_wallpaper,
+    apply_static_desktop_wallpaper_span, query_monitor_desktop_wallpaper,
 };
 
 #[cfg(not(windows))]
@@ -400,9 +419,21 @@ pub fn query_monitor_desktop_wallpaper(
     Err("IDesktopWallpaper is only supported on Windows".to_string())
 }
 
+#[cfg(not(windows))]
+pub fn apply_desktop_background_color(_r: u8, _g: u8, _b: u8) -> Result<(), String> {
+    Err("IDesktopWallpaper is only supported on Windows".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb_to_colorref_uses_bgr_layout() {
+        assert_eq!(rgb_to_colorref(0x11, 0x22, 0x33), 0x0033_2211);
+        assert_eq!(rgb_to_colorref(0, 0, 0), 0);
+        assert_eq!(rgb_to_colorref(255, 0, 0), 0x0000_00FF);
+    }
 
     #[test]
     fn fast_path_detection_rules() {

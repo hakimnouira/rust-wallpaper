@@ -25,7 +25,7 @@ use wallpaper_core::{
     CompiledEffect, CompiledObject, CompiledParticle, CompiledSceneBundle, SceneUserSettings,
 };
 use windows::core::{s, PCSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, ScreenToClient, HDC};
 use windows::Win32::Graphics::OpenGL::{
     wglCreateContext, wglDeleteContext, wglGetProcAddress, wglMakeCurrent, ChoosePixelFormat,
@@ -34,13 +34,101 @@ use windows::Win32::Graphics::OpenGL::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::Threading::{GetCurrentProcess, CREATE_NO_WINDOW};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, SetEvent, WaitForMultipleObjects, CREATE_NO_WINDOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExA, DefWindowProcA, DestroyWindow, GetCursorPos, MoveWindow, RegisterClassExA,
     SetWindowPos, ShowWindow, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, HWND_BOTTOM, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, WNDCLASSEXA, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_DISABLED, WS_POPUP, WS_VISIBLE,
 };
+
+// High-resolution waitable timer bindings (avoids extra crate features; Win10 1803+).
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateWaitableTimerExW(
+        lp_timer_attributes: *const core::ffi::c_void,
+        lp_timer_name: *const u16,
+        dw_flags: u32,
+        dw_desired_access: u32,
+    ) -> HANDLE;
+    fn SetWaitableTimer(
+        h_timer: HANDLE,
+        lp_due_time: *const i64,
+        l_period: i32,
+        pfn_completion_routine: *const core::ffi::c_void,
+        lp_arg_to_completion_routine: *const core::ffi::c_void,
+        f_resume: i32,
+    ) -> i32;
+}
+const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+
+/// Per-render-thread waitable timer for sub-millisecond frame pacing on AC power.
+/// Relaxes automatically to `Condvar::wait_timeout` when running on laptop battery.
+struct HighResFramePacer {
+    timer: HANDLE,
+    is_high_res: bool,
+}
+
+impl HighResFramePacer {
+    fn new() -> Self {
+        unsafe {
+            let hr = CreateWaitableTimerExW(
+                core::ptr::null(),
+                core::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            );
+            if !hr.is_invalid() && hr.0 as isize != 0 {
+                return Self {
+                    timer: hr,
+                    is_high_res: true,
+                };
+            }
+            let std_t = CreateWaitableTimerExW(
+                core::ptr::null(),
+                core::ptr::null(),
+                0,
+                TIMER_ALL_ACCESS,
+            );
+            Self {
+                timer: std_t,
+                is_high_res: false,
+            }
+        }
+    }
+
+    fn wait(&self, rem: Duration, wake_event: HANDLE) -> bool {
+        if self.timer.is_invalid() || self.timer.0 as isize == 0 {
+            return false;
+        }
+        // Negative relative due time in 100-ns intervals (minimum 1 unit = 100 ns).
+        let due_100ns = -((rem.as_nanos() / 100).max(1) as i64);
+        let timeout_ms = rem.as_millis().saturating_add(50).min(u32::MAX as u128) as u32;
+        unsafe {
+            if SetWaitableTimer(self.timer, &due_100ns, 0, core::ptr::null(), core::ptr::null(), 0)
+                == 0
+            {
+                return false;
+            }
+            let handles = [wake_event, self.timer];
+            let _ = WaitForMultipleObjects(&handles, false, timeout_ms);
+            true
+        }
+    }
+}
+
+impl Drop for HighResFramePacer {
+    fn drop(&mut self) {
+        if !self.timer.is_invalid() && self.timer.0 as isize != 0 {
+            unsafe {
+                let _ = CloseHandle(self.timer);
+            }
+        }
+    }
+}
 
 const SCENE_GL_CLASS: PCSTR = s!("RustWallpaperSceneGL");
 static REGISTER_GL_CLASS: OnceLock<Result<(), String>> = OnceLock::new();
@@ -95,6 +183,8 @@ pub struct SceneRuntimeState {
 pub struct SceneRuntimeControl {
     pub state: Mutex<SceneRuntimeState>,
     pub wake: Condvar,
+    /// Auto-reset Win32 event signaled alongside `wake` to interrupt high-res frame waits.
+    wake_event: isize,
     pub measured_fps_x100: std::sync::atomic::AtomicU32,
     pub estimated_texture_bytes: std::sync::atomic::AtomicU64,
 }
@@ -107,6 +197,11 @@ impl SceneRuntimeControl {
         render_scale: f32,
         settings: SceneUserSettings,
     ) -> Self {
+        let wake_event = unsafe {
+            CreateEventW(None, false, false, None)
+                .map(|h| h.0 as isize)
+                .unwrap_or(0)
+        };
         Self {
             state: Mutex::new(SceneRuntimeState {
                 paused: false,
@@ -124,8 +219,19 @@ impl SceneRuntimeControl {
                 stop: false,
             }),
             wake: Condvar::new(),
+            wake_event,
             measured_fps_x100: std::sync::atomic::AtomicU32::new(0),
             estimated_texture_bytes: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn signal_wake(&self) {
+        self.wake.notify_all();
+        if self.wake_event != 0 {
+            unsafe {
+                let _ = SetEvent(HANDLE(self.wake_event as *mut core::ffi::c_void));
+            }
         }
     }
 
@@ -155,7 +261,7 @@ impl SceneRuntimeControl {
     pub fn set_paused(&self, paused: bool) {
         if let Ok(mut g) = self.state.lock() {
             g.paused = paused;
-            self.wake.notify_all();
+            self.signal_wake();
         }
     }
 
@@ -163,21 +269,21 @@ impl SceneRuntimeControl {
         if let Ok(mut g) = self.state.lock() {
             g.fps_cap = fps_cap;
             g.render_scale = render_scale.clamp(0.5, 1.0);
-            self.wake.notify_all();
+            self.signal_wake();
         }
     }
 
     pub fn set_scene_settings(&self, settings: SceneUserSettings) {
         if let Ok(mut g) = self.state.lock() {
             g.settings = settings;
-            self.wake.notify_all();
+            self.signal_wake();
         }
     }
 
     pub fn set_fade_level(&self, alpha: f32) {
         if let Ok(mut g) = self.state.lock() {
             g.fade_level = alpha.clamp(0.0, 1.0);
-            self.wake.notify_all();
+            self.signal_wake();
         }
     }
 
@@ -191,7 +297,7 @@ impl SceneRuntimeControl {
             g.reduced_motion = reduced_motion;
             g.lower_contrast = lower_contrast;
             g.motion_intensity = motion_intensity.clamp(0.0, 2.0);
-            self.wake.notify_all();
+            self.signal_wake();
         }
     }
 
@@ -204,14 +310,25 @@ impl SceneRuntimeControl {
     pub fn set_resize(&self, w: u32, h: u32) {
         if let Ok(mut g) = self.state.lock() {
             g.resize = Some((w.max(1), h.max(1)));
-            self.wake.notify_all();
+            self.signal_wake();
         }
     }
 
     pub fn request_stop(&self) {
         if let Ok(mut g) = self.state.lock() {
             g.stop = true;
-            self.wake.notify_all();
+            self.signal_wake();
+        }
+    }
+}
+
+impl Drop for SceneRuntimeControl {
+    fn drop(&mut self) {
+        if self.wake_event != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.wake_event as *mut core::ffi::c_void));
+            }
+            self.wake_event = 0;
         }
     }
 }
@@ -1054,11 +1171,90 @@ void main() {
 }
 "#;
 
+/// Magic header for persisted OpenGL program binaries (mirrors Wallpaper Engine's `SHTC0001`).
+const SHADER_CACHE_MAGIC: &[u8; 8] = b"RWSC0001";
+
+fn fnv1a_64(parts: &[&[u8]]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for &b in *part {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn encode_shader_cache_blob(format: u32, buffer: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + buffer.len());
+    out.extend_from_slice(SHADER_CACHE_MAGIC);
+    out.extend_from_slice(&format.to_le_bytes());
+    out.extend_from_slice(&(buffer.len() as u32).to_le_bytes());
+    out.extend_from_slice(buffer);
+    out
+}
+
+fn decode_shader_cache_blob(bytes: &[u8]) -> Option<(u32, &[u8])> {
+    if bytes.len() < 16 || &bytes[..8] != SHADER_CACHE_MAGIC {
+        return None;
+    }
+    let format = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    let len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let payload = bytes.get(16..16 + len)?;
+    Some((format, payload))
+}
+
+fn shader_cache_path(key: u64) -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(
+        PathBuf::from(base)
+            .join("RustWallpaper")
+            .join("cache")
+            .join("shaders")
+            .join(format!("{key:016x}.bin")),
+    )
+}
+
 unsafe fn compile_program(
     gl: &glow::Context,
     vert_src: &str,
     frag_src: &str,
 ) -> Result<glow::Program, String> {
+    let supports_binary = gl.get_parameter_i32(glow::NUM_PROGRAM_BINARY_FORMATS) > 0;
+    let cache_key = if supports_binary {
+        let renderer = gl.get_parameter_string(glow::RENDERER);
+        let version = gl.get_parameter_string(glow::VERSION);
+        Some(fnv1a_64(&[
+            renderer.as_bytes(),
+            version.as_bytes(),
+            vert_src.as_bytes(),
+            frag_src.as_bytes(),
+        ]))
+    } else {
+        None
+    };
+
+    // Fast path: load pre-linked driver binary (`RWSC0001`) if valid.
+    if let Some(path) = cache_key.and_then(shader_cache_path) {
+        if let Ok(raw) = fs::read(&path) {
+            if let Some((format, payload)) = decode_shader_cache_blob(&raw) {
+                if let Ok(program) = gl.create_program() {
+                    let bin = glow::ProgramBinary {
+                        buffer: payload.to_vec(),
+                        format,
+                    };
+                    gl.program_binary(program, &bin);
+                    if gl.get_program_link_status(program) {
+                        return Ok(program);
+                    }
+                    gl.delete_program(program);
+                }
+            }
+        }
+    }
+
     let program = gl.create_program().map_err(|e| e.to_string())?;
     let vs = gl
         .create_shader(glow::VERTEX_SHADER)
@@ -1096,6 +1292,18 @@ unsafe fn compile_program(
         gl.delete_program(program);
         return Err(format!("Shader link error: {log}"));
     }
+
+    // Best-effort persist of linked program binary for faster cold starts.
+    if let Some(path) = cache_key.and_then(shader_cache_path) {
+        if let Some(bin) = gl.get_program_binary(program) {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let blob = encode_shader_cache_blob(bin.format, &bin.buffer);
+            let _ = fs::write(&path, blob);
+        }
+    }
+
     Ok(program)
 }
 
@@ -1712,6 +1920,10 @@ fn run_gl_render_loop(
         let mut fps_window_start = Instant::now();
         let mut fps_window_frames: u32 = 0;
         let mut px_smooth = [0.0f32, 0.0f32];
+        let pacer = HighResFramePacer::new();
+        let mut on_battery = crate::events::query_power_status()
+            .map(|(b, _)| b)
+            .unwrap_or(false);
 
         loop {
             let (
@@ -2417,17 +2629,34 @@ fn run_gl_render_loop(
                 );
                 fps_window_frames = 0;
                 fps_window_start = Instant::now();
+                // Sample AC/battery once per second to relax high-res timers on laptop battery.
+                on_battery = crate::events::query_power_status()
+                    .map(|(b, _)| b)
+                    .unwrap_or(false);
             }
 
-            // Frame rate cap (defaults to 60 fps when uncapped so desktop stays cool)
-            let eff_fps = settings.fps_cap.or(fps_cap).unwrap_or(60).clamp(15, 144);
+            // Frame rate cap: default 30 FPS (matches Wallpaper Engine Ultra) with 10..=144 range.
+            let eff_fps = settings.fps_cap.or(fps_cap).unwrap_or(30).clamp(10, 144);
             let target_dur = Duration::from_secs_f64(1.0 / eff_fps as f64);
             let spent = frame_start.elapsed();
             if spent < target_dur {
                 let rem = target_dur - spent;
-                let g = control.state.lock().unwrap();
-                if !g.stop && !g.paused {
-                    let _ = control.wake.wait_timeout(g, rem).unwrap();
+                let (should_wait, wake_ev) = {
+                    let g = control.state.lock().unwrap();
+                    (!g.stop && !g.paused, control.wake_event)
+                };
+                if should_wait {
+                    let used_high_res = if !on_battery && pacer.is_high_res && wake_ev != 0 {
+                        pacer.wait(rem, HANDLE(wake_ev as *mut core::ffi::c_void))
+                    } else {
+                        false
+                    };
+                    if !used_high_res {
+                        let g = control.state.lock().unwrap();
+                        if !g.stop && !g.paused {
+                            let _ = control.wake.wait_timeout(g, rem).unwrap();
+                        }
+                    }
                 }
             }
         }
@@ -2549,5 +2778,21 @@ mod tests {
         let buf = rasterize_text_bitmap(&font, "12:34", 48.0, 256, 96, "center", "center");
         assert_eq!(buf.len(), 256 * 96 * 4);
         assert!(buf.iter().skip(3).step_by(4).any(|&a| a > 0));
+    }
+
+    #[test]
+    fn shader_cache_blob_roundtrips_and_rejects_corrupt_data() {
+        let payload = [1u8, 2, 3, 4, 5, 6];
+        let encoded = encode_shader_cache_blob(0x8E22, &payload);
+        let (fmt, decoded) = decode_shader_cache_blob(&encoded).expect("valid blob");
+        assert_eq!(fmt, 0x8E22);
+        assert_eq!(decoded, &payload);
+        assert!(decode_shader_cache_blob(b"BADMAGIC12345678").is_none());
+        assert!(decode_shader_cache_blob(&encoded[..encoded.len() - 1]).is_none());
+
+        let h1 = fnv1a_64(&[b"GPU", b"4.6", b"vs", b"fs"]);
+        let h2 = fnv1a_64(&[b"GPU", b"4.6", b"vs", b"fs2"]);
+        assert_ne!(h1, h2);
+        assert_eq!(h1, fnv1a_64(&[b"GPU", b"4.6", b"vs", b"fs"]));
     }
 }

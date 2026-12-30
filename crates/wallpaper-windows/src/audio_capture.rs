@@ -288,6 +288,75 @@ pub fn compute_16_bands(samples: &[f32], sample_rate: u32) -> [f32; BANDS_16] {
 }
 
 #[cfg(windows)]
+unsafe fn query_default_render_endpoint_id() -> Option<String> {
+    use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+
+    let enumerator: IMMDeviceEnumerator =
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+    let id_pwstr = device.GetId().ok()?;
+    let id = id_pwstr.to_string().ok();
+    CoTaskMemFree(Some(id_pwstr.0 as *const _));
+    id
+}
+
+/// Optional RAII guard registering the FFT capture thread with MMCSS ("Pro Audio") via `avrt.dll`.
+#[cfg(windows)]
+struct MmcssGuard {
+    handle: isize,
+    revert_fn: Option<unsafe extern "system" fn(isize) -> i32>,
+}
+
+#[cfg(windows)]
+impl MmcssGuard {
+    fn enter_pro_audio() -> Self {
+        use windows::core::{s, w, PCSTR, PCWSTR};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        type FnAvSet = unsafe extern "system" fn(PCWSTR, *mut u32) -> isize;
+        type FnAvRevert = unsafe extern "system" fn(isize) -> i32;
+        unsafe {
+            let Ok(module) = LoadLibraryW(w!("avrt.dll")) else {
+                return Self {
+                    handle: 0,
+                    revert_fn: None,
+                };
+            };
+            let set_sym = GetProcAddress(module, s!("AvSetMmThreadCharacteristicsW") as PCSTR);
+            let rev_sym = GetProcAddress(module, s!("AvRevertMmThreadCharacteristics") as PCSTR);
+            let (Some(set_p), Some(rev_p)) = (set_sym, rev_sym) else {
+                return Self {
+                    handle: 0,
+                    revert_fn: None,
+                };
+            };
+            let set_fn: FnAvSet = std::mem::transmute(set_p);
+            let rev_fn: FnAvRevert = std::mem::transmute(rev_p);
+            let mut task_idx: u32 = 0;
+            let handle = set_fn(w!("Pro Audio"), &mut task_idx);
+            Self {
+                handle,
+                revert_fn: Some(rev_fn),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MmcssGuard {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            if let Some(revert) = self.revert_fn {
+                unsafe {
+                    let _ = revert(self.handle);
+                }
+            }
+            self.handle = 0;
+        }
+    }
+}
+
+#[cfg(windows)]
 fn run_capture_loop(
     control: Arc<(Mutex<CaptureControl>, Condvar)>,
     bars: Arc<Mutex<Vec<f32>>>,
@@ -298,6 +367,7 @@ fn run_capture_loop(
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    let _mmcss = MmcssGuard::enter_pro_audio();
 
     let mut ring = vec![0.0f32; FFT_SIZE];
     let mut ring_pos = 0usize;
@@ -498,9 +568,9 @@ unsafe fn run_wasapi_session(
     };
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
-    let (audio_client, block_align, bits, sample_rate) =
-        if let Ok(proc_client) = activate_process_excluding_loopback_client() {
-            proc_client
+    let (audio_client, block_align, bits, sample_rate, using_process_loopback) =
+        if let Ok((c, align, b, rate)) = activate_process_excluding_loopback_client() {
+            (c, align, b, rate, true)
         } else {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| ())?;
@@ -523,8 +593,18 @@ unsafe fn run_wasapi_session(
             );
             CoTaskMemFree(Some(mix_fmt_ptr as *const _));
             init_res.map_err(|_| ())?;
-            (client, align, sample_bits, rate)
+            (client, align, sample_bits, rate, false)
         };
+
+    const AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY: u32 = 0x1;
+    const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 0x2;
+
+    let initial_endpoint_id = if !using_process_loopback {
+        query_default_render_endpoint_id()
+    } else {
+        None
+    };
+    let mut last_endpoint_check = std::time::Instant::now();
 
     let capture: IAudioCaptureClient = audio_client.GetService().map_err(|_| ())?;
     audio_client.Start().map_err(|_| ())?;
@@ -533,6 +613,16 @@ unsafe fn run_wasapi_session(
         {
             let g = control.0.lock().unwrap();
             if g.stop || !g.enabled {
+                break;
+            }
+        }
+
+        // Reconnect automatically if the user changes the default playback device (e.g. headset).
+        if !using_process_loopback
+            && last_endpoint_check.elapsed() >= Duration::from_secs(2)
+        {
+            last_endpoint_check = std::time::Instant::now();
+            if query_default_render_endpoint_id() != initial_endpoint_id {
                 break;
             }
         }
@@ -547,7 +637,17 @@ unsafe fn run_wasapi_session(
                 .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
                 .is_ok()
             {
-                if !data_ptr.is_null() && num_frames > 0 && (flags & 0x2) == 0 {
+                if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0 {
+                    // Drain stale history on discontinuity so the FFT recovers cleanly.
+                    ring.fill(0.0);
+                    *ring_pos = 0;
+                    ring_16.fill(0.0);
+                    *ring_16_pos = 0;
+                }
+                if !data_ptr.is_null()
+                    && num_frames > 0
+                    && (flags & AUDCLNT_BUFFERFLAGS_SILENT) == 0
+                {
                     got_audio = true;
                     let bytes =
                         std::slice::from_raw_parts(data_ptr, (num_frames as usize) * block_align);

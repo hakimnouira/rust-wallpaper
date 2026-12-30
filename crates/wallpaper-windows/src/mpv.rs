@@ -103,6 +103,33 @@ pub fn find_mpv_executable() -> Result<PathBuf, MpvError> {
     Err(MpvError::ExecutableNotFound)
 }
 
+/// Controls whether MPV streams video loops from disk (lowest RAM) or keeps a large RAM buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoReadMode {
+    /// Streams from disk with bounded demuxer cache (minimal RAM, default).
+    #[default]
+    FromDisk,
+    /// Keeps larger in-memory demuxer/stream buffers to avoid HDD/SSD loop stutter.
+    FromMemory,
+}
+
+/// Returns MPV CLI flags for the chosen [`VideoReadMode`] (empty for default `FromDisk`).
+pub fn video_read_mode_args(mode: VideoReadMode, cache_mb: Option<u32>) -> Vec<String> {
+    match mode {
+        VideoReadMode::FromDisk => Vec::new(),
+        VideoReadMode::FromMemory => {
+            let mem_mb = cache_mb.unwrap_or(128).clamp(32, 1024);
+            vec![
+                "--cache-secs=120".to_string(),
+                "--demuxer-donate-buffer=yes".to_string(),
+                "--stream-buffer-size=16M".to_string(),
+                format!("--demuxer-max-bytes={mem_mb}M"),
+                format!("--demuxer-max-back-bytes={}M", (mem_mb / 2).max(16)),
+            ]
+        }
+    }
+}
+
 /// Configuration settings for an MPV player instance.
 #[derive(Debug, Clone)]
 pub struct MpvLaunchConfig {
@@ -747,6 +774,10 @@ impl MpvPlayer {
                     (cache_mb / 2).max(4)
                 ));
             }
+        }
+        // Optional RAM-buffered read mode (defaults to FromDisk for minimal memory)
+        for arg in video_read_mode_args(VideoReadMode::FromDisk, launch_cfg.config.ram_budget_mb) {
+            cmd_args.push(arg);
         }
 
         // Scaling quality preset (upgraded automatically when rotated to preserve sharpness)
@@ -1877,5 +1908,17 @@ mod tests {
         let high = mpv_quality_args(VideoQuality::High, 270);
         assert!(high.contains(&"--scale=ewa_lanczos"));
         assert!(high.contains(&"--linear-downscaling=yes"));
+    }
+
+    #[test]
+    fn video_read_mode_args_default_empty_and_memory_buffered() {
+        assert!(video_read_mode_args(VideoReadMode::FromDisk, Some(64)).is_empty());
+        let mem = video_read_mode_args(VideoReadMode::FromMemory, Some(256));
+        assert!(mem.contains(&"--cache-secs=120".to_string()));
+        assert!(mem.contains(&"--demuxer-donate-buffer=yes".to_string()));
+        assert!(mem.contains(&"--demuxer-max-bytes=256M".to_string()));
+        assert!(mem.contains(&"--demuxer-max-back-bytes=128M".to_string()));
+        let clamped = video_read_mode_args(VideoReadMode::FromMemory, Some(8));
+        assert!(clamped.contains(&"--demuxer-max-bytes=32M".to_string()));
     }
 }

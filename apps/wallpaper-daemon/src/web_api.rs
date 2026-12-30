@@ -627,6 +627,50 @@ async fn handle_connection(
         ("GET", "/api/system-stats") | ("GET", "/api/system-stats/") => {
             handle_system_stats(&mut stream, &stats, allowed_origin).await?;
         }
+        ("GET", "/web/__rw_pause.js") => {
+            let js = wallpaper_windows::WEB_PAUSE_SHIM_JS.as_bytes();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\n\
+Content-Type: application/javascript; charset=utf-8\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Cache-Control: public, max-age=3600\r\n\
+Content-Length: {}\r\n\
+Connection: close\r\n\r\n",
+                js.len()
+            );
+            stream.write_all(header.as_bytes()).await?;
+            stream.write_all(js).await?;
+            stream.flush().await?;
+        }
+        ("GET", "/web/__rw_pause_poll.js") => {
+            let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let player_id = query.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                if k == "id" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    Some(v)
+                } else {
+                    None
+                }
+            });
+            let paused = wallpaper_windows::is_web_player_paused(player_id);
+            let body = if paused {
+                "window.___rwSetPaused&&window.___rwSetPaused(true);"
+            } else {
+                "window.___rwSetPaused&&window.___rwSetPaused(false);"
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\n\
+Content-Type: application/javascript; charset=utf-8\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Cache-Control: no-store\r\n\
+Content-Length: {}\r\n\
+Connection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).await?;
+            stream.write_all(body.as_bytes()).await?;
+            stream.flush().await?;
+        }
         ("GET", p) if p.starts_with("/web/streams/") => {
             handle_local_web_asset(
                 &mut stream,
@@ -816,6 +860,7 @@ async fn handle_system_stats(
 }
 
 fn sanitize_web_asset_filename(raw: &str) -> Option<&str> {
+    let raw = raw.split('?').next().unwrap_or(raw);
     if raw.is_empty()
         || raw.starts_with('.')
         || raw.contains("..")
@@ -863,7 +908,7 @@ async fn handle_local_web_asset(
         .join(filename);
 
     let bytes = match tokio::fs::read(&file_path).await {
-        Ok(b) => b,
+        Ok(b) => wallpaper_windows::inject_web_pause_shim(&b),
         Err(_) => {
             let json = serde_json::json!({
                 "error": "Not Found",
@@ -966,7 +1011,7 @@ async fn handle_scene_web_asset(
         .join(&rel_path);
 
     let bytes = match tokio::fs::read(&file_path).await {
-        Ok(b) => b,
+        Ok(b) => wallpaper_windows::inject_web_pause_shim(&b),
         Err(_) => {
             let json = serde_json::json!({
                 "error": "Not Found",
@@ -978,6 +1023,11 @@ async fn handle_scene_web_asset(
     };
 
     let content_type = content_type_for_scene_asset(&file_path);
+    let bytes = if content_type.starts_with("text/html") {
+        wallpaper_windows::inject_web_pause_shim(&bytes)
+    } else {
+        bytes
+    };
     let header = format!(
         "HTTP/1.1 200 OK\r\n\
 Content-Type: {content_type}\r\n\

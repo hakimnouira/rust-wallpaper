@@ -10,11 +10,11 @@
 //! configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. When the daemon terminates,
 //! all web player processes are unconditionally destroyed by the kernel.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::{info, warn};
@@ -183,8 +183,195 @@ fn seed_kiosk_profile(data_dir: &Path) {
     let _ = std::fs::write(default_dir.join("Preferences"), preferences);
 }
 
+/// Deterministic pause/resume shim injected into local `/web/` wallpaper pages.
+///
+/// Mirrors Wallpaper Engine's `___STAHP` design: monkey-patches `requestAnimationFrame`,
+/// `setInterval`, `setTimeout`, and `AudioContext` (via `WeakRef`), pauses CSS animations and
+/// `<video>`/`<audio>` tags, and polls `/web/__rw_pause_poll.js` via a self-removing `<script>`
+/// tag so `connect-src 'none'` CSP stays completely intact.
+pub const WEB_PAUSE_SHIM_JS: &str = r#"(function(){
+if(window.___RW_STAHP){return;}
+window.___RW_STAHP=true;
+var state={isPaused:false},pending={raf:[],int:[],tim:[]},maxQueue=1000;
+var pausedCSS=[],pausedMedia=[],allAudioCtx=[],pausedAudioCtx=[];
+function resetPending(){pending={raf:[],int:[],tim:[]};}
+document.addEventListener('DOMContentLoaded',function(){
+  try{
+    var s=document.createElement('style');
+    s.type='text/css';
+    s.textContent='.rwPausePseudoAll *{animation-play-state:paused !important}.rwPausePseudoAll *:before,.rwPausePseudoAll *:after{animation-play-state:paused !important}';
+    (document.head||document.documentElement).appendChild(s);
+  }catch(_){}
+});
+var RAF=window.requestAnimationFrame.bind(window);
+var CRAF=window.cancelAnimationFrame.bind(window);
+var INT=window.setInterval.bind(window);
+var CINT=window.clearInterval.bind(window);
+var TIM=window.setTimeout.bind(window);
+var CTIM=window.clearTimeout.bind(window);
+var ATX=window.AudioContext;
+if(ATX){
+  window.AudioContext=function(){
+    var a=new ATX();
+    if(window.WeakRef){allAudioCtx.push(new WeakRef(a));}
+    return a;
+  };
+  window.AudioContext.prototype=ATX.prototype;
+}
+window.requestAnimationFrame=function(fn){
+  if(!state.isPaused||typeof fn!=='function'){return RAF(fn);}
+  if(pending.raf.length<maxQueue){var e={h:{},fn:fn};pending.raf.push(e);return e.h;}
+};
+window.cancelAnimationFrame=function(h){
+  CRAF(h&&h.frameId!=null?h.frameId:h);
+  pending.raf=pending.raf.filter(function(e){return e.h!==h;});
+};
+window.setInterval=function(fn,d){
+  if(!state.isPaused){
+    return typeof fn==='function'?INT(function(){if(!state.isPaused){fn();}},d):INT(fn,d);
+  }
+  if(pending.int.length<maxQueue){var e={h:{},fn:fn,d:d};pending.int.push(e);return e.h;}
+};
+window.clearInterval=function(h){
+  CINT(h&&h.timerId!=null?h.timerId:h);
+  pending.int=pending.int.filter(function(e){return e.h!==h;});
+};
+window.setTimeout=function(fn,d){
+  if(!state.isPaused){return TIM(fn,d);}
+  if(pending.tim.length<maxQueue){var e={h:{},fn:fn,d:d};pending.tim.push(e);return e.h;}
+};
+window.clearTimeout=function(h){
+  CTIM(h&&h.timerId!=null?h.timerId:h);
+  pending.tim=pending.tim.filter(function(e){return e.h!==h;});
+};
+window.___rwSetPaused=function(p){
+  p=!!p;
+  if(p===state.isPaused){return;}
+  if(p){
+    state.isPaused=true;
+    document.documentElement.classList.add('rwPausePseudoAll');
+    var defAnim='none 0s ease 0s 1 normal none running';
+    var items=document.getElementsByTagName('*');
+    for(var i=0;i<items.length;++i){
+      try{
+        var cs=getComputedStyle(items[i]);
+        if(cs.animation&&cs.animation!==defAnim){
+          pausedCSS.push({e:items[i],v:items[i].style.animationPlayState});
+          items[i].style.animationPlayState='paused';
+        }
+      }catch(_){}
+    }
+    var media=document.querySelectorAll('video,audio');
+    for(i=0;i<media.length;++i){
+      if(!media[i].paused){pausedMedia.push(media[i]);try{media[i].pause();}catch(_){}}
+    }
+    if(window.WeakRef){
+      allAudioCtx=allAudioCtx.filter(function(r){return r.deref();});
+      pausedAudioCtx=allAudioCtx.filter(function(r){return r.deref().state==='running';});
+      pausedAudioCtx.forEach(function(r){try{r.deref().suspend();}catch(_){}});
+    }
+  }else{
+    document.documentElement.classList.remove('rwPausePseudoAll');
+    pausedCSS.forEach(function(o){try{o.e.style.animationPlayState=o.v;}catch(_){}});
+    pausedCSS=[];
+    pausedMedia.forEach(function(m){try{m.play();}catch(_){}});
+    pausedMedia=[];
+    pausedAudioCtx.forEach(function(r){var a=r.deref();if(a){try{a.resume();}catch(_){}}});
+    pausedAudioCtx=[];
+    state.isPaused=false;
+    var old=pending;resetPending();
+    old.raf.forEach(function(e){e.h.frameId=RAF(e.fn);});
+    old.int.forEach(function(e){e.h.timerId=window.setInterval(e.fn,e.d);});
+    old.tim.forEach(function(e){e.h.timerId=TIM(e.fn,e.d);});
+  }
+};
+var rwId='';
+try{var qs=new URLSearchParams(location.search);rwId=qs.get('rw_id')||'';}catch(_){}
+var pollUrl='http://127.0.0.1:24242/web/__rw_pause_poll.js'+(rwId?'?id='+encodeURIComponent(rwId):'');
+INT(function(){
+  try{
+    var sc=document.createElement('script');
+    sc.src=pollUrl+(rwId?'&':'?')+'_='+Date.now();
+    sc.async=true;
+    sc.onload=sc.onerror=function(){if(sc.parentNode){sc.parentNode.removeChild(sc);}};
+    (document.head||document.documentElement).appendChild(sc);
+  }catch(_){}
+},450);
+})();
+"#;
+
+static WEB_PAUSE_STATES: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+static WEB_GLOBAL_PAUSED: AtomicBool = AtomicBool::new(false);
+
+fn pause_states() -> &'static Mutex<HashMap<String, bool>> {
+    WEB_PAUSE_STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Updates the pause state for a specific web player ID (used by `/web/__rw_pause_poll.js`).
+pub fn set_web_player_paused(player_id: &str, paused: bool) {
+    if let Ok(mut map) = pause_states().lock() {
+        map.insert(player_id.to_string(), paused);
+    }
+}
+
+/// Returns whether a web player should currently freeze its JS/RAF/CSS/media execution.
+pub fn is_web_player_paused(player_id: Option<&str>) -> bool {
+    if WEB_GLOBAL_PAUSED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let Some(id) = player_id.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    pause_states()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(id).copied())
+        .unwrap_or(false)
+}
+
+fn remove_web_player_paused(player_id: &str) {
+    if let Ok(mut map) = pause_states().lock() {
+        map.remove(player_id);
+    }
+}
+
+/// Injects the external `/web/__rw_pause.js` script tag into an HTML document right after
+/// `<head>` (so it wraps `requestAnimationFrame`/`setInterval` before page scripts run).
+pub fn inject_web_pause_shim(html_bytes: &[u8]) -> Vec<u8> {
+    let tag = b"<script src=\"http://127.0.0.1:24242/web/__rw_pause.js\"></script>";
+    let html = String::from_utf8_lossy(html_bytes);
+    if html.contains("/web/__rw_pause.js") {
+        return html_bytes.to_vec();
+    }
+    let lower = html.to_ascii_lowercase();
+    if let Some(pos) = lower.find("<head") {
+        if let Some(gt_rel) = lower[pos..].find('>') {
+            let insert_at = pos + gt_rel + 1;
+            let mut out = Vec::with_capacity(html_bytes.len() + tag.len());
+            out.extend_from_slice(&html_bytes[..insert_at]);
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&html_bytes[insert_at..]);
+            return out;
+        }
+    }
+    let mut out = Vec::with_capacity(html_bytes.len() + tag.len());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(html_bytes);
+    out
+}
+
+/// Attaches `rw_id=<id>` to local daemon `/web/` URLs for independent per-monitor pause polling.
+fn attach_player_id_query(url: &str, player_id: &str) -> String {
+    if !url.starts_with("http://127.0.0.1:24242/web/") || url.contains("rw_id=") {
+        return url.to_string();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}rw_id={player_id}")
+}
+
 /// Supervised web wallpaper instance running an HTML5/WebGL/Shader surface.
 pub struct WebPlayer {
+    player_id: String,
     child: Child,
     #[cfg(windows)]
     child_hwnd: Option<isize>,
@@ -212,7 +399,9 @@ impl WebPlayer {
         let browser_exe = find_web_browser_executable().ok_or(WebPlayerError::BrowserNotFound)?;
 
         // Ensure source is formatted as URL (HTTP URLs like http://127.0.0.1:24242/web/... pass through directly)
-        let url = resolve_web_url(source);
+        let player_id = uuid::Uuid::new_v4().simple().to_string();
+        let url = attach_player_id_query(&resolve_web_url(source), &player_id);
+        set_web_player_paused(&player_id, false);
 
         // Create dedicated isolated user-data-dir in %TEMP%
         let temp_dir = std::env::temp_dir();
@@ -233,6 +422,17 @@ impl WebPlayer {
             .arg("--disable-component-update")
             .arg("--disable-sync")
             .arg("--disable-background-networking")
+            .arg("--disable-site-isolation-trials")
+            .arg("--disable-gpu-shader-disk-cache")
+            .arg("--disable-back-forward-cache")
+            .arg("--disable-extensions")
+            .arg("--disable-pdf-extension")
+            .arg("--disable-bundled-ppapi-flash")
+            .arg("--disable-plugins-discovery")
+            .arg("--disable-background-timer-throttling")
+            .arg("--disable-backgrounding-occluded-windows")
+            .arg("--disable-renderer-backgrounding")
+            .arg("--disable-background-media-suspend")
             .arg("--suppress-message-center-popups")
             .arg("--metrics-recording-only")
             .arg("--no-service-autorun")
@@ -317,6 +517,7 @@ impl WebPlayer {
         info!(%url, pid, "Interactive web wallpaper player launched successfully");
 
         Ok(Self {
+            player_id,
             child,
             #[cfg(windows)]
             child_hwnd,
@@ -339,9 +540,10 @@ impl WebPlayer {
         self.is_paused.load(Ordering::SeqCst)
     }
 
-    /// Pauses web rendering by hiding or throttling the window.
+    /// Pauses web rendering by freezing JS/RAF/CSS/media via the pause shim and hiding the window.
     pub fn pause(&mut self) {
         self.is_paused.store(true, Ordering::SeqCst);
+        set_web_player_paused(&self.player_id, true);
         #[cfg(windows)]
         if let Some(hwnd) = self.child_hwnd {
             unsafe {
@@ -350,9 +552,10 @@ impl WebPlayer {
         }
     }
 
-    /// Resumes web rendering by restoring window visibility.
+    /// Resumes web rendering by restoring window visibility and unfreezing the pause shim.
     pub fn resume(&mut self, width: u32, height: u32) {
         self.is_paused.store(false, Ordering::SeqCst);
+        set_web_player_paused(&self.player_id, false);
         #[cfg(windows)]
         if let Some(hwnd) = self.child_hwnd {
             unsafe {
@@ -372,6 +575,7 @@ impl WebPlayer {
 
     /// Terminates the web player process and cleans up temporary user data.
     pub fn stop(&mut self) -> Result<(), WebPlayerError> {
+        remove_web_player_paused(&self.player_id);
         #[cfg(windows)]
         if let Some(job_raw) = self.job_handle.take() {
             // Closing the Job Object triggers JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE across the whole Chromium tree.
@@ -600,5 +804,50 @@ mod tests {
         assert_eq!(parsed["profile"]["exited_cleanly"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_shim_injection_is_idempotent_and_placed_in_head() {
+        let html = b"<!doctype html><html><head><title>X</title></head><body></body></html>";
+        let injected = inject_web_pause_shim(html);
+        let text = String::from_utf8(injected.clone()).unwrap();
+        assert!(text.contains("<head><script src=\"http://127.0.0.1:24242/web/__rw_pause.js\"></script><title>X</title>"));
+        assert_eq!(inject_web_pause_shim(&injected), injected);
+
+        let no_head = b"<div>no head</div>";
+        let prepended = String::from_utf8(inject_web_pause_shim(no_head)).unwrap();
+        assert!(prepended.starts_with("<script src=\"http://127.0.0.1:24242/web/__rw_pause.js\"></script>"));
+    }
+
+    #[test]
+    fn attach_player_id_only_targets_local_web_routes() {
+        assert_eq!(
+            attach_player_id_query("http://127.0.0.1:24242/web/scenes/a/index.html", "abc123"),
+            "http://127.0.0.1:24242/web/scenes/a/index.html?rw_id=abc123"
+        );
+        assert_eq!(
+            attach_player_id_query("https://example.com/scene.html", "abc123"),
+            "https://example.com/scene.html"
+        );
+        assert_eq!(
+            attach_player_id_query(
+                "http://127.0.0.1:24242/web/scenes/a/index.html?rw_id=keep",
+                "abc123"
+            ),
+            "http://127.0.0.1:24242/web/scenes/a/index.html?rw_id=keep"
+        );
+    }
+
+    #[test]
+    fn per_player_pause_registry_tracks_and_cleans_up() {
+        let id = "unit_test_pause_registry_player";
+        assert!(!is_web_player_paused(Some(id)));
+        set_web_player_paused(id, true);
+        assert!(is_web_player_paused(Some(id)));
+        set_web_player_paused(id, false);
+        assert!(!is_web_player_paused(Some(id)));
+        set_web_player_paused(id, true);
+        remove_web_player_paused(id);
+        assert!(!is_web_player_paused(Some(id)));
     }
 }

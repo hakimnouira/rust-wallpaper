@@ -80,6 +80,9 @@ impl FullscreenTracker {
     pub fn new() -> Self {
         Self
     }
+    pub fn take_dirty(&self) -> bool {
+        false
+    }
     pub fn probe(&mut self) -> FullscreenProbe {
         FullscreenProbe::default()
     }
@@ -94,21 +97,178 @@ pub fn check_foreground_fullscreen() -> FullscreenStatus {
 mod platform {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Arc;
+    use std::thread::{self, JoinHandle};
     use wallpaper_core::runtime::{classify_foreground, Rect, WindowFacts};
     use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONULL,
     };
     use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, GWL_STYLE,
-        WS_CAPTION, WS_THICKFRAME,
+        GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+        PostThreadMessageW, GWL_STYLE, MSG, WM_QUIT, WS_CAPTION, WS_THICKFRAME,
     };
+
+    // Minimal dwmapi binding for `DWMWA_CLOAKED` (matches `SHQueryUserNotificationState` below).
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            dwattribute: u32,
+            pvattribute: *mut core::ffi::c_void,
+            cbattribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_CLOAKED: u32 = 14;
+
+    /// True when DWM reports the window is cloaked (hidden UWP app or on another virtual desktop).
+    unsafe fn is_window_cloaked(hwnd: HWND) -> bool {
+        let mut cloaked: u32 = 0;
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        hr >= 0 && cloaked != 0
+    }
+
+    // Minimal user32 WinEventHook bindings for instant fullscreen / focus notifications.
+    type HWineventhook = isize;
+    type WinEventProc = Option<
+        unsafe extern "system" fn(
+            hook: HWineventhook,
+            event: u32,
+            hwnd: HWND,
+            id_object: i32,
+            id_child: i32,
+            id_event_thread: u32,
+            dwms_event_time: u32,
+        ),
+    >;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWinEventHook(
+            event_min: u32,
+            event_max: u32,
+            hmod_win_event_proc: *mut core::ffi::c_void,
+            pfn_win_event_proc: WinEventProc,
+            id_process: u32,
+            id_thread: u32,
+            dw_flags: u32,
+        ) -> HWineventhook;
+        fn UnhookWinEvent(h_win_event_hook: HWineventhook) -> i32;
+    }
+    const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+    const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+    const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+    const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+    const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
+    const OBJID_WINDOW: i32 = 0;
+    const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+    const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+
+    static WIN_EVENT_DIRTY: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn win_event_callback(
+        _hook: HWineventhook,
+        _event: u32,
+        _hwnd: HWND,
+        id_object: i32,
+        id_child: i32,
+        _id_event_thread: u32,
+        _dwms_event_time: u32,
+    ) {
+        if id_object == OBJID_WINDOW && id_child == 0 {
+            WIN_EVENT_DIRTY.store(true, Ordering::Release);
+        }
+    }
+
+    struct WinEventWatcher {
+        thread_id: Arc<AtomicU32>,
+        join: Option<JoinHandle<()>>,
+    }
+
+    impl std::fmt::Debug for WinEventWatcher {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("WinEventWatcher").finish()
+        }
+    }
+
+    impl WinEventWatcher {
+        fn start() -> Self {
+            let thread_id = Arc::new(AtomicU32::new(0));
+            let tid_bg = Arc::clone(&thread_id);
+            let join = thread::Builder::new()
+                .name("rw-winevent-hook".into())
+                .spawn(move || unsafe {
+                    let tid = GetCurrentThreadId();
+                    tid_bg.store(tid, Ordering::Release);
+
+                    let h1 = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        core::ptr::null_mut(),
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    );
+                    let h2 = SetWinEventHook(
+                        EVENT_SYSTEM_MINIMIZESTART,
+                        EVENT_SYSTEM_MINIMIZEEND,
+                        core::ptr::null_mut(),
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    );
+                    let h3 = SetWinEventHook(
+                        EVENT_OBJECT_DESTROY,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        core::ptr::null_mut(),
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    );
+
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+                        // Out-of-context WinEvent hooks dispatch inside GetMessageW.
+                    }
+
+                    for h in [h1, h2, h3] {
+                        if h != 0 {
+                            UnhookWinEvent(h);
+                        }
+                    }
+                })
+                .ok();
+            Self { thread_id, join }
+        }
+    }
+
+    impl Drop for WinEventWatcher {
+        fn drop(&mut self) {
+            let tid = self.thread_id.load(Ordering::Acquire);
+            if tid != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
 
     // `SHQueryUserNotificationState` lives in shell32 and returns an HRESULT; the generated
     // bindings would need an extra crate feature, so declare it directly.
@@ -175,6 +335,7 @@ mod platform {
             || !IsWindow(hwnd).as_bool()
             || !IsWindowVisible(hwnd).as_bool()
             || IsIconic(hwnd).as_bool()
+            || is_window_cloaked(hwnd)
         {
             return None;
         }
@@ -252,15 +413,31 @@ mod platform {
     }
 
     /// Detects covering windows across monitors, remembering ones that lose focus.
-    #[derive(Debug, Default)]
+    #[derive(Debug)]
     pub struct FullscreenTracker {
         /// Window handles (as integers) that qualified as `Maximized` or better.
         tracked: Vec<isize>,
+        _watcher: WinEventWatcher,
+    }
+
+    impl Default for FullscreenTracker {
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     impl FullscreenTracker {
         pub fn new() -> Self {
-            Self::default()
+            Self {
+                tracked: Vec::new(),
+                _watcher: WinEventWatcher::start(),
+            }
+        }
+
+        /// Returns `true` (and clears the flag) if a foreground/focus/minimize/resize WinEvent
+        /// fired since the previous check.
+        pub fn take_dirty(&self) -> bool {
+            WIN_EVENT_DIRTY.swap(false, Ordering::AcqRel)
         }
 
         pub fn probe(&mut self) -> FullscreenProbe {

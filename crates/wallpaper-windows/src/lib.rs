@@ -19,6 +19,7 @@ pub mod policy;
 pub mod scene_player;
 pub mod single_instance;
 pub mod static_wallpaper;
+pub mod vram;
 pub mod web_player;
 pub mod widget_overlay;
 pub mod window;
@@ -56,7 +57,10 @@ pub use fullscreen::{
     check_foreground_fullscreen, FullscreenProbe, FullscreenStatus, FullscreenTracker,
 };
 pub use manager::{WallpaperManager, WallpaperManagerError, SPAN_DEVICE_NAME};
-pub use mpv::{find_mpv_executable, MpvError, MpvLaunchConfig, MpvPlayer};
+pub use mpv::{
+    find_mpv_executable, video_read_mode_args, MpvError, MpvLaunchConfig, MpvPlayer,
+    VideoReadMode,
+};
 pub use policy::{
     ActualPlayback, ControlCommand, ForegroundObservation, MonitorStatus, PendingWork,
     PlaybackSink, PlaybackSupervisor, PlayerCommand, PlayerSuspensionManager, ProcessBackoff,
@@ -67,10 +71,14 @@ pub use single_instance::{
     focus_existing_ui_window, SingleInstanceGuard, SingleInstanceRole, UI_WINDOW_TITLE,
 };
 pub use static_wallpaper::{
-    apply_static_desktop_wallpaper, apply_static_desktop_wallpaper_span,
-    query_monitor_desktop_wallpaper,
+    apply_desktop_background_color, apply_static_desktop_wallpaper,
+    apply_static_desktop_wallpaper_span, query_monitor_desktop_wallpaper, rgb_to_colorref,
 };
-pub use web_player::{find_web_browser_executable, WebPlayer, WebPlayerError};
+pub use vram::{is_vram_over_budget, GpuVramMonitor};
+pub use web_player::{
+    find_web_browser_executable, inject_web_pause_shim, is_web_player_paused,
+    set_web_player_paused, WebPlayer, WebPlayerError, WEB_PAUSE_SHIM_JS,
+};
 pub use widget_overlay::{widget_base_dimensions, WidgetOverlayManager};
 pub use window::WallpaperWindow;
 
@@ -191,6 +199,255 @@ mod platform {
     /// `DISPLAY_DEVICE_ACTIVE`.
     const DISPLAY_DEVICE_ACTIVE: u32 = 0x0000_0001;
 
+    // Minimal QueryDisplayConfig (QDC) ABI definitions (avoids extra windows-rs features).
+    const QDC_ONLY_ACTIVE_PATHS: u32 = 0x0000_0002;
+    const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: i32 = 1;
+    const DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME: i32 = 2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Luid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigPathSourceInfo {
+        adapter_id: Luid,
+        id: u32,
+        mode_info_idx: u32,
+        status_flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigRational {
+        numerator: u32,
+        denominator: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigPathTargetInfo {
+        adapter_id: Luid,
+        id: u32,
+        mode_info_idx: u32,
+        output_technology: i32,
+        rotation: i32,
+        scaling: i32,
+        refresh_rate: DisplayConfigRational,
+        scan_line_ordering: i32,
+        target_available: i32,
+        status_flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigPathInfo {
+        source_info: DisplayConfigPathSourceInfo,
+        target_info: DisplayConfigPathTargetInfo,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigModeInfo {
+        _raw: [u8; 64],
+    }
+
+    impl Default for DisplayConfigModeInfo {
+        fn default() -> Self {
+            Self { _raw: [0; 64] }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayConfigDeviceInfoHeader {
+        info_type: i32,
+        size: u32,
+        adapter_id: Luid,
+        id: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigSourceDeviceName {
+        header: DisplayConfigDeviceInfoHeader,
+        view_gdi_device_name: [u16; 32],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DisplayConfigTargetDeviceName {
+        header: DisplayConfigDeviceInfoHeader,
+        flags: u32,
+        output_technology: i32,
+        edid_manufacture_id: u16,
+        edid_product_code_id: u16,
+        connector_instance: u32,
+        monitor_friendly_device_name: [u16; 64],
+        monitor_device_path: [u16; 128],
+    }
+
+    const _: () = assert!(std::mem::size_of::<DisplayConfigPathInfo>() == 72);
+    const _: () = assert!(std::mem::size_of::<DisplayConfigModeInfo>() == 64);
+    const _: () = assert!(std::mem::size_of::<DisplayConfigDeviceInfoHeader>() == 20);
+    const _: () = assert!(std::mem::size_of::<DisplayConfigSourceDeviceName>() == 84);
+    const _: () = assert!(std::mem::size_of::<DisplayConfigTargetDeviceName>() == 420);
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDisplayConfigBufferSizes(
+            flags: u32,
+            num_path_array_elements: *mut u32,
+            num_mode_info_array_elements: *mut u32,
+        ) -> i32;
+        fn QueryDisplayConfig(
+            flags: u32,
+            num_path_array_elements: *mut u32,
+            path_array: *mut DisplayConfigPathInfo,
+            num_mode_info_array_elements: *mut u32,
+            mode_info_array: *mut DisplayConfigModeInfo,
+            current_topology_id: *mut i32,
+        ) -> i32;
+        fn DisplayConfigGetDeviceInfo(request_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
+    }
+
+    fn utf16z_to_string(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    /// Queries Windows DisplayConfig (`QDC_ONLY_ACTIVE_PATHS`) to map each GDI display name
+    /// (e.g. `\\.\DISPLAY1`) to its persistent EDID `monitorDevicePath` (e.g. `\\?\DISPLAY#...`).
+    fn qdc_monitor_paths() -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        unsafe {
+            let mut path_count: u32 = 0;
+            let mut mode_count: u32 = 0;
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+                != 0
+                || path_count == 0
+            {
+                return map;
+            }
+            let mut paths = vec![DisplayConfigPathInfo::default(); path_count as usize];
+            let mut modes = vec![DisplayConfigModeInfo::default(); mode_count.max(1) as usize];
+            if QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            ) != 0
+            {
+                return map;
+            }
+            paths.truncate(path_count as usize);
+
+            for path in paths {
+                let mut src = DisplayConfigSourceDeviceName {
+                    header: DisplayConfigDeviceInfoHeader {
+                        info_type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                        size: std::mem::size_of::<DisplayConfigSourceDeviceName>() as u32,
+                        adapter_id: path.source_info.adapter_id,
+                        id: path.source_info.id,
+                    },
+                    view_gdi_device_name: [0; 32],
+                };
+                if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+                    continue;
+                }
+                let gdi_name = utf16z_to_string(&src.view_gdi_device_name);
+                if gdi_name.is_empty() {
+                    continue;
+                }
+
+                let mut tgt = DisplayConfigTargetDeviceName {
+                    header: DisplayConfigDeviceInfoHeader {
+                        info_type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                        size: std::mem::size_of::<DisplayConfigTargetDeviceName>() as u32,
+                        adapter_id: path.target_info.adapter_id,
+                        id: path.target_info.id,
+                    },
+                    flags: 0,
+                    output_technology: 0,
+                    edid_manufacture_id: 0,
+                    edid_product_code_id: 0,
+                    connector_instance: 0,
+                    monitor_friendly_device_name: [0; 64],
+                    monitor_device_path: [0; 128],
+                };
+                if DisplayConfigGetDeviceInfo(&mut tgt.header) != 0 {
+                    continue;
+                }
+                let device_path = utf16z_to_string(&tgt.monitor_device_path);
+                if !device_path.trim().is_empty() {
+                    map.entry(gdi_name).or_insert(device_path);
+                }
+            }
+        }
+        map
+    }
+
+    /// Sets the current process priority class to `BELOW_NORMAL_PRIORITY_CLASS` (when `true`)
+    /// or `NORMAL_PRIORITY_CLASS` (when `false`), matching Wallpaper Engine's priority toggle.
+    pub fn set_process_below_normal_priority(below_normal: bool) -> bool {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
+            NORMAL_PRIORITY_CLASS,
+        };
+        let class = if below_normal {
+            BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            NORMAL_PRIORITY_CLASS
+        };
+        unsafe { SetPriorityClass(GetCurrentProcess(), class).is_ok() }
+    }
+
+    /// Enables or disables Windows EcoQoS (`ProcessPowerThrottling`) on the current process.
+    pub fn set_process_eco_qos(enabled: bool) -> bool {
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        #[repr(C)]
+        struct ProcessPowerThrottlingState {
+            version: u32,
+            control_mask: u32,
+            state_mask: u32,
+        }
+        const PROCESS_POWER_THROTTLING: i32 = 4;
+        const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+        const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetProcessInformation(
+                h_process: windows::Win32::Foundation::HANDLE,
+                process_information_class: i32,
+                process_information: *const core::ffi::c_void,
+                process_information_size: u32,
+            ) -> i32;
+        }
+        let state = ProcessPowerThrottlingState {
+            version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            state_mask: if enabled {
+                PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            } else {
+                0
+            },
+        };
+        unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                PROCESS_POWER_THROTTLING,
+                &state as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            ) != 0
+        }
+    }
+
     /// Hardware device-interface path of the monitor attached to `adapter_output`
     /// (e.g. `\\.\DISPLAY1`), or `None` if Windows does not report one.
     fn interface_path(adapter_output: &str) -> Option<String> {
@@ -229,11 +486,17 @@ mod platform {
     }
 
     /// Enumerates active monitors together with their stable hardware identity.
+    /// Prefers `QueryDisplayConfig` EDID `monitorDevicePath` (survives display index swaps
+    /// after sleep/GPU reconnects), falling back to `EnumDisplayDevicesW`.
     pub fn enumerate_monitor_details() -> windows::core::Result<Vec<super::MonitorDetails>> {
+        let qdc = qdc_monitor_paths();
         Ok(enumerate_monitors()?
             .into_iter()
             .map(|info| {
-                let interface_path = interface_path(&info.device_name);
+                let interface_path = qdc
+                    .get(&info.device_name)
+                    .cloned()
+                    .or_else(|| interface_path(&info.device_name));
                 super::MonitorDetails {
                     info,
                     interface_path,
@@ -244,11 +507,38 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{enumerate_monitor_details, enumerate_monitors};
+pub use platform::{
+    enumerate_monitor_details, enumerate_monitors, set_process_below_normal_priority,
+    set_process_eco_qos,
+};
 
 #[cfg(not(windows))]
 pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>, &'static str> {
     Err("Windows monitor enumeration is available only on Windows")
+}
+
+#[cfg(not(windows))]
+pub fn set_process_below_normal_priority(_below_normal: bool) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn set_process_eco_qos(_enabled: bool) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod lib_tests {
+    use super::*;
+
+    #[test]
+    fn enumerate_monitor_details_returns_stable_descriptors() {
+        let details = enumerate_monitor_details().expect("enumerate_monitor_details should succeed");
+        for d in details {
+            assert!(!d.info.device_name.is_empty());
+            assert!(d.info.width > 0 && d.info.height > 0);
+        }
+    }
 }
 
 #[cfg(not(windows))]

@@ -291,12 +291,26 @@ pub fn run_daemon_with_options(
             .map(|m| m.into_descriptor())
             .collect();
         let now = Instant::now();
-        let initial_report = runtime.sync_topology(initial, &mut manager, now);
-        for (device, error) in &initial_report.start_failures {
-            warn!(%device, %error, "Initial wallpaper assignment failed; lifecycle will retry");
-        }
-        if daemon_cache.accessibility.quick_pause_all {
-            manager.pause_all();
+        let daemon_started_at = now;
+        let mut safe_mode_stability_cleared = false;
+        let safe_mode_active = safe_mode::begin_session(&app_data_dir);
+        let initial_eco = profile == PerformanceProfile::Eco;
+        wallpaper_windows::set_process_below_normal_priority(initial_eco);
+        wallpaper_windows::set_process_eco_qos(initial_eco);
+        let mut last_eco_priority: Option<bool> = Some(initial_eco);
+
+        if safe_mode_active {
+            warn!(
+                "Safe Mode active after repeated rapid unclean exits; skipping automatic wallpaper startup so you can pick a safe wallpaper."
+            );
+        } else {
+            let initial_report = runtime.sync_topology(initial, &mut manager, now);
+            for (device, error) in &initial_report.start_failures {
+                warn!(%device, %error, "Initial wallpaper assignment failed; lifecycle will retry");
+            }
+            if daemon_cache.accessibility.quick_pause_all {
+                manager.pause_all();
+            }
         }
         manager.apply_accessibility_overrides(
             daemon_cache.accessibility.reduced_motion,
@@ -311,6 +325,7 @@ pub fn run_daemon_with_options(
         }
         let mut next_listener_attempt = Instant::now() + LISTENER_RETRY;
         let mut tracker = FullscreenTracker::new();
+        let mut vram_monitor = wallpaper_windows::GpuVramMonitor::new();
         let control_rx = spawn_control_reader();
         let mut widgets_config = wallpaper_core::WidgetOverlaySettings::load();
         let media_monitor = wallpaper_windows::MediaSessionMonitor::new();
@@ -846,8 +861,20 @@ pub fn run_daemon_with_options(
                 && now.saturating_duration_since(last_adaptive_tick) >= Duration::from_secs(1)
             {
                 last_adaptive_tick = now;
+                if !safe_mode_stability_cleared
+                    && now.saturating_duration_since(daemon_started_at) >= Duration::from_secs(60)
+                {
+                    safe_mode::mark_stable(&app_data_dir);
+                    safe_mode_stability_cleared = true;
+                }
                 let ext_perf = ipc_commands::load_extended_performance_settings(&library);
                 let profile = runtime.runtime.policy().profile;
+                let is_eco = profile == PerformanceProfile::Eco;
+                if last_eco_priority != Some(is_eco) {
+                    wallpaper_windows::set_process_below_normal_priority(is_eco);
+                    wallpaper_windows::set_process_eco_qos(is_eco);
+                    last_eco_priority = Some(is_eco);
+                }
                 let base_scale = ipc_commands::effective_scene_render_scale(
                     profile,
                     ext_perf.scene_render_scale,
@@ -892,9 +919,18 @@ pub fn run_daemon_with_options(
                         tex.saturating_add(fb)
                     })
                     .sum();
-                let gpu_over_budget = ext_perf.gpu_vram_budget_mb.is_some_and(|mb| {
-                    mb > 0 && est_total_gpu_bytes > (mb as u64).saturating_mul(1024 * 1024)
-                });
+                // Real PDH GPU local VRAM usage when configured (lazy-loads pdh.dll on first use),
+                // falling back gracefully to the estimated active-monitor VRAM total if unavailable.
+                let (observed_gpu_bytes, gpu_source_label) = match ext_perf.gpu_vram_budget_mb {
+                    Some(mb) if mb > 0 => match vram_monitor.sample_bytes() {
+                        Some(real_bytes) => (real_bytes, "PDH GPU VRAM budget exceeded"),
+                        None => (est_total_gpu_bytes, "Estimated GPU VRAM budget exceeded"),
+                    },
+                    _ => (est_total_gpu_bytes, "Estimated GPU VRAM budget exceeded"),
+                };
+                let gpu_over_budget = ext_perf
+                    .gpu_vram_budget_mb
+                    .is_some_and(|mb| wallpaper_windows::is_vram_over_budget(observed_gpu_bytes, mb));
 
                 let adaptive_enabled = runtime.runtime.playback_settings().adaptive_resource_mode;
                 if adaptive_enabled || gpu_over_budget || ram_over_budget {
@@ -977,14 +1013,14 @@ pub fn run_daemon_with_options(
                             min_eff_scale = min_eff_scale.min(eff_scale);
                             if gpu_over_budget {
                                 any_throttled = true;
-                                summary_reason = Some("Estimated GPU VRAM budget exceeded".into());
+                                summary_reason = Some(gpu_source_label.into());
                             }
                             daemon_cache.adaptive_per_monitor.insert(
                                 dev.clone(),
                                 ipc_commands::AdaptiveStatusSnapshot {
                                     active: gpu_over_budget,
                                     reason: if gpu_over_budget {
-                                        Some("Estimated GPU VRAM budget exceeded".into())
+                                        Some(gpu_source_label.into())
                                     } else {
                                         None
                                     },
@@ -1105,7 +1141,11 @@ pub fn run_daemon_with_options(
                 );
             }
 
-            if now.saturating_duration_since(last_poll) >= runtime.runtime.poll_interval() {
+            // React immediately when SetWinEventHook reports a foreground/minimize/resize event,
+            // while retaining the periodic fallback poll for shell edge cases.
+            if tracker.take_dirty()
+                || now.saturating_duration_since(last_poll) >= runtime.runtime.poll_interval()
+            {
                 last_poll = now;
                 let probe = tracker.probe();
                 last_foreground_process = probe.foreground.process_name;
@@ -1460,6 +1500,7 @@ pub fn run_daemon_with_options(
             icon_policy.restore_on_exit,
             &desktop_recovery::WindowsDesktopStateOps,
         );
+        safe_mode::mark_clean_exit(&app_data_dir);
         drop(listener);
         drop(manager);
         wallpaper_windows::web_player::cleanup_stale_web_profiles();
@@ -1657,6 +1698,137 @@ fn handle_control(
         ControlCommand::Quit => {
             info!("Quit requested");
             RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+pub(crate) mod safe_mode {
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const SENTINEL_FILE: &str = "safe_mode_state.json";
+    const RAPID_CRASH_WINDOW_SECS: u64 = 300;
+    const SAFE_MODE_THRESHOLD: u32 = 2;
+
+    #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+    struct SafeModeState {
+        in_progress: bool,
+        last_start_unix: u64,
+        consecutive_unclean: u32,
+    }
+
+    fn sentinel_path(app_data_dir: &Path) -> PathBuf {
+        app_data_dir.join(SENTINEL_FILE)
+    }
+
+    fn now_unix_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn load_state(app_data_dir: &Path) -> SafeModeState {
+        std::fs::read_to_string(sentinel_path(app_data_dir))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_state(app_data_dir: &Path, state: &SafeModeState) {
+        let _ = std::fs::create_dir_all(app_data_dir);
+        if let Ok(json) = serde_json::to_string(state) {
+            let _ = std::fs::write(sentinel_path(app_data_dir), json);
+        }
+    }
+
+    /// Records a daemon startup and returns `true` if Safe Mode should activate
+    /// (2+ consecutive unclean exits within a 5-minute window).
+    pub fn begin_session(app_data_dir: &Path) -> bool {
+        begin_session_at(app_data_dir, now_unix_secs())
+    }
+
+    fn begin_session_at(app_data_dir: &Path, now_unix: u64) -> bool {
+        let prev = load_state(app_data_dir);
+        let rapid_unclean = prev.in_progress
+            && now_unix.saturating_sub(prev.last_start_unix) <= RAPID_CRASH_WINDOW_SECS;
+        let consecutive_unclean = if rapid_unclean {
+            prev.consecutive_unclean.saturating_add(1)
+        } else {
+            0
+        };
+        let next = SafeModeState {
+            in_progress: true,
+            last_start_unix: now_unix,
+            consecutive_unclean,
+        };
+        save_state(app_data_dir, &next);
+        consecutive_unclean >= SAFE_MODE_THRESHOLD
+    }
+
+    /// Clears the rapid-crash counter once the daemon has stayed healthy (e.g. 60s).
+    pub fn mark_stable(app_data_dir: &Path) {
+        let mut state = load_state(app_data_dir);
+        if state.consecutive_unclean != 0 {
+            state.consecutive_unclean = 0;
+            save_state(app_data_dir, &state);
+        }
+    }
+
+    /// Marks a clean shutdown so the next startup never counts as a crash.
+    pub fn mark_clean_exit(app_data_dir: &Path) {
+        let state = SafeModeState {
+            in_progress: false,
+            last_start_unix: now_unix_secs(),
+            consecutive_unclean: 0,
+        };
+        save_state(app_data_dir, &state);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn temp_dir(tag: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "rw-safemode-{tag}-{}",
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        #[test]
+        fn activates_only_after_two_rapid_unclean_starts() {
+            let dir = temp_dir("two-strikes");
+            assert!(!begin_session_at(&dir, 1_000)); // fresh start
+            assert!(!begin_session_at(&dir, 1_020)); // 1st unclean exit
+            assert!(begin_session_at(&dir, 1_040)); // 2nd rapid unclean exit -> Safe Mode
+            mark_clean_exit(&dir);
+            assert!(!begin_session_at(&dir, 1_060)); // clean reset
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn stale_unclean_start_resets_counter() {
+            let dir = temp_dir("stale");
+            assert!(!begin_session_at(&dir, 1_000));
+            assert!(!begin_session_at(&dir, 1_010));
+            assert!(!begin_session_at(&dir, 1_010 + RAPID_CRASH_WINDOW_SECS + 5));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn stability_clears_consecutive_counter() {
+            let dir = temp_dir("stable");
+            assert!(!begin_session_at(&dir, 1_000));
+            assert!(!begin_session_at(&dir, 1_020));
+            mark_stable(&dir);
+            assert!(!begin_session_at(&dir, 1_040));
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
