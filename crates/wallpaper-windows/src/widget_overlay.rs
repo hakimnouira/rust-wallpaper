@@ -2051,6 +2051,48 @@ pub(crate) mod platform {
         last_x: i32,
         last_y: i32,
         last_locked: bool,
+        last_render_key: Option<u64>,
+    }
+
+    /// Computes a cache key for widgets whose appearance only changes on config/theme/minute
+    /// boundaries (e.g. Clock, QuickNotes, Greeting, MiniCalendar), skipping redundant bitmap
+    /// rasterization and `UpdateLayeredWindow` uploads. Returns `None` for live-updating widgets.
+    fn static_or_clock_render_key(
+        cfg: &DesktopWidgetConfig,
+        settings: &WidgetOverlaySettings,
+    ) -> Option<u64> {
+        use chrono::Timelike;
+        use std::hash::{Hash, Hasher};
+        let time_bucket: u64 = match cfg.kind {
+            DesktopWidgetKind::Clock => {
+                let now = chrono::Local::now();
+                let secs = if cfg.analog_clock {
+                    now.second() as u64
+                } else {
+                    0
+                };
+                ((now.year() as u64) << 24)
+                    | ((now.ordinal() as u64) << 12)
+                    | ((now.hour() as u64) << 7)
+                    | ((now.minute() as u64) << 1)
+                    ^ secs
+            }
+            DesktopWidgetKind::Greeting
+            | DesktopWidgetKind::QuickNotes
+            | DesktopWidgetKind::MiniCalendar => {
+                let now = chrono::Local::now();
+                ((now.year() as u64) << 16) | ((now.ordinal() as u64) << 6) | (now.hour() as u64)
+            }
+            _ => return None,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        time_bucket.hash(&mut h);
+        (settings.theme_preset as u8).hash(&mut h);
+        settings.light_mode.hash(&mut h);
+        if let Ok(json) = serde_json::to_vec(cfg) {
+            json.hash(&mut h);
+        }
+        Some(h.finish())
     }
 
     pub struct WidgetOverlayManager {
@@ -2191,6 +2233,10 @@ pub(crate) mod platform {
                         }
                     }
 
+                    let render_key = static_or_clock_render_key(cfg, settings);
+                    if render_key.is_some() && win.last_render_key == render_key {
+                        continue;
+                    }
                     let art_opt = if cfg.kind == DesktopWidgetKind::MediaPlayer {
                         album_art
                     } else {
@@ -2205,6 +2251,7 @@ pub(crate) mod platform {
                         art_opt,
                     );
                     present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
+                    win.last_render_key = render_key;
                     unsafe {
                         let _ = ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
                         let _ = SetWindowPos(
@@ -2376,6 +2423,7 @@ pub(crate) mod platform {
                 last_x: cfg.x,
                 last_y: cfg.y,
                 last_locked: cfg.locked,
+                last_render_key: None,
             })
         }
     }

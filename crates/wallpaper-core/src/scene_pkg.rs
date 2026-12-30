@@ -878,10 +878,9 @@ pub enum WebRenderMode {
     /// Play the original interactive HTML/WebGL wallpaper in Chromium kiosk (no conversion).
     #[default]
     Browser,
-    /// Option B: Convert DesktopHut-style 2.5D WebGL bundles into a native OpenGL 3.3 scene.
+    /// Convert DesktopHut-style 2.5D WebGL bundles into a native OpenGL 3.3 scene
+    /// (including detected live clock/date overlays with zero Chromium RAM overhead).
     NativeScene,
-    /// Option A: Bake any web wallpaper into a looping H.264 `rw_baked.mp4` played via MPV.
-    BakedVideo,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2403,14 +2402,101 @@ pub fn is_desktophut_web_bundle(dir: &Path) -> bool {
         && dir.join("wallpaper.js").is_file()
 }
 
+/// Features detected inside a DesktopHut-style web bundle that can be rendered
+/// natively by `NativeScenePlayer` (without running Chromium).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetectedSceneFeatures {
+    pub has_clock: bool,
+    pub has_date: bool,
+    pub has_seconds: bool,
+    pub clock_pos: String,
+    pub clock_size: f32,
+}
+
+impl Default for DetectedSceneFeatures {
+    fn default() -> Self {
+        Self {
+            has_clock: false,
+            has_date: false,
+            has_seconds: false,
+            clock_pos: "top".to_string(),
+            clock_size: 1.0,
+        }
+    }
+}
+
+/// Scans `wallpaper.js` and `engine.js` for built-in clock/date options so
+/// `NativeScenePlayer` can recreate them natively in OpenGL 3.3.
+pub fn detect_desktophut_features(dir: &Path) -> DetectedSceneFeatures {
+    let wp_js = fs::read_to_string(dir.join("wallpaper.js")).unwrap_or_default();
+    let eng_js = fs::read_to_string(dir.join("engine.js")).unwrap_or_default();
+    let combined = format!("{wp_js}\n{eng_js}");
+    let mut out = DetectedSceneFeatures::default();
+
+    let clock_disabled = wp_js.contains("\"clock\": false")
+        || wp_js.contains("\"clock\":false")
+        || wp_js.contains("clock: false");
+    if !clock_disabled
+        && (combined.contains("clockPos")
+            || combined.contains("drawClock")
+            || combined.contains("clock: true")
+            || combined.contains("\"clock\": true"))
+    {
+        out.has_clock = true;
+    }
+
+    let date_disabled = wp_js.contains("\"date\": false")
+        || wp_js.contains("\"date\":false")
+        || wp_js.contains("date: false");
+    if out.has_clock && !date_disabled && combined.contains("date") {
+        out.has_date = true;
+    }
+
+    if wp_js.contains("\"seconds\": true")
+        || wp_js.contains("\"seconds\":true")
+        || wp_js.contains("seconds: true")
+    {
+        out.has_seconds = true;
+    }
+
+    for pos in ["topleft", "center", "left", "right", "top"] {
+        if wp_js.contains(&format!("\"{pos}\"")) || wp_js.contains(&format!("'{pos}'")) {
+            // Only accept if near clockPos
+            if let Some(idx) = wp_js.find("clockPos") {
+                let slice = &wp_js[idx..(idx + 40).min(wp_js.len())];
+                if slice.contains(pos) {
+                    out.clock_pos = pos.to_string();
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(idx) = wp_js.find("clockSize") {
+        let slice = &wp_js[idx..(idx + 32).min(wp_js.len())];
+        if let Some(colon) = slice.find(':') {
+            let num_str: String = slice[colon + 1..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(parsed) = num_str.parse::<f32>() {
+                if parsed.is_finite() {
+                    out.clock_size = parsed.clamp(0.4, 1.5);
+                }
+            }
+        }
+    }
+
+    out
+}
+
 /// Converts a DesktopHut-style WebGL bundle into a native `scene_bundle.json` + extracted
 /// full-resolution artwork texture inside `dir` so `NativeScenePlayer` can render it
-/// directly in OpenGL 3.3 (~60-90 MB RAM instead of ~370-445 MB Chromium).
+/// directly in OpenGL 3.3 (including detected live clock/date layers with zero Chromium).
 pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePkgError> {
     let meta_path = dir.join("scene_bundle.json");
-    if meta_path.is_file() {
-        return Ok(meta_path);
-    }
+    let features = detect_desktophut_features(dir);
     let data_js = fs::read_to_string(dir.join("data.js"))?;
     let marker = "data:image/";
     let Some(start) = data_js.find(marker) else {
@@ -2439,44 +2525,151 @@ pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePk
 
     let tex_name = format!("rw_native_photo.{ext}");
     let tex_path = dir.join(&tex_name);
-    fs::write(&tex_path, &raw_bytes)?;
+    if !tex_path.is_file() {
+        fs::write(&tex_path, &raw_bytes)?;
+    }
 
     let (w, h) = image::image_dimensions(&tex_path).unwrap_or((1920, 1080));
+    let mut objects = vec![CompiledObject {
+        id: 1,
+        parent: None,
+        kind: "image".to_string(),
+        name: "DesktopHut Artwork".to_string(),
+        visible: true,
+        origin: [w as f32 * 0.5, h as f32 * 0.5, 0.0],
+        size: Some([w as f32, h as f32]),
+        scale: [1.0, 1.0, 1.0],
+        angles: [0.0, 0.0, 0.0],
+        alpha: 1.0,
+        color: [1.0, 1.0, 1.0],
+        blending: "normal".to_string(),
+        texture: Some(tex_name),
+        texture_size: Some([w, h]),
+        font_family: None,
+        pointsize: 0.0,
+        horizontalalign: "center".to_string(),
+        verticalalign: "center".to_string(),
+        padding: [0.0, 0.0],
+        spacing: [0.0, 0.0],
+        text_value: None,
+        text_script: None,
+        text_script_props: Value::Object(serde_json::Map::new()),
+        text_binding: None,
+        effects: Vec::new(),
+    }];
+
+    // Recreate detected DesktopHut built-in clock & date natively in OpenGL 3.3.
+    if features.has_clock {
+        let wf = w as f32;
+        let hf = h as f32;
+        let (cx, cy, halign) = match features.clock_pos.as_str() {
+            "topleft" => (wf * 0.06, hf * 0.80, "left"),
+            "left" => (wf * 0.06, hf * 0.16, "left"),
+            "right" => (wf * 0.94, hf * 0.16, "right"),
+            "center" => (wf * 0.50, hf * 0.50, "center"),
+            _ => (wf * 0.50, hf * 0.80, "center"),
+        };
+        let time_pt = (hf * 0.11 * features.clock_size).clamp(48.0, 220.0);
+        let date_pt = (time_pt * 0.22).clamp(16.0, 44.0);
+        let binding = if features.has_seconds {
+            "time_hhmmss"
+        } else {
+            "time_hhmm"
+        };
+        objects.push(CompiledObject {
+            id: 2,
+            parent: None,
+            kind: "text".to_string(),
+            name: "Native Clock".to_string(),
+            visible: true,
+            origin: [cx, cy, 0.0],
+            size: Some([wf * 0.45, time_pt * 1.4]),
+            scale: [1.0, 1.0, 1.0],
+            angles: [0.0, 0.0, 0.0],
+            alpha: 0.92,
+            color: [0.95, 0.96, 1.0],
+            blending: "normal".to_string(),
+            texture: None,
+            texture_size: None,
+            font_family: None,
+            pointsize: time_pt,
+            horizontalalign: halign.to_string(),
+            verticalalign: "center".to_string(),
+            padding: [0.0, 0.0],
+            spacing: [0.0, 0.0],
+            text_value: Some("00:00".to_string()),
+            text_script: None,
+            text_script_props: Value::Object(serde_json::Map::new()),
+            text_binding: Some(binding.to_string()),
+            effects: Vec::new(),
+        });
+        if features.has_date {
+            objects.push(CompiledObject {
+                id: 3,
+                parent: None,
+                kind: "text".to_string(),
+                name: "Native Date".to_string(),
+                visible: true,
+                origin: [cx, cy + time_pt * 0.65, 0.0],
+                size: Some([wf * 0.45, date_pt * 1.6]),
+                scale: [1.0, 1.0, 1.0],
+                angles: [0.0, 0.0, 0.0],
+                alpha: 0.78,
+                color: [0.90, 0.92, 0.98],
+                blending: "normal".to_string(),
+                texture: None,
+                texture_size: None,
+                font_family: None,
+                pointsize: date_pt,
+                horizontalalign: halign.to_string(),
+                verticalalign: "center".to_string(),
+                padding: [0.0, 0.0],
+                spacing: [0.0, 0.0],
+                text_value: Some("DATE".to_string()),
+                text_script: None,
+                text_script_props: Value::Object(serde_json::Map::new()),
+                text_binding: Some("date".to_string()),
+                effects: Vec::new(),
+            });
+            objects.push(CompiledObject {
+                id: 4,
+                parent: None,
+                kind: "text".to_string(),
+                name: "Native Weekday".to_string(),
+                visible: true,
+                origin: [cx, cy + time_pt * 0.65 + date_pt * 1.25, 0.0],
+                size: Some([wf * 0.45, date_pt * 1.4]),
+                scale: [1.0, 1.0, 1.0],
+                angles: [0.0, 0.0, 0.0],
+                alpha: 0.72,
+                color: [0.85, 0.88, 0.96],
+                blending: "normal".to_string(),
+                texture: None,
+                texture_size: None,
+                font_family: None,
+                pointsize: date_pt * 0.85,
+                horizontalalign: halign.to_string(),
+                verticalalign: "center".to_string(),
+                padding: [0.0, 0.0],
+                spacing: [0.0, 0.0],
+                text_value: Some("DAY".to_string()),
+                text_script: None,
+                text_script_props: Value::Object(serde_json::Map::new()),
+                text_binding: Some("weekday".to_string()),
+                effects: Vec::new(),
+            });
+        }
+    }
+
     let bundle = CompiledSceneBundle {
         width: w,
         height: h,
         clear_color: [0.0, 0.0, 0.0],
         parallax: true,
         parallax_amount: 0.35,
-        has_clock: false,
+        has_clock: features.has_clock,
         fonts: Vec::new(),
-        objects: vec![CompiledObject {
-            id: 1,
-            parent: None,
-            kind: "image".to_string(),
-            name: "DesktopHut Artwork".to_string(),
-            visible: true,
-            origin: [w as f32 * 0.5, h as f32 * 0.5, 0.0],
-            size: Some([w as f32, h as f32]),
-            scale: [1.0, 1.0, 1.0],
-            angles: [0.0, 0.0, 0.0],
-            alpha: 1.0,
-            color: [1.0, 1.0, 1.0],
-            blending: "normal".to_string(),
-            texture: Some(tex_name),
-            texture_size: Some([w, h]),
-            font_family: None,
-            pointsize: 0.0,
-            horizontalalign: "center".to_string(),
-            verticalalign: "center".to_string(),
-            padding: [0.0, 0.0],
-            spacing: [0.0, 0.0],
-            text_value: None,
-            text_script: None,
-            text_script_props: Value::Object(serde_json::Map::new()),
-            text_binding: None,
-            effects: Vec::new(),
-        }],
+        objects,
         particles: Vec::new(),
         audio: Vec::new(),
     };
@@ -2767,8 +2960,12 @@ mod tests {
     fn desktophut_bundle_converts_to_native_scene_meta() {
         let tmp = std::env::temp_dir().join(format!("rw_dh_test_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).expect("mkdir");
-        fs::write(tmp.join("engine.js"), "window.Wallpaper=function(){};").unwrap();
-        fs::write(tmp.join("wallpaper.js"), "Wallpaper({});").unwrap();
+        fs::write(tmp.join("engine.js"), "function drawClock(){}").unwrap();
+        fs::write(
+            tmp.join("wallpaper.js"),
+            "Wallpaper({defaults:{\"clockPos\":\"topleft\",\"clockSize\":0.75,\"date\":true}});",
+        )
+        .unwrap();
         // Minimal 1x1 PNG encoded as base64
         let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         fs::write(
@@ -2778,6 +2975,10 @@ mod tests {
         .unwrap();
 
         assert!(is_desktophut_web_bundle(&tmp));
+        let feat = detect_desktophut_features(&tmp);
+        assert!(feat.has_clock);
+        assert!(feat.has_date);
+        assert_eq!(feat.clock_pos, "topleft");
         let meta = convert_desktophut_to_native_scene(&tmp).expect("convert");
         assert!(meta.is_file());
         assert!(tmp.join("rw_native_photo.png").is_file());
@@ -2785,7 +2986,11 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&meta).unwrap()).expect("parse meta");
         assert_eq!((parsed.width, parsed.height), (1, 1));
         assert!(parsed.parallax);
-        assert_eq!(parsed.objects.len(), 1);
+        assert!(parsed.has_clock);
+        assert_eq!(parsed.objects.len(), 4);
+        assert_eq!(parsed.objects[1].text_binding.as_deref(), Some("time_hhmm"));
+        assert_eq!(parsed.objects[2].text_binding.as_deref(), Some("date"));
+        assert_eq!(parsed.objects[3].text_binding.as_deref(), Some("weekday"));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

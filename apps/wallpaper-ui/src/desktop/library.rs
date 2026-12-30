@@ -1379,10 +1379,29 @@ impl DesktopApp {
                                 if let Some(web_dir) = src_path.parent() {
                                     let mut web_cfg = wallpaper_core::SceneUserSettings::load_from_scene_dir(web_dir);
                                     let can_native = wallpaper_core::scene_pkg::is_desktophut_web_bundle(web_dir);
-                                    let has_baked = web_dir.join("rw_baked.mp4").is_file();
+                                    let features = if can_native {
+                                        Some(wallpaper_core::scene_pkg::detect_desktophut_features(web_dir))
+                                    } else {
+                                        None
+                                    };
                                     let mut mode_changed = false;
                                     ui.strong("⚡ Web Scene Playback Mode");
-                                    ui.small("Choose whether to keep the original interactive Chromium scene or convert it to low-RAM playback:");
+                                    ui.small("Keep the original Chromium scene or convert supported bundles to native OpenGL 3.3 (recreates built-in clock/date natively).");
+                                    if let Some(ref f) = features {
+                                        let mut tags = Vec::new();
+                                        if f.has_clock {
+                                            tags.push(format!("Clock ({})", f.clock_pos));
+                                        }
+                                        if f.has_date {
+                                            tags.push("Date + Weekday".to_string());
+                                        }
+                                        if !tags.is_empty() {
+                                            ui.small(format!(
+                                                "Detected native layers: {}",
+                                                tags.join(" · ")
+                                            ));
+                                        }
+                                    }
                                     ui.horizontal_wrapped(|ui| {
                                         if ui
                                             .selectable_label(
@@ -1400,7 +1419,7 @@ impl DesktopApp {
                                                 can_native,
                                                 egui::SelectableLabel::new(
                                                     web_cfg.web_render_mode == wallpaper_core::WebRenderMode::NativeScene,
-                                                    "Option B: Native OpenGL (~154 MB)",
+                                                    "Native OpenGL 3.3 (~154 MB)",
                                                 ),
                                             )
                                             .on_disabled_hover_text("Available for DesktopHut 2.5D WebGL bundles")
@@ -1410,37 +1429,7 @@ impl DesktopApp {
                                             web_cfg.use_browser_fallback = false;
                                             mode_changed = true;
                                         }
-                                        if ui
-                                            .selectable_label(
-                                                web_cfg.web_render_mode == wallpaper_core::WebRenderMode::BakedVideo,
-                                                if has_baked {
-                                                    "Option A: Baked Video (.mp4)"
-                                                } else {
-                                                    "Option A: Baked Video (Not baked)"
-                                                },
-                                            )
-                                            .clicked()
-                                        {
-                                            web_cfg.web_render_mode = wallpaper_core::WebRenderMode::BakedVideo;
-                                            web_cfg.use_browser_fallback = false;
-                                            mode_changed = true;
-                                        }
                                     });
-                                    if !has_baked
-                                        && web_cfg.web_render_mode == wallpaper_core::WebRenderMode::BakedVideo
-                                        && ui
-                                            .button("🎬 Bake to Looping .mp4 (10s)")
-                                            .on_hover_text("Records 10s via Chromium + bundled ffmpeg.exe into rw_baked.mp4")
-                                            .clicked()
-                                    {
-                                        let html = src_path.to_path_buf();
-                                        self.notice = "Baking web scene to rw_baked.mp4 (takes ~15s)…".into();
-                                        std::thread::spawn(move || {
-                                            let _ = wallpaper_windows::web_player::bake_web_scene_to_mp4(
-                                                &html, 10, 1920, 1080,
-                                            );
-                                        });
-                                    }
                                     if mode_changed {
                                         let _ = web_cfg.save_to_scene_dir(web_dir);
                                         self.notice = "Saved playback mode. Re-apply wallpaper to switch renderer.".into();
@@ -2249,7 +2238,17 @@ impl DesktopApp {
                                                 ui.menu_button("⚡ Web Playback Mode…", |ui| {
                                                     let mut web_cfg = wallpaper_core::SceneUserSettings::load_from_scene_dir(web_dir);
                                                     let can_native = wallpaper_core::scene_pkg::is_desktophut_web_bundle(web_dir);
-                                                    let has_baked = web_dir.join("rw_baked.mp4").is_file();
+                                                    if can_native {
+                                                        let f = wallpaper_core::scene_pkg::detect_desktophut_features(web_dir);
+                                                        if f.has_clock {
+                                                            ui.small(if f.has_date {
+                                                                "Detected: Clock + Date + Weekday"
+                                                            } else {
+                                                                "Detected: Live Clock"
+                                                            });
+                                                            ui.separator();
+                                                        }
+                                                    }
                                                     if ui
                                                         .selectable_label(
                                                             web_cfg.web_render_mode == wallpaper_core::WebRenderMode::Browser,
@@ -2269,7 +2268,7 @@ impl DesktopApp {
                                                             can_native,
                                                             egui::SelectableLabel::new(
                                                                 web_cfg.web_render_mode == wallpaper_core::WebRenderMode::NativeScene,
-                                                                "Option B: Native OpenGL (~154 MB)",
+                                                                "Native OpenGL 3.3 (~154 MB)",
                                                             ),
                                                         )
                                                         .on_disabled_hover_text("Available for DesktopHut 2.5D WebGL bundles")
@@ -2279,52 +2278,8 @@ impl DesktopApp {
                                                         web_cfg.use_browser_fallback = false;
                                                         let _ = web_cfg.save_to_scene_dir(web_dir);
                                                         assign_req = Some((wallpaper.id, self.selected_monitor.clone()));
-                                                        self.notice = "Switched to Option B: Native OpenGL 3.3.".into();
+                                                        self.notice = "Switched to Native OpenGL 3.3 (with detected clock/date).".into();
                                                         ui.close_menu();
-                                                    }
-                                                    if ui
-                                                        .selectable_label(
-                                                            web_cfg.web_render_mode == wallpaper_core::WebRenderMode::BakedVideo,
-                                                            if has_baked {
-                                                                "Option A: Baked Video (.mp4)"
-                                                            } else {
-                                                                "Option A: Baked Video (Not baked)"
-                                                            },
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        web_cfg.web_render_mode = wallpaper_core::WebRenderMode::BakedVideo;
-                                                        web_cfg.use_browser_fallback = false;
-                                                        let _ = web_cfg.save_to_scene_dir(web_dir);
-                                                        if has_baked {
-                                                            assign_req = Some((wallpaper.id, self.selected_monitor.clone()));
-                                                            self.notice = "Switched to Option A: Baked Video (.mp4).".into();
-                                                        } else {
-                                                            self.notice = "Option A selected — click 'Bake to Looping .mp4 (10s)' below.".into();
-                                                        }
-                                                        ui.close_menu();
-                                                    }
-                                                    if !has_baked {
-                                                        ui.separator();
-                                                        if ui
-                                                            .button("🎬 Bake to Looping .mp4 (10s)")
-                                                            .on_hover_text("Records 10s via Chromium + bundled ffmpeg.exe into rw_baked.mp4")
-                                                            .clicked()
-                                                        {
-                                                            let html = ctx_src.to_path_buf();
-                                                            let dir_copy = web_dir.to_path_buf();
-                                                            let mut cfg_copy = web_cfg;
-                                                            cfg_copy.web_render_mode = wallpaper_core::WebRenderMode::BakedVideo;
-                                                            cfg_copy.use_browser_fallback = false;
-                                                            let _ = cfg_copy.save_to_scene_dir(&dir_copy);
-                                                            self.notice = "Baking web scene to rw_baked.mp4 (~15s)…".into();
-                                                            std::thread::spawn(move || {
-                                                                let _ = wallpaper_windows::web_player::bake_web_scene_to_mp4(
-                                                                    &html, 10, 1920, 1080,
-                                                                );
-                                                            });
-                                                            ui.close_menu();
-                                                        }
                                                     }
                                                 });
                                             }

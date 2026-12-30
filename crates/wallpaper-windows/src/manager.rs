@@ -2156,32 +2156,6 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                 let settings = wallpaper_core::SceneUserSettings::load_from_scene_dir(dir);
                 if !settings.use_browser_fallback {
                     match settings.web_render_mode {
-                        wallpaper_core::WebRenderMode::BakedVideo => {
-                            let baked_mp4 = dir.join("rw_baked.mp4");
-                            if baked_mp4.is_file() {
-                                info!(
-                                    device = %device,
-                                    baked = %baked_mp4.display(),
-                                    "Playing baked low-RAM video (Option A)"
-                                );
-                                return self
-                                    .play_video_on_monitor(
-                                        device,
-                                        baked_mp4,
-                                        assignment.config.clone(),
-                                    )
-                                    .map_err(|error| {
-                                        wallpaper_core::monitors::StartError::Failed(
-                                            error.to_string(),
-                                        )
-                                    });
-                            }
-                            warn!(
-                                device = %device,
-                                scene_dir = %dir.display(),
-                                "Option A (Baked Video) selected, but rw_baked.mp4 has not been baked yet; playing in browser"
-                            );
-                        }
                         wallpaper_core::WebRenderMode::NativeScene => {
                             if wallpaper_core::scene_pkg::is_desktophut_web_bundle(dir) {
                                 match wallpaper_core::scene_pkg::convert_desktophut_to_native_scene(
@@ -2191,7 +2165,7 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                                         info!(
                                             device = %device,
                                             scene_dir = %dir.display(),
-                                            "Playing converted native OpenGL 3.3 scene (Option B)"
+                                            "Playing converted native OpenGL 3.3 scene with detected clock/date"
                                         );
                                         match self.play_scene_on_monitor(
                                             device,
@@ -2220,7 +2194,7 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
                                 warn!(
                                     device = %device,
                                     scene_dir = %dir.display(),
-                                    "Option B (Native OpenGL) selected, but this web bundle is not a DesktopHut 2.5D format; playing in browser"
+                                    "Native OpenGL selected, but this web bundle is not a DesktopHut 2.5D format; playing in browser"
                                 );
                             }
                         }
