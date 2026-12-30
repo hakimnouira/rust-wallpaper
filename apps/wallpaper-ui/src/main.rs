@@ -959,6 +959,374 @@ mod desktop {
             resp.clicked()
         }
 
+        /// Renders all primary navigation tabs horizontally; used inside `horizontal` or `horizontal_wrapped`.
+        fn render_nav_tabs(&mut self, ui: &mut egui::Ui) {
+            if self.nav_tab(ui, Page::Overview, self.i18n.t("nav.overview")) {
+                self.page = Page::Overview;
+            }
+            if self.nav_tab(ui, Page::Library, self.i18n.t("nav.library")) {
+                self.page = Page::Library;
+            }
+            if self.nav_tab(ui, Page::Browse, self.i18n.t("nav.browse")) {
+                self.page = Page::Browse;
+            }
+            if self.nav_tab(ui, Page::Monitors, self.i18n.t("nav.monitors")) {
+                self.page = Page::Monitors;
+            }
+            if self.nav_tab(ui, Page::Widgets, self.i18n.t("nav.widgets")) {
+                self.page = Page::Widgets;
+            }
+            if self.nav_tab(ui, Page::Extension, self.i18n.t("nav.extension")) {
+                self.page = Page::Extension;
+            }
+            if self.nav_tab(ui, Page::Appearance, self.i18n.t("nav.appearance")) {
+                self.page = Page::Appearance;
+            }
+            if self.nav_tab(ui, Page::Settings, self.i18n.t("nav.settings")) {
+                self.page = Page::Settings;
+            }
+        }
+
+        /// Renders right-aligned top bar actions (Tray, Boot, Icons, Status, Update, Import, Search).
+        #[allow(clippy::too_many_arguments)]
+        fn render_topbar_actions(
+            &mut self,
+            ui: &mut egui::Ui,
+            ctx: &egui::Context,
+            snapshot: &Snapshot,
+            playing_count: usize,
+            search_id: egui::Id,
+            accent: egui::Color32,
+            dark: bool,
+            search_width: f32,
+        ) {
+            // Minimize to Tray
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(self.i18n.t("topbar.tray"))
+                            .size(12.0)
+                            .color(secondary_text(&self.theme)),
+                    )
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)))
+                    .rounding(egui::Rounding::same(7.0))
+                    .min_size(egui::vec2(0.0, 28.0)),
+                )
+                .on_hover_text("Minimize to Windows system tray")
+                .clicked()
+            {
+                self.window_visible = false;
+                self.visibility_flag.store(false, Ordering::SeqCst);
+                self.textures.clear();
+                self.current_cache_bytes = 0;
+                self.visible_thumbnails.clear();
+                self.cached_filtered_indices.clear();
+                self.cached_filter_key = None;
+                widgets::clear_icon_pack_preview_textures();
+                #[cfg(windows)]
+                {
+                    wallpaper_windows::clear_icon_cache();
+                    wallpaper_windows::trim_process_working_set();
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+
+            // Quick Toggle: Start on Boot
+            let boot_lbl = if self.autostart_enabled {
+                "🚀 Boot: On"
+            } else {
+                "🚀 Boot: Off"
+            };
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new(boot_lbl).size(11.5).color(
+                        if self.autostart_enabled {
+                            success_color(&self.theme)
+                        } else {
+                            primary_text(&self.theme)
+                        },
+                    ))
+                    .fill(if self.autostart_enabled {
+                        if dark {
+                            egui::Color32::from_rgb(20, 48, 36)
+                        } else {
+                            egui::Color32::from_rgb(212, 239, 222)
+                        }
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .rounding(egui::Rounding::same(7.0))
+                    .min_size(egui::vec2(0.0, 28.0)),
+                )
+                .on_hover_text("Toggle Start on Windows Boot (--tray)")
+                .clicked()
+            {
+                let next = !self.autostart_enabled;
+                self.autostart_enabled = next;
+                #[cfg(windows)]
+                {
+                    let _ = wallpaper_windows::set_autostart_with_options(
+                        next,
+                        self.autostart_delay_secs,
+                    );
+                }
+                self.notice = if next {
+                    "Start on Windows Boot enabled.".into()
+                } else {
+                    "Start on Windows Boot disabled.".into()
+                };
+            }
+
+            // Quick Toggle: Hide/Show Desktop Icons
+            let icons_lbl = if snapshot.desktop_icons_hidden {
+                format!("👁 {}", self.i18n.t("topbar.show_icons"))
+            } else {
+                format!("🙈 {}", self.i18n.t("topbar.hide_icons"))
+            };
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new(icons_lbl).size(11.5).color(
+                        if snapshot.desktop_icons_hidden {
+                            accent
+                        } else {
+                            primary_text(&self.theme)
+                        },
+                    ))
+                    .fill(if snapshot.desktop_icons_hidden {
+                        soft_accent(&self.theme)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .rounding(egui::Rounding::same(7.0))
+                    .min_size(egui::vec2(0.0, 28.0)),
+                )
+                .on_hover_text("Toggle Windows Desktop Icons (Alt+H)")
+                .clicked()
+            {
+                let next = !snapshot.desktop_icons_hidden;
+                self.send(
+                    Command::SetDesktopIconsHidden { hidden: next },
+                    if next {
+                        "Hiding desktop icons…"
+                    } else {
+                        "Showing desktop icons…"
+                    },
+                );
+            }
+
+            // Live Status Pill
+            let (pill_bg, dot_color, status_text) = if snapshot.connected {
+                if playing_count > 0 {
+                    (
+                        if dark {
+                            egui::Color32::from_rgb(16, 36, 26)
+                        } else {
+                            egui::Color32::from_rgb(214, 240, 224)
+                        },
+                        success_color(&self.theme),
+                        format!("{playing_count} Active"),
+                    )
+                } else {
+                    (
+                        if dark {
+                            egui::Color32::from_rgb(30, 27, 16)
+                        } else {
+                            egui::Color32::from_rgb(248, 236, 212)
+                        },
+                        warning_color(&self.theme),
+                        "Paused".to_string(),
+                    )
+                }
+            } else {
+                (
+                    if dark {
+                        egui::Color32::from_rgb(38, 18, 22)
+                    } else {
+                        egui::Color32::from_rgb(248, 220, 222)
+                    },
+                    danger_color(&self.theme),
+                    "Offline".to_string(),
+                )
+            };
+            egui::Frame::none()
+                .fill(pill_bg)
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgba_unmultiplied(
+                        dot_color.r(),
+                        dot_color.g(),
+                        dot_color.b(),
+                        60,
+                    ),
+                ))
+                .rounding(egui::Rounding::same(14.0))
+                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 3.5, dot_color);
+                        ui.label(
+                            egui::RichText::new(status_text)
+                                .size(11.5)
+                                .strong()
+                                .color(dot_color),
+                        );
+                    });
+                });
+
+            // One-click Software Update Pill
+            if let Some((version, setup_url)) = self
+                .update_result
+                .as_ref()
+                .filter(|r| r.update_available)
+                .map(|r| (r.latest.version.clone(), r.latest.setup_asset_url.clone()))
+            {
+                let is_installing = self.update_status == UpdateUiState::Installing;
+                let busy = self.update_downloading || is_installing;
+                let pill_label = if self.update_downloading {
+                    "Downloading update…".to_string()
+                } else if is_installing {
+                    "Installing update…".to_string()
+                } else if setup_url.is_some() {
+                    format!("Update to v{version}")
+                } else {
+                    format!("Update v{version} available")
+                };
+                let hover = if setup_url.is_some() {
+                    "Click to download and install this update automatically"
+                } else {
+                    "Open Settings to view and install this update"
+                };
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(
+                            egui::RichText::new(pill_label)
+                                .size(11.5)
+                                .strong()
+                                .color(accent),
+                        )
+                        .fill(soft_accent(&self.theme))
+                        .stroke(egui::Stroke::new(1.0_f32, accent))
+                        .rounding(egui::Rounding::same(14.0))
+                        .min_size(egui::vec2(0.0, 26.0)),
+                    )
+                    .on_hover_text(hover)
+                    .clicked()
+                {
+                    if let Some(asset_url) = setup_url {
+                        self.start_update_download_and_install(asset_url);
+                    } else {
+                        self.page = Page::Settings;
+                    }
+                }
+            }
+
+            // + Import button
+            if ui
+                .add_enabled(
+                    snapshot.connected,
+                    egui::Button::new(
+                        egui::RichText::new(self.i18n.t("topbar.import"))
+                            .size(12.5)
+                            .strong()
+                            .color(accent),
+                    )
+                    .fill(egui::Color32::from_rgba_unmultiplied(
+                        accent.r(),
+                        accent.g(),
+                        accent.b(),
+                        28,
+                    ))
+                    .stroke(egui::Stroke::new(1.0_f32, accent))
+                    .rounding(egui::Rounding::same(7.0))
+                    .min_size(egui::vec2(0.0, 28.0)),
+                )
+                .on_hover_text("Import local video, image, or HTML5 wallpapers")
+                .clicked()
+            {
+                if let Some(paths) = rfd::FileDialog::new()
+                    .add_filter(
+                        "Media, Web & ZIP Wallpapers",
+                        &[
+                            "mp4", "webm", "mkv", "mov", "gif", "jpg", "jpeg", "png", "webp",
+                            "bmp", "html", "htm", "zip",
+                        ],
+                    )
+                    .pick_files()
+                {
+                    let count = paths.len();
+                    if count == 1 {
+                        let path_str = paths[0].display().to_string();
+                        let _ = self
+                            .commands
+                            .send(Command::PreviewImport { path: path_str });
+                        self.notice = "Inspecting wallpaper before import…".into();
+                        self.page = Page::Library;
+                    } else if count > 1 {
+                        for p in paths {
+                            let path_str = p.display().to_string();
+                            let _ = self.commands.send(Command::ImportWallpaper {
+                                path: path_str,
+                                title: None,
+                                replace_existing: false,
+                            });
+                        }
+                        self.notice = format!("Queued {count} wallpapers for import…");
+                        self.page = Page::Library;
+                    }
+                }
+            }
+
+            // Command Search / URL Bar (Ctrl+K)
+            egui::Frame::none()
+                .fill(if dark {
+                    egui::Color32::from_rgb(18, 20, 28)
+                } else {
+                    egui::Color32::from_rgb(226, 233, 242)
+                })
+                .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)))
+                .rounding(egui::Rounding::same(8.0))
+                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Ctrl+K")
+                                .size(10.5)
+                                .color(secondary_text(&self.theme)),
+                        );
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.query.search)
+                                .id(search_id)
+                                .frame(false)
+                                .desired_width(search_width)
+                                .hint_text("Search library or paste URL…"),
+                        );
+                        if resp.changed()
+                            && !self.query.search.trim().is_empty()
+                            && !self.query.search.trim().starts_with("http://")
+                            && !self.query.search.trim().starts_with("https://")
+                        {
+                            self.page = Page::Library;
+                        }
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let trimmed = self.query.search.trim().to_string();
+                            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                                self.direct_url_input = trimmed;
+                                self.query.search.clear();
+                                self.page = Page::Library;
+                                self.start_direct_url_download(true);
+                            } else if !trimmed.is_empty() {
+                                self.page = Page::Library;
+                            }
+                        }
+                    });
+                });
+        }
+
         fn send(&mut self, command: Command, message: &str) {
             match self.commands.send(command) {
                 Ok(()) => self.notice = message.into(),
@@ -1620,391 +1988,65 @@ mod desktop {
                         .inner_margin(egui::Margin::symmetric(18.0, 10.0)),
                 )
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        // Brand Mark (clickable -> Overview)
-                        if Self::draw_brand_mark(ui, accent, dark)
-                            .on_hover_text("Go to Overview")
-                            .clicked()
-                        {
-                            self.page = Page::Overview;
-                        }
-
-                        ui.add_space(6.0);
-
-                        // Horizontal Navigation Tabs
-                        if self.nav_tab(ui, Page::Overview, self.i18n.t("nav.overview")) {
-                            self.page = Page::Overview;
-                        }
-                        if self.nav_tab(ui, Page::Library, self.i18n.t("nav.library")) {
-                            self.page = Page::Library;
-                        }
-                        if self.nav_tab(ui, Page::Browse, self.i18n.t("nav.browse")) {
-                            self.page = Page::Browse;
-                        }
-                        if self.nav_tab(ui, Page::Monitors, self.i18n.t("nav.monitors")) {
-                            self.page = Page::Monitors;
-                        }
-                        if self.nav_tab(ui, Page::Widgets, self.i18n.t("nav.widgets")) {
-                            self.page = Page::Widgets;
-                        }
-                        if self.nav_tab(ui, Page::Extension, self.i18n.t("nav.extension")) {
-                            self.page = Page::Extension;
-                        }
-                        if self.nav_tab(ui, Page::Appearance, self.i18n.t("nav.appearance")) {
-                            self.page = Page::Appearance;
-                        }
-                        if self.nav_tab(ui, Page::Settings, self.i18n.t("nav.settings")) {
-                            self.page = Page::Settings;
-                        }
-
-                        // Right-aligned Command Search, + Import, Status Pill & Tray
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // Minimize to Tray
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(self.i18n.t("topbar.tray"))
-                                            .size(12.0)
-                                            .color(secondary_text(&self.theme)),
-                                    )
-                                    .fill(egui::Color32::TRANSPARENT)
-                                    .stroke(egui::Stroke::new(
-                                        1.0_f32,
-                                        chip_stroke(&self.theme, false),
-                                    ))
-                                    .rounding(egui::Rounding::same(7.0))
-                                    .min_size(egui::vec2(0.0, 28.0)),
-                                )
-                                .on_hover_text("Minimize to Windows system tray")
+                    let avail_w = ui.available_width();
+                    if avail_w >= 1520.0 {
+                        ui.horizontal(|ui| {
+                            if Self::draw_brand_mark(ui, accent, dark)
+                                .on_hover_text("Go to Overview")
                                 .clicked()
                             {
-                                self.window_visible = false;
-                                self.visibility_flag.store(false, Ordering::SeqCst);
-                                self.textures.clear();
-                                self.current_cache_bytes = 0;
-                                self.visible_thumbnails.clear();
-                                self.cached_filtered_indices.clear();
-                                self.cached_filter_key = None;
-                                widgets::clear_icon_pack_preview_textures();
-                                #[cfg(windows)]
-                                {
-                                    wallpaper_windows::clear_icon_cache();
-                                    wallpaper_windows::trim_process_working_set();
-                                }
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                self.page = Page::Overview;
                             }
-
-                            // Quick Toggle: Start on Boot
-                            let boot_lbl = if self.autostart_enabled {
-                                "🚀 Boot: On"
-                            } else {
-                                "🚀 Boot: Off"
-                            };
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(boot_lbl).size(11.5).color(
-                                            if self.autostart_enabled {
-                                                success_color(&self.theme)
-                                            } else {
-                                                primary_text(&self.theme)
-                                            },
-                                        ),
-                                    )
-                                    .fill(if self.autostart_enabled {
-                                        if dark {
-                                            egui::Color32::from_rgb(20, 48, 36)
-                                        } else {
-                                            egui::Color32::from_rgb(212, 239, 222)
-                                        }
-                                    } else {
-                                        egui::Color32::TRANSPARENT
-                                    })
-                                    .rounding(egui::Rounding::same(7.0))
-                                    .min_size(egui::vec2(0.0, 28.0)),
-                                )
-                                .on_hover_text("Toggle Start on Windows Boot (--tray)")
-                                .clicked()
-                            {
-                                let next = !self.autostart_enabled;
-                                self.autostart_enabled = next;
-                                #[cfg(windows)]
-                                {
-                                    let _ = wallpaper_windows::set_autostart_with_options(
-                                        next,
-                                        self.autostart_delay_secs,
+                            ui.add_space(6.0);
+                            self.render_nav_tabs(ui);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    self.render_topbar_actions(
+                                        ui,
+                                        ctx,
+                                        &snapshot,
+                                        playing_count,
+                                        search_id,
+                                        accent,
+                                        dark,
+                                        210.0,
                                     );
-                                }
-                                self.notice = if next {
-                                    "Start on Windows Boot enabled.".into()
-                                } else {
-                                    "Start on Windows Boot disabled.".into()
-                                };
-                            }
-
-                            // Quick Toggle: Hide/Show Desktop Icons
-                            let icons_lbl = if snapshot.desktop_icons_hidden {
-                                format!("👁 {}", self.i18n.t("topbar.show_icons"))
-                            } else {
-                                format!("🙈 {}", self.i18n.t("topbar.hide_icons"))
-                            };
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new(icons_lbl).size(11.5).color(
-                                            if snapshot.desktop_icons_hidden {
-                                                accent
-                                            } else {
-                                                primary_text(&self.theme)
-                                            },
-                                        ),
-                                    )
-                                    .fill(if snapshot.desktop_icons_hidden {
-                                        soft_accent(&self.theme)
-                                    } else {
-                                        egui::Color32::TRANSPARENT
-                                    })
-                                    .rounding(egui::Rounding::same(7.0))
-                                    .min_size(egui::vec2(0.0, 28.0)),
-                                )
-                                .on_hover_text("Toggle Windows Desktop Icons (Alt+H)")
-                                .clicked()
-                            {
-                                let next = !snapshot.desktop_icons_hidden;
-                                self.send(
-                                    Command::SetDesktopIconsHidden { hidden: next },
-                                    if next {
-                                        "Hiding desktop icons…"
-                                    } else {
-                                        "Showing desktop icons…"
-                                    },
-                                );
-                            }
-
-                            // Live Status Pill
-                            let (pill_bg, dot_color, status_text) = if snapshot.connected {
-                                if playing_count > 0 {
-                                    (
-                                        if dark {
-                                            egui::Color32::from_rgb(16, 36, 26)
-                                        } else {
-                                            egui::Color32::from_rgb(214, 240, 224)
-                                        },
-                                        success_color(&self.theme),
-                                        format!("{playing_count} Active"),
-                                    )
-                                } else {
-                                    (
-                                        if dark {
-                                            egui::Color32::from_rgb(30, 27, 16)
-                                        } else {
-                                            egui::Color32::from_rgb(248, 236, 212)
-                                        },
-                                        warning_color(&self.theme),
-                                        "Paused".to_string(),
-                                    )
-                                }
-                            } else {
-                                (
-                                    if dark {
-                                        egui::Color32::from_rgb(38, 18, 22)
-                                    } else {
-                                        egui::Color32::from_rgb(248, 220, 222)
-                                    },
-                                    danger_color(&self.theme),
-                                    "Offline".to_string(),
-                                )
-                            };
-                            egui::Frame::none()
-                                .fill(pill_bg)
-                                .stroke(egui::Stroke::new(
-                                    1.0_f32,
-                                    egui::Color32::from_rgba_unmultiplied(
-                                        dot_color.r(),
-                                        dot_color.g(),
-                                        dot_color.b(),
-                                        60,
-                                    ),
-                                ))
-                                .rounding(egui::Rounding::same(14.0))
-                                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (dot_rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(7.0, 7.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(
-                                            dot_rect.center(),
-                                            3.5,
-                                            dot_color,
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(status_text)
-                                                .size(11.5)
-                                                .strong()
-                                                .color(dot_color),
-                                        );
-                                    });
-                                });
-
-                            // One-click Software Update Pill
-                            if let Some((version, setup_url)) = self
-                                .update_result
-                                .as_ref()
-                                .filter(|r| r.update_available)
-                                .map(|r| {
-                                    (r.latest.version.clone(), r.latest.setup_asset_url.clone())
-                                })
-                            {
-                                let is_installing = self.update_status == UpdateUiState::Installing;
-                                let busy = self.update_downloading || is_installing;
-                                let pill_label = if self.update_downloading {
-                                    "Downloading update…".to_string()
-                                } else if is_installing {
-                                    "Installing update…".to_string()
-                                } else if setup_url.is_some() {
-                                    format!("Update to v{version}")
-                                } else {
-                                    format!("Update v{version} available")
-                                };
-                                let hover = if setup_url.is_some() {
-                                    "Click to download and install this update automatically"
-                                } else {
-                                    "Open Settings to view and install this update"
-                                };
-                                if ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new(
-                                            egui::RichText::new(pill_label)
-                                                .size(11.5)
-                                                .strong()
-                                                .color(accent),
-                                        )
-                                        .fill(soft_accent(&self.theme))
-                                        .stroke(egui::Stroke::new(1.0_f32, accent))
-                                        .rounding(egui::Rounding::same(14.0))
-                                        .min_size(egui::vec2(0.0, 26.0)),
-                                    )
-                                    .on_hover_text(hover)
-                                    .clicked()
-                                {
-                                    if let Some(asset_url) = setup_url {
-                                        self.start_update_download_and_install(asset_url);
-                                    } else {
-                                        self.page = Page::Settings;
-                                    }
-                                }
-                            }
-
-                            // + Import button
-                            if ui
-                                .add_enabled(
-                                    snapshot.connected,
-                                    egui::Button::new(
-                                        egui::RichText::new(self.i18n.t("topbar.import"))
-                                            .size(12.5)
-                                            .strong()
-                                            .color(accent),
-                                    )
-                                    .fill(egui::Color32::from_rgba_unmultiplied(
-                                        accent.r(),
-                                        accent.g(),
-                                        accent.b(),
-                                        28,
-                                    ))
-                                    .stroke(egui::Stroke::new(1.0_f32, accent))
-                                    .rounding(egui::Rounding::same(7.0))
-                                    .min_size(egui::vec2(0.0, 28.0)),
-                                )
-                                .on_hover_text("Import local video, image, or HTML5 wallpapers")
-                                .clicked()
-                            {
-                                if let Some(paths) = rfd::FileDialog::new()
-                                    .add_filter(
-                                        "Media, Web & ZIP Wallpapers",
-                                        &[
-                                            "mp4", "webm", "mkv", "mov", "gif", "jpg", "jpeg",
-                                            "png", "webp", "bmp", "html", "htm", "zip",
-                                        ],
-                                    )
-                                    .pick_files()
-                                {
-                                    let count = paths.len();
-                                    if count == 1 {
-                                        let path_str = paths[0].display().to_string();
-                                        let _ = self
-                                            .commands
-                                            .send(Command::PreviewImport { path: path_str });
-                                        self.notice = "Inspecting wallpaper before import…".into();
-                                        self.page = Page::Library;
-                                    } else if count > 1 {
-                                        for p in paths {
-                                            let path_str = p.display().to_string();
-                                            let _ = self.commands.send(Command::ImportWallpaper {
-                                                path: path_str,
-                                                title: None,
-                                                replace_existing: false,
-                                            });
-                                        }
-                                        self.notice =
-                                            format!("Queued {count} wallpapers for import…");
-                                        self.page = Page::Library;
-                                    }
-                                }
-                            }
-
-                            // Command Search / URL Bar (Ctrl+K)
-                            egui::Frame::none()
-                                .fill(if dark {
-                                    egui::Color32::from_rgb(18, 20, 28)
-                                } else {
-                                    egui::Color32::from_rgb(226, 233, 242)
-                                })
-                                .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)))
-                                .rounding(egui::Rounding::same(8.0))
-                                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("Ctrl+K")
-                                                .size(10.5)
-                                                .color(secondary_text(&self.theme)),
-                                        );
-                                        let resp = ui.add(
-                                            egui::TextEdit::singleline(&mut self.query.search)
-                                                .id(search_id)
-                                                .frame(false)
-                                                .desired_width(210.0)
-                                                .hint_text("Search library or paste URL…"),
-                                        );
-                                        if resp.changed()
-                                            && !self.query.search.trim().is_empty()
-                                            && !self.query.search.trim().starts_with("http://")
-                                            && !self.query.search.trim().starts_with("https://")
-                                        {
-                                            self.page = Page::Library;
-                                        }
-                                        if resp.lost_focus()
-                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                        {
-                                            let trimmed = self.query.search.trim().to_string();
-                                            if trimmed.starts_with("http://")
-                                                || trimmed.starts_with("https://")
-                                            {
-                                                self.direct_url_input = trimmed;
-                                                self.query.search.clear();
-                                                self.page = Page::Library;
-                                                self.start_direct_url_download(true);
-                                            } else if !trimmed.is_empty() {
-                                                self.page = Page::Library;
-                                            }
-                                        }
-                                    });
-                                });
+                                },
+                            );
                         });
-                    });
+                    } else {
+                        // Two-tier responsive top bar at default/compact window widths so right-side
+                        // command controls never overlap or hide the Settings tab.
+                        let search_w = (avail_w * 0.19).clamp(130.0, 210.0);
+                        ui.horizontal(|ui| {
+                            if Self::draw_brand_mark(ui, accent, dark)
+                                .on_hover_text("Go to Overview")
+                                .clicked()
+                            {
+                                self.page = Page::Overview;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    self.render_topbar_actions(
+                                        ui,
+                                        ctx,
+                                        &snapshot,
+                                        playing_count,
+                                        search_id,
+                                        accent,
+                                        dark,
+                                        search_w,
+                                    );
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            self.render_nav_tabs(ui);
+                        });
+                    }
                 });
 
             if self.page != Page::Widgets {
