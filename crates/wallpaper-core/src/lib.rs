@@ -62,7 +62,7 @@ pub use scene_creator::{create_custom_scene_bundle, SceneCreatorSpec, ScenePatte
 pub use scene_pkg::{
     classify_text_binding, compile_scene_pkg, is_scene_pkg_file, CompiledAudio, CompiledEffect,
     CompiledFont, CompiledObject, CompiledParticle, CompiledScene, CompiledSceneBundle,
-    ScenePkgError, SceneUserSettings,
+    ScenePkgError, SceneUserSettings, WebRenderMode,
 };
 use serde::{Deserialize, Serialize};
 pub use setup_export::{

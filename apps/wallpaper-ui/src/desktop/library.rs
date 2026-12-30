@@ -1371,6 +1371,85 @@ impl DesktopApp {
                             ui.add_space(8.0);
                             ui.separator();
 
+                            let src_path = std::path::Path::new(wp.source());
+                            let is_html_web = src_path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                                ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
+                            });
+                            if is_html_web {
+                                if let Some(web_dir) = src_path.parent() {
+                                    let mut web_cfg = wallpaper_core::SceneUserSettings::load_from_scene_dir(web_dir);
+                                    let can_native = wallpaper_core::scene_pkg::is_desktophut_web_bundle(web_dir);
+                                    let has_baked = web_dir.join("rw_baked.mp4").is_file();
+                                    let mut mode_changed = false;
+                                    ui.strong("⚡ Web Scene Playback Mode");
+                                    ui.small("Choose whether to keep the original interactive Chromium scene or convert it to low-RAM playback:");
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .selectable_label(
+                                                web_cfg.web_render_mode == wallpaper_core::WebRenderMode::Browser,
+                                                "Original (Interactive Web)",
+                                            )
+                                            .clicked()
+                                        {
+                                            web_cfg.web_render_mode = wallpaper_core::WebRenderMode::Browser;
+                                            web_cfg.use_browser_fallback = true;
+                                            mode_changed = true;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                can_native,
+                                                egui::SelectableLabel::new(
+                                                    web_cfg.web_render_mode == wallpaper_core::WebRenderMode::NativeScene,
+                                                    "Option B: Native OpenGL (~154 MB)",
+                                                ),
+                                            )
+                                            .on_disabled_hover_text("Available for DesktopHut 2.5D WebGL bundles")
+                                            .clicked()
+                                        {
+                                            web_cfg.web_render_mode = wallpaper_core::WebRenderMode::NativeScene;
+                                            web_cfg.use_browser_fallback = false;
+                                            mode_changed = true;
+                                        }
+                                        if ui
+                                            .selectable_label(
+                                                web_cfg.web_render_mode == wallpaper_core::WebRenderMode::BakedVideo,
+                                                if has_baked {
+                                                    "Option A: Baked Video (.mp4)"
+                                                } else {
+                                                    "Option A: Baked Video (Not baked)"
+                                                },
+                                            )
+                                            .clicked()
+                                        {
+                                            web_cfg.web_render_mode = wallpaper_core::WebRenderMode::BakedVideo;
+                                            web_cfg.use_browser_fallback = false;
+                                            mode_changed = true;
+                                        }
+                                    });
+                                    if !has_baked
+                                        && web_cfg.web_render_mode == wallpaper_core::WebRenderMode::BakedVideo
+                                        && ui
+                                            .button("🎬 Bake to Looping .mp4 (10s)")
+                                            .on_hover_text("Records 10s via Chromium + bundled ffmpeg.exe into rw_baked.mp4")
+                                            .clicked()
+                                    {
+                                        let html = src_path.to_path_buf();
+                                        self.notice = "Baking web scene to rw_baked.mp4 (takes ~15s)…".into();
+                                        std::thread::spawn(move || {
+                                            let _ = wallpaper_windows::web_player::bake_web_scene_to_mp4(
+                                                &html, 10, 1920, 1080,
+                                            );
+                                        });
+                                    }
+                                    if mode_changed {
+                                        let _ = web_cfg.save_to_scene_dir(web_dir);
+                                        self.notice = "Saved playback mode. Re-apply wallpaper to switch renderer.".into();
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                }
+                            }
+
                             let scene_dir_opt = std::path::Path::new(wp.source())
                                 .parent()
                                 .filter(|p| p.join("scene_bundle.json").is_file())

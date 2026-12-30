@@ -2155,49 +2155,76 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
             if let Some(dir) = assignment.video_path.parent() {
                 let settings = wallpaper_core::SceneUserSettings::load_from_scene_dir(dir);
                 if !settings.use_browser_fallback {
-                    // Option A: Prefer a previously baked looping H.264 video (zero Chromium RAM).
-                    let baked_mp4 = dir.join("rw_baked.mp4");
-                    if baked_mp4.is_file() {
-                        info!(
-                            device = %device,
-                            baked = %baked_mp4.display(),
-                            "Playing baked low-RAM video instead of Chromium web scene"
-                        );
-                        return self
-                            .play_video_on_monitor(device, baked_mp4, assignment.config.clone())
-                            .map_err(|error| {
-                                wallpaper_core::monitors::StartError::Failed(error.to_string())
-                            });
-                    }
-                    // Option B: Auto-convert DesktopHut 2.5D WebGL bundles to NativeScenePlayer
-                    // (OpenGL 3.3, ~60-90 MB RAM, zero Chromium processes).
-                    if wallpaper_core::scene_pkg::is_desktophut_web_bundle(dir) {
-                        match wallpaper_core::scene_pkg::convert_desktophut_to_native_scene(dir) {
-                            Ok(_) => {
+                    match settings.web_render_mode {
+                        wallpaper_core::WebRenderMode::BakedVideo => {
+                            let baked_mp4 = dir.join("rw_baked.mp4");
+                            if baked_mp4.is_file() {
                                 info!(
                                     device = %device,
-                                    scene_dir = %dir.display(),
-                                    "Converted DesktopHut web bundle to native OpenGL 3.3 scene (low RAM)"
+                                    baked = %baked_mp4.display(),
+                                    "Playing baked low-RAM video (Option A)"
                                 );
-                                match self.play_scene_on_monitor(device, dir, &assignment.config) {
-                                    Ok(()) => return Ok(()),
+                                return self
+                                    .play_video_on_monitor(
+                                        device,
+                                        baked_mp4,
+                                        assignment.config.clone(),
+                                    )
+                                    .map_err(|error| {
+                                        wallpaper_core::monitors::StartError::Failed(
+                                            error.to_string(),
+                                        )
+                                    });
+                            }
+                            warn!(
+                                device = %device,
+                                scene_dir = %dir.display(),
+                                "Option A (Baked Video) selected, but rw_baked.mp4 has not been baked yet; playing in browser"
+                            );
+                        }
+                        wallpaper_core::WebRenderMode::NativeScene => {
+                            if wallpaper_core::scene_pkg::is_desktophut_web_bundle(dir) {
+                                match wallpaper_core::scene_pkg::convert_desktophut_to_native_scene(
+                                    dir,
+                                ) {
+                                    Ok(_) => {
+                                        info!(
+                                            device = %device,
+                                            scene_dir = %dir.display(),
+                                            "Playing converted native OpenGL 3.3 scene (Option B)"
+                                        );
+                                        match self.play_scene_on_monitor(
+                                            device,
+                                            dir,
+                                            &assignment.config,
+                                        ) {
+                                            Ok(()) => return Ok(()),
+                                            Err(err) => {
+                                                warn!(
+                                                    device = %device,
+                                                    %err,
+                                                    "Native scene playback failed; falling back to web player"
+                                                );
+                                            }
+                                        }
+                                    }
                                     Err(err) => {
                                         warn!(
                                             device = %device,
                                             %err,
-                                            "Native scene playback failed; falling back to web player"
+                                            "Could not convert DesktopHut bundle; falling back to web player"
                                         );
                                     }
                                 }
-                            }
-                            Err(err) => {
+                            } else {
                                 warn!(
                                     device = %device,
-                                    %err,
-                                    "Could not convert DesktopHut bundle; falling back to web player"
+                                    scene_dir = %dir.display(),
+                                    "Option B (Native OpenGL) selected, but this web bundle is not a DesktopHut 2.5D format; playing in browser"
                                 );
                             }
                         }
+                        wallpaper_core::WebRenderMode::Browser => {}
                     }
                 }
             }

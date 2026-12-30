@@ -871,10 +871,24 @@ fn find_tex_entry<'a>(entries: &'a [PkgEntry<'a>], tex_ref: &str) -> Option<&'a 
     None
 }
 
+/// Per-wallpaper playback mode for HTML/WebGL web wallpapers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebRenderMode {
+    /// Play the original interactive HTML/WebGL wallpaper in Chromium kiosk (no conversion).
+    #[default]
+    Browser,
+    /// Option B: Convert DesktopHut-style 2.5D WebGL bundles into a native OpenGL 3.3 scene.
+    NativeScene,
+    /// Option A: Bake any web wallpaper into a looping H.264 `rw_baked.mp4` played via MPV.
+    BakedVideo,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SceneUserSettings {
     pub use_browser_fallback: bool,
+    pub web_render_mode: WebRenderMode,
     pub hour_format_12h: bool,
     pub effect_speed: f32,
     pub effect_intensity: f32,
@@ -893,6 +907,7 @@ impl Default for SceneUserSettings {
     fn default() -> Self {
         Self {
             use_browser_fallback: false,
+            web_render_mode: WebRenderMode::Browser,
             hour_format_12h: false,
             effect_speed: 1.0,
             effect_intensity: 1.0,
