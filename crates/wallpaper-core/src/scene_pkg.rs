@@ -2558,64 +2558,90 @@ pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePk
         effects: Vec::new(),
     }];
 
-    // Recreate detected DesktopHut built-in clock & date natively in OpenGL 3.3.
+    // Recreate detected DesktopHut built-in clock & date natively in OpenGL 3.3,
+    // matching engine.js's exact layout (origin is box CENTER in NativeScenePlayer).
     if features.has_clock {
         let wf = w as f32;
         let hf = h as f32;
-        let (cx, cy, halign) = match features.clock_pos.as_str() {
-            "topleft" => (wf * 0.06, hf * 0.80, "left"),
-            "left" => (wf * 0.06, hf * 0.16, "left"),
-            "right" => (wf * 0.94, hf * 0.16, "right"),
-            "center" => (wf * 0.50, hf * 0.50, "center"),
-            _ => (wf * 0.50, hf * 0.80, "center"),
+        let box_w = wf * 0.45;
+        let ts = wf.mul_add(0.0, (hf * 0.20).min(wf * 0.13)) * features.clock_size;
+        let ds = ts * 0.17;
+        // NativeScenePlayer scales pointsize by 1.45 when rasterizing text bitmaps.
+        let time_pt = (ts / 1.45).clamp(40.0, 200.0);
+        let date_pt = (ds / 1.45).clamp(14.0, 42.0);
+
+        let (cx, time_y, date_y, halign) = match features.clock_pos.as_str() {
+            "topleft" => {
+                let date_y = hf * 0.89;
+                let time_y = date_y - ts * 0.72;
+                (wf * 0.06 + box_w * 0.5, time_y, date_y, "left")
+            }
+            "left" => {
+                let time_y = hf * 0.16;
+                let date_y = time_y + ts * 0.72;
+                (wf * 0.06 + box_w * 0.5, time_y, date_y, "left")
+            }
+            "right" => {
+                let time_y = hf * 0.16;
+                let date_y = time_y + ts * 0.72;
+                (wf * 0.94 - box_w * 0.5, time_y, date_y, "right")
+            }
+            "center" => {
+                let time_y = hf * 0.48;
+                let date_y = time_y + ts * 0.72;
+                (wf * 0.50, time_y, date_y, "center")
+            }
+            _ => {
+                let date_y = hf * 0.89;
+                let time_y = date_y - ts * 0.72;
+                (wf * 0.50, time_y, date_y, "center")
+            }
         };
-        let time_pt = (hf * 0.11 * features.clock_size).clamp(48.0, 220.0);
-        let date_pt = (time_pt * 0.22).clamp(16.0, 44.0);
         let binding = if features.has_seconds {
             "time_hhmmss"
         } else {
             "time_hhmm"
         };
-        objects.push(CompiledObject {
-            id: 2,
-            parent: None,
-            kind: "text".to_string(),
-            name: "Native Clock".to_string(),
-            visible: true,
-            origin: [cx, cy, 0.0],
-            size: Some([wf * 0.45, time_pt * 1.4]),
-            scale: [1.0, 1.0, 1.0],
-            angles: [0.0, 0.0, 0.0],
-            alpha: 0.92,
-            color: [0.95, 0.96, 1.0],
-            blending: "normal".to_string(),
-            texture: None,
-            texture_size: None,
-            font_family: None,
-            pointsize: time_pt,
-            horizontalalign: halign.to_string(),
-            verticalalign: "center".to_string(),
-            padding: [0.0, 0.0],
-            spacing: [0.0, 0.0],
-            text_value: Some("00:00".to_string()),
-            text_script: None,
-            text_script_props: Value::Object(serde_json::Map::new()),
-            text_binding: Some(binding.to_string()),
-            effects: Vec::new(),
-        });
         if features.has_date {
+            objects.push(CompiledObject {
+                id: 2,
+                parent: None,
+                kind: "text".to_string(),
+                name: "Native Weekday".to_string(),
+                visible: true,
+                origin: [cx, date_y + ds * 1.25, 0.0],
+                size: Some([box_w, ds * 1.8]),
+                scale: [1.0, 1.0, 1.0],
+                angles: [0.0, 0.0, 0.0],
+                alpha: 0.72,
+                color: [0.90, 0.93, 1.0],
+                blending: "normal".to_string(),
+                texture: None,
+                texture_size: None,
+                font_family: None,
+                pointsize: date_pt * 0.88,
+                horizontalalign: halign.to_string(),
+                verticalalign: "center".to_string(),
+                padding: [0.0, 0.0],
+                spacing: [0.0, 0.0],
+                text_value: Some("DAY".to_string()),
+                text_script: None,
+                text_script_props: Value::Object(serde_json::Map::new()),
+                text_binding: Some("weekday".to_string()),
+                effects: Vec::new(),
+            });
             objects.push(CompiledObject {
                 id: 3,
                 parent: None,
                 kind: "text".to_string(),
                 name: "Native Date".to_string(),
                 visible: true,
-                origin: [cx, cy + time_pt * 0.65, 0.0],
-                size: Some([wf * 0.45, date_pt * 1.6]),
+                origin: [cx, date_y, 0.0],
+                size: Some([box_w, ds * 1.8]),
                 scale: [1.0, 1.0, 1.0],
                 angles: [0.0, 0.0, 0.0],
-                alpha: 0.78,
-                color: [0.90, 0.92, 0.98],
+                alpha: 0.82,
+                color: [0.94, 0.96, 1.0],
                 blending: "normal".to_string(),
                 texture: None,
                 texture_size: None,
@@ -2631,34 +2657,34 @@ pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePk
                 text_binding: Some("date".to_string()),
                 effects: Vec::new(),
             });
-            objects.push(CompiledObject {
-                id: 4,
-                parent: None,
-                kind: "text".to_string(),
-                name: "Native Weekday".to_string(),
-                visible: true,
-                origin: [cx, cy + time_pt * 0.65 + date_pt * 1.25, 0.0],
-                size: Some([wf * 0.45, date_pt * 1.4]),
-                scale: [1.0, 1.0, 1.0],
-                angles: [0.0, 0.0, 0.0],
-                alpha: 0.72,
-                color: [0.85, 0.88, 0.96],
-                blending: "normal".to_string(),
-                texture: None,
-                texture_size: None,
-                font_family: None,
-                pointsize: date_pt * 0.85,
-                horizontalalign: halign.to_string(),
-                verticalalign: "center".to_string(),
-                padding: [0.0, 0.0],
-                spacing: [0.0, 0.0],
-                text_value: Some("DAY".to_string()),
-                text_script: None,
-                text_script_props: Value::Object(serde_json::Map::new()),
-                text_binding: Some("weekday".to_string()),
-                effects: Vec::new(),
-            });
         }
+        objects.push(CompiledObject {
+            id: 4,
+            parent: None,
+            kind: "text".to_string(),
+            name: "Native Clock".to_string(),
+            visible: true,
+            origin: [cx, time_y, 0.0],
+            size: Some([box_w, ts * 1.35]),
+            scale: [1.0, 1.0, 1.0],
+            angles: [0.0, 0.0, 0.0],
+            alpha: 0.95,
+            color: [0.98, 0.98, 1.0],
+            blending: "normal".to_string(),
+            texture: None,
+            texture_size: None,
+            font_family: None,
+            pointsize: time_pt,
+            horizontalalign: halign.to_string(),
+            verticalalign: "center".to_string(),
+            padding: [0.0, 0.0],
+            spacing: [0.0, 0.0],
+            text_value: Some("00:00".to_string()),
+            text_script: None,
+            text_script_props: Value::Object(serde_json::Map::new()),
+            text_binding: Some(binding.to_string()),
+            effects: Vec::new(),
+        });
     }
 
     let bundle = CompiledSceneBundle {
@@ -2988,9 +3014,9 @@ mod tests {
         assert!(parsed.parallax);
         assert!(parsed.has_clock);
         assert_eq!(parsed.objects.len(), 4);
-        assert_eq!(parsed.objects[1].text_binding.as_deref(), Some("time_hhmm"));
+        assert_eq!(parsed.objects[1].text_binding.as_deref(), Some("weekday"));
         assert_eq!(parsed.objects[2].text_binding.as_deref(), Some("date"));
-        assert_eq!(parsed.objects[3].text_binding.as_deref(), Some("weekday"));
+        assert_eq!(parsed.objects[3].text_binding.as_deref(), Some("time_hhmm"));
         let _ = fs::remove_dir_all(&tmp);
     }
 }
