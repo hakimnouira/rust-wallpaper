@@ -2388,11 +2388,11 @@ pub fn is_desktophut_web_bundle(dir: &Path) -> bool {
         && dir.join("wallpaper.js").is_file()
 }
 
-/// Converts a DesktopHut-style WebGL bundle into a native `scene_meta.json` + extracted
+/// Converts a DesktopHut-style WebGL bundle into a native `scene_bundle.json` + extracted
 /// full-resolution artwork texture inside `dir` so `NativeScenePlayer` can render it
 /// directly in OpenGL 3.3 (~60-90 MB RAM instead of ~370-445 MB Chromium).
 pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePkgError> {
-    let meta_path = dir.join("scene_meta.json");
+    let meta_path = dir.join("scene_bundle.json");
     if meta_path.is_file() {
         return Ok(meta_path);
     }
