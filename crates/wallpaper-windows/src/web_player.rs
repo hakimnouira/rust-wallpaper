@@ -557,6 +557,7 @@ impl WebPlayer {
             // Find top-level Chrome_WidgetWin_1 HWND belonging to any process in the Job Object (or spawned PID)
             let found = find_chromium_hwnd(pid, stored_job, Duration::from_secs(8));
             let hwnd_opt = if let Some(chwnd) = found {
+                crate::fullscreen::register_ignored_wallpaper_hwnd(chwnd.0 as isize);
                 unsafe {
                     let style = GetWindowLongPtrW(chwnd, GWL_STYLE) as u32;
                     let child_style =
@@ -653,6 +654,10 @@ impl WebPlayer {
     /// Terminates the web player process and cleans up temporary user data.
     pub fn stop(&mut self) -> Result<(), WebPlayerError> {
         remove_web_player_paused(&self.player_id);
+        #[cfg(windows)]
+        if let Some(hwnd_raw) = self.child_hwnd.take() {
+            crate::fullscreen::unregister_ignored_wallpaper_hwnd(hwnd_raw);
+        }
         #[cfg(windows)]
         if let Some(job_raw) = self.job_handle.take() {
             // Closing the Job Object triggers JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE across the whole Chromium tree.

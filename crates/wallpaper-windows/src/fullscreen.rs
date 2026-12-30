@@ -68,6 +68,41 @@ pub struct FullscreenProbe {
 /// Maximum number of covering windows remembered at once.
 const MAX_TRACKED: usize = 16;
 
+static IGNORED_WALLPAPER_HWNDS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<isize>>,
+> = std::sync::OnceLock::new();
+
+fn ignored_hwnds() -> &'static std::sync::Mutex<std::collections::HashSet<isize>> {
+    IGNORED_WALLPAPER_HWNDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Registers an embedded wallpaper HWND (such as a kiosk `WebPlayer` window) so fullscreen
+/// detection never mistakes RustWallpaper's own wallpaper surface for a fullscreen app.
+pub fn register_ignored_wallpaper_hwnd(hwnd: isize) {
+    if hwnd != 0 {
+        if let Ok(mut set) = ignored_hwnds().lock() {
+            set.insert(hwnd);
+        }
+    }
+}
+
+/// Removes a previously registered wallpaper HWND when its player stops.
+pub fn unregister_ignored_wallpaper_hwnd(hwnd: isize) {
+    if hwnd != 0 {
+        if let Ok(mut set) = ignored_hwnds().lock() {
+            set.remove(&hwnd);
+        }
+    }
+}
+
+fn is_ignored_wallpaper_hwnd(hwnd: isize) -> bool {
+    hwnd != 0
+        && ignored_hwnds()
+            .lock()
+            .ok()
+            .is_some_and(|set| set.contains(&hwnd))
+}
+
 #[cfg(windows)]
 pub use platform::FullscreenTracker;
 
@@ -113,7 +148,7 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect,
         GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-        PostThreadMessageW, GWL_STYLE, MSG, WM_QUIT, WS_CAPTION, WS_THICKFRAME,
+        PostThreadMessageW, GWL_STYLE, MSG, WM_QUIT, WS_CAPTION, WS_CHILD, WS_THICKFRAME,
     };
 
     // Minimal dwmapi binding for `DWMWA_CLOAKED` (matches `SHQueryUserNotificationState` below).
@@ -332,11 +367,17 @@ mod platform {
     /// (gone, hidden or minimized).
     unsafe fn inspect(hwnd: HWND, exclusive_hint: bool) -> Option<Inspected> {
         if hwnd == HWND::default()
+            || is_ignored_wallpaper_hwnd(hwnd.0 as isize)
             || !IsWindow(hwnd).as_bool()
             || !IsWindowVisible(hwnd).as_bool()
             || IsIconic(hwnd).as_bool()
             || is_window_cloaked(hwnd)
         {
+            return None;
+        }
+
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if (style & WS_CHILD.0) != 0 {
             return None;
         }
 
@@ -370,7 +411,6 @@ mod platform {
             .unwrap_or(mi.szDevice.len());
         let device = String::from_utf16_lossy(&mi.szDevice[..name_len]);
 
-        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
         let has_thick_frame = (style & WS_THICKFRAME.0) == WS_THICKFRAME.0;
         let process = process_name(hwnd);
@@ -539,5 +579,15 @@ mod tests {
                 assert!(o.kind > ForegroundKind::None);
             }
         }
+    }
+
+    #[test]
+    fn ignored_wallpaper_hwnd_registry_tracks_and_clears() {
+        let fake_hwnd = 0x1234_5678_isize;
+        assert!(!is_ignored_wallpaper_hwnd(fake_hwnd));
+        register_ignored_wallpaper_hwnd(fake_hwnd);
+        assert!(is_ignored_wallpaper_hwnd(fake_hwnd));
+        unregister_ignored_wallpaper_hwnd(fake_hwnd);
+        assert!(!is_ignored_wallpaper_hwnd(fake_hwnd));
     }
 }
