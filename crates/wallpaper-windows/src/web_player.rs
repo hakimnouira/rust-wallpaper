@@ -281,7 +281,11 @@ window.clearTimeout=function(h){
 window.___rwSetPerf=function(maxFps,renderScale){
   var nextFps=Number(maxFps)>0?Math.max(1,Math.round(Number(maxFps))):0;
   var nextScale=Number(renderScale)>0?Math.max(0.5,Math.min(1,Number(renderScale))):1;
+  var fpsChanged=nextFps!==perf.maxFps;
   perf.maxFps=nextFps;
+  if(fpsChanged&&window.wallpaperPropertyListener&&typeof window.wallpaperPropertyListener.applyUserProperties==='function'){
+    try{window.wallpaperPropertyListener.applyUserProperties({fps:{value:nextFps>0?nextFps:60}});}catch(_){}
+  }
   if(Math.abs(nextScale-perf.renderScale)>0.02){
     perf.renderScale=nextScale;
     try{window.dispatchEvent(new Event('resize'));}catch(_){}

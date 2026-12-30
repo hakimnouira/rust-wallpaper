@@ -29,6 +29,10 @@ fn fullscreen_label(mode: FullscreenPauseMode) -> &'static str {
 
 impl DesktopApp {
     pub(super) fn render_settings(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        egui::ScrollArea::vertical()
+            .id_salt("settings_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
         ui.heading(self.i18n.t("settings.heading"));
         ui.add_space(8.0);
 
@@ -1853,5 +1857,6 @@ impl DesktopApp {
         ui.small("High-performance live wallpaper engine for Windows. GPU accelerated video decoding ensures fluid playback with near-zero CPU and battery usage.");
         ui.add_space(4.0);
         ui.small("Browser extension management moved to the 'Extension' page in the sidebar.");
+        });
     }
 }
