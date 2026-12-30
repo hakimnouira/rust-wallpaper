@@ -2126,6 +2126,12 @@ impl wallpaper_core::monitors::WallpaperHost for WallpaperManager {
             if let Some(scene_dir) = assignment.video_path.parent() {
                 let settings = wallpaper_core::SceneUserSettings::load_from_scene_dir(scene_dir);
                 if !settings.use_browser_fallback {
+                    // Refresh stale DesktopHut scene_bundle.json if clock/date layers were added later.
+                    if wallpaper_core::scene_pkg::is_desktophut_web_bundle(scene_dir) {
+                        let _ = wallpaper_core::scene_pkg::convert_desktophut_to_native_scene(
+                            scene_dir,
+                        );
+                    }
                     match self.play_scene_on_monitor(device, scene_dir, &assignment.config) {
                         Ok(()) => return Ok(()),
                         Err(err) => {
