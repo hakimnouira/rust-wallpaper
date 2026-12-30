@@ -87,6 +87,7 @@ impl DesktopApp {
             });
             if let Some(code) = chosen_code {
                 if self.i18n.set_language(&code) {
+                    configure_fonts(ui.ctx(), &code);
                     self.save_prefs();
                     self.notice = format!("Language switched to {code}.");
                 }

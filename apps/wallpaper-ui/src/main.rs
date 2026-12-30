@@ -243,8 +243,8 @@ mod desktop {
         last_accessed_frame: u64,
     }
 
-    const MAX_TEXTURE_CACHE_BYTES: usize = 32 * 1024 * 1024; // 32 MB
-    const TARGET_TEXTURE_CACHE_BYTES: usize = 24 * 1024 * 1024; // 24 MB low watermark
+    const MAX_TEXTURE_CACHE_BYTES: usize = 16 * 1024 * 1024; // 16 MB
+    const TARGET_TEXTURE_CACHE_BYTES: usize = 12 * 1024 * 1024; // 12 MB low watermark
 
     pub(crate) fn compact_wallpaper_title(raw: &str, max_chars: usize) -> String {
         let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2766,15 +2766,19 @@ mod desktop {
         tx
     }
 
-    fn configure_fonts(ctx: &egui::Context) {
+    fn configure_fonts(ctx: &egui::Context, language: &str) {
         let mut fonts = egui::FontDefinitions::default();
-        // Load Windows UI font (Latin + Arabic) plus CJK fallback fonts for Chinese & Japanese.
-        let font_candidates = [
-            ("segoeui", "C:\\Windows\\Fonts\\segoeui.ttf"),
-            ("msyh", "C:\\Windows\\Fonts\\msyh.ttc"),
-            ("yugothic", "C:\\Windows\\Fonts\\YuGothR.ttc"),
-            ("simhei", "C:\\Windows\\Fonts\\simhei.ttf"),
-        ];
+        // Always load Segoe UI (Latin + Arabic, ~1 MB); lazy-load heavy CJK fonts
+        // (~10-20 MB each) only when the active UI language requires them.
+        let lang = language.to_ascii_lowercase();
+        let mut font_candidates: Vec<(&str, &str)> =
+            vec![("segoeui", "C:\\Windows\\Fonts\\segoeui.ttf")];
+        if lang.starts_with("zh") {
+            font_candidates.push(("msyh", "C:\\Windows\\Fonts\\msyh.ttc"));
+            font_candidates.push(("simhei", "C:\\Windows\\Fonts\\simhei.ttf"));
+        } else if lang.starts_with("ja") {
+            font_candidates.push(("yugothic", "C:\\Windows\\Fonts\\YuGothR.ttc"));
+        }
 
         for (name, path) in font_candidates {
             if let Ok(font_data) = std::fs::read(path) {
@@ -2857,7 +2861,7 @@ mod desktop {
             "Rust Wallpaper",
             options,
             Box::new(move |cc| {
-                configure_fonts(&cc.egui_ctx);
+                configure_fonts(&cc.egui_ctx, &prefs.language);
                 theme.apply(&cc.egui_ctx);
                 let tray_shutdown_flag = shutdown_flag.clone();
                 let tray_quit_flag = shutdown_flag.clone();

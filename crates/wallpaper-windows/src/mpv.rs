@@ -765,13 +765,14 @@ impl MpvPlayer {
             }
         }
 
-        // Per-player MPV video demuxer cache budget (not total player working-set RAM)
+        // Per-player MPV video demuxer cache budget (not total player working-set RAM).
+        // Looping wallpapers rarely seek backward, so cap the reverse buffer at 2..=8 MB.
         if let Some(cache_mb) = launch_cfg.config.ram_budget_mb {
             if cache_mb > 0 {
                 cmd_args.push(format!("--demuxer-max-bytes={cache_mb}M"));
                 cmd_args.push(format!(
                     "--demuxer-max-back-bytes={}M",
-                    (cache_mb / 2).max(4)
+                    (cache_mb / 8).clamp(2, 8)
                 ));
             }
         }
@@ -1431,7 +1432,7 @@ impl MpvPlayer {
         let back_bytes = if cache_mb == 0 {
             "256K".to_string()
         } else {
-            format!("{}M", (cache_mb / 2).max(2))
+            format!("{}M", (cache_mb / 8).clamp(2, 8))
         };
         self.send_command(&[
             serde_json::json!("set_property"),
