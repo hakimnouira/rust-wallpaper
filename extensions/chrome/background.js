@@ -778,11 +778,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           page_url: message.page_url || "",
           title: message.title || "Icon Pack",
         };
-        const { ok, status, data } = await postLocalJsonWithRetry(
+        const { ok, status, needsPairing, data } = await postLocalJsonWithRetry(
           "/api/icon-pack",
           payload,
           120000
         );
+        if (needsPairing) {
+          await notifyPairingRequired(tabId);
+          sendResponse({
+            success: false,
+            needsPairing: true,
+            error: "Extension is not paired. Open the popup and enter a pairing code.",
+          });
+          return;
+        }
         if (!ok || !data || data.success === false) {
           const errMsg = (data && (data.message || data.error)) || `Server responded with ${status}`;
           if (showToast) {
@@ -1005,6 +1014,27 @@ async function notifyIconPackImported(resData, fallbackName) {
   } catch (_) {}
 }
 
+async function notifyPairingRequired(tabId = null) {
+  notifyUser(
+    "RustWallpaper Pairing Required",
+    "Click the RustWallpaper extension icon and enter a pairing code from Desktop -> Extension."
+  );
+  try {
+    let targetTabId = tabId;
+    if (typeof targetTabId !== "number") {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      targetTabId = activeTab && typeof activeTab.id === "number" ? activeTab.id : null;
+    }
+    if (typeof targetTabId === "number") {
+      await sendToastToTab(
+        targetTabId,
+        "Pair RustWallpaper extension in popup first.",
+        "error"
+      );
+    }
+  } catch (_) {}
+}
+
 async function tryImportLocalIconPack(item, downloadId, deleteAfterImport) {
   const iconPayload = {
     path: item.filename,
@@ -1014,11 +1044,15 @@ async function tryImportLocalIconPack(item, downloadId, deleteAfterImport) {
     only_if_icon_pack: true,
   };
 
-  const { ok, data: resData } = await postLocalJsonWithRetry(
+  const { ok, needsPairing, data: resData } = await postLocalJsonWithRetry(
     "/api/icon-pack/import-local",
     iconPayload,
     120000
   );
+  if (needsPairing) {
+    await notifyPairingRequired();
+    return { imported: false, ignored: false, needsPairing: true };
+  }
   if (resData && resData.ignored) {
     return { imported: false, ignored: true };
   }
@@ -1134,11 +1168,17 @@ async function handleCompletedDownload(downloadId) {
         only_if_wallpaper_zip: isZip && !initiatedMeta,
       };
 
-      const { ok, data: resData } = await postLocalJsonWithRetry(
+      const { ok, needsPairing, data: resData } = await postLocalJsonWithRetry(
         "/api/import-local",
         payload,
         120000
       );
+
+      if (needsPairing) {
+        const toastTabId = initiatedMeta && initiatedMeta.tabId ? initiatedMeta.tabId : null;
+        await notifyPairingRequired(toastTabId);
+        return;
+      }
 
       if (resData && resData.ignored) {
         if (autoImportIconPacks && ICON_PACK_ARCHIVE_RE.test(item.filename)) {

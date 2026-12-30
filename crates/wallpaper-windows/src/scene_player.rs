@@ -25,7 +25,9 @@ use wallpaper_core::{
     CompiledEffect, CompiledObject, CompiledParticle, CompiledSceneBundle, SceneUserSettings,
 };
 use windows::core::{s, PCSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, ScreenToClient, HDC};
 use windows::Win32::Graphics::OpenGL::{
     wglCreateContext, wglDeleteContext, wglGetProcAddress, wglMakeCurrent, ChoosePixelFormat,
@@ -87,12 +89,8 @@ impl HighResFramePacer {
                     is_high_res: true,
                 };
             }
-            let std_t = CreateWaitableTimerExW(
-                core::ptr::null(),
-                core::ptr::null(),
-                0,
-                TIMER_ALL_ACCESS,
-            );
+            let std_t =
+                CreateWaitableTimerExW(core::ptr::null(), core::ptr::null(), 0, TIMER_ALL_ACCESS);
             Self {
                 timer: std_t,
                 is_high_res: false,
@@ -108,8 +106,14 @@ impl HighResFramePacer {
         let due_100ns = -((rem.as_nanos() / 100).max(1) as i64);
         let timeout_ms = rem.as_millis().saturating_add(50).min(u32::MAX as u128) as u32;
         unsafe {
-            if SetWaitableTimer(self.timer, &due_100ns, 0, core::ptr::null(), core::ptr::null(), 0)
-                == 0
+            if SetWaitableTimer(
+                self.timer,
+                &due_100ns,
+                0,
+                core::ptr::null(),
+                core::ptr::null(),
+                0,
+            ) == 0
             {
                 return false;
             }

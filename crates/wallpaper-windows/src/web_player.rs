@@ -134,7 +134,7 @@ pub(crate) fn resolve_web_url(source: &str) -> String {
     }
 
     let norm = trimmed.replace('\\', "/");
-    for folder in ["scenes", "streams", "widgets"] {
+    for folder in ["scenes", "streams", "widgets", "downloads"] {
         let marker = format!("RustWallpaper/{folder}/");
         if let Some(pos) = norm.find(&marker) {
             let rel = &norm[pos + marker.len()..];
@@ -183,17 +183,28 @@ fn seed_kiosk_profile(data_dir: &Path) {
     let _ = std::fs::write(default_dir.join("Preferences"), preferences);
 }
 
-/// Deterministic pause/resume shim injected into local `/web/` wallpaper pages.
+/// Deterministic pause/resume & GPU throttling shim injected into local `/web/` wallpaper pages.
 ///
 /// Mirrors Wallpaper Engine's `___STAHP` design: monkey-patches `requestAnimationFrame`,
-/// `setInterval`, `setTimeout`, and `AudioContext` (via `WeakRef`), pauses CSS animations and
-/// `<video>`/`<audio>` tags, and polls `/web/__rw_pause_poll.js` via a self-removing `<script>`
-/// tag so `connect-src 'none'` CSP stays completely intact.
+/// `setInterval`, `setTimeout`, `AudioContext` (via `WeakRef`), and `devicePixelRatio`,
+/// pauses CSS animations and `<video>`/`<audio>` tags, throttles FPS & resolution scale to cut GPU
+/// load, and polls `/web/__rw_pause_poll.js` via a self-removing `<script>` tag so `connect-src 'none'`
+/// CSP stays completely intact.
 pub const WEB_PAUSE_SHIM_JS: &str = r#"(function(){
 if(window.___RW_STAHP){return;}
 window.___RW_STAHP=true;
 var state={isPaused:false},pending={raf:[],int:[],tim:[]},maxQueue=1000;
 var pausedCSS=[],pausedMedia=[],allAudioCtx=[],pausedAudioCtx=[];
+var nativeDpr=Number(window.devicePixelRatio)||1;
+var perf={maxFps:0,renderScale:1,lastRafTs:0,activeFrameTs:0};
+try{
+  Object.defineProperty(window,'devicePixelRatio',{
+    configurable:true,
+    get:function(){
+      return perf.renderScale<0.99?Math.max(0.5,nativeDpr*perf.renderScale):nativeDpr;
+    }
+  });
+}catch(_){}
 function resetPending(){pending={raf:[],int:[],tim:[]};}
 document.addEventListener('DOMContentLoaded',function(){
   try{
@@ -219,11 +230,34 @@ if(ATX){
   window.AudioContext.prototype=ATX.prototype;
 }
 window.requestAnimationFrame=function(fn){
-  if(!state.isPaused||typeof fn!=='function'){return RAF(fn);}
-  if(pending.raf.length<maxQueue){var e={h:{},fn:fn};pending.raf.push(e);return e.h;}
+  if(typeof fn!=='function'){return RAF(fn);}
+  if(state.isPaused){
+    if(pending.raf.length<maxQueue){var e={h:{},fn:fn};pending.raf.push(e);return e.h;}
+    return 0;
+  }
+  if(perf.maxFps>0){
+    var wrap={cancelled:false,frameId:0};
+    wrap.frameId=RAF(function step(ts){
+      if(wrap.cancelled){return;}
+      if(state.isPaused){
+        if(pending.raf.length<maxQueue){pending.raf.push({h:wrap,fn:fn});}
+        return;
+      }
+      var minMs=(1000/perf.maxFps)-1.5;
+      if(perf.lastRafTs&&ts!==perf.activeFrameTs&&(ts-perf.lastRafTs)<minMs){
+        wrap.frameId=RAF(step);
+        return;
+      }
+      perf.lastRafTs=ts;
+      perf.activeFrameTs=ts;
+      fn(ts);
+    });
+    return wrap;
+  }
+  return RAF(fn);
 };
 window.cancelAnimationFrame=function(h){
-  CRAF(h&&h.frameId!=null?h.frameId:h);
+  if(h&&typeof h==='object'){h.cancelled=true;CRAF(h.frameId||0);}else{CRAF(h);}
   pending.raf=pending.raf.filter(function(e){return e.h!==h;});
 };
 window.setInterval=function(fn,d){
@@ -243,6 +277,15 @@ window.setTimeout=function(fn,d){
 window.clearTimeout=function(h){
   CTIM(h&&h.timerId!=null?h.timerId:h);
   pending.tim=pending.tim.filter(function(e){return e.h!==h;});
+};
+window.___rwSetPerf=function(maxFps,renderScale){
+  var nextFps=Number(maxFps)>0?Math.max(1,Math.round(Number(maxFps))):0;
+  var nextScale=Number(renderScale)>0?Math.max(0.5,Math.min(1,Number(renderScale))):1;
+  perf.maxFps=nextFps;
+  if(Math.abs(nextScale-perf.renderScale)>0.02){
+    perf.renderScale=nextScale;
+    try{window.dispatchEvent(new Event('resize'));}catch(_){}
+  }
 };
 window.___rwSetPaused=function(p){
   p=!!p;
@@ -280,9 +323,9 @@ window.___rwSetPaused=function(p){
     pausedAudioCtx=[];
     state.isPaused=false;
     var old=pending;resetPending();
-    old.raf.forEach(function(e){e.h.frameId=RAF(e.fn);});
+    old.raf.forEach(function(e){e.h.frameId=window.requestAnimationFrame(e.fn);});
     old.int.forEach(function(e){e.h.timerId=window.setInterval(e.fn,e.d);});
-    old.tim.forEach(function(e){e.h.timerId=TIM(e.fn,e.d);});
+    old.tim.forEach(function(e){e.h.timerId=window.setTimeout(e.fn,e.d);});
   }
 };
 var rwId='';
@@ -300,37 +343,67 @@ INT(function(){
 })();
 "#;
 
-static WEB_PAUSE_STATES: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+#[derive(Debug, Clone, Copy)]
+struct WebPlayerControlState {
+    paused: bool,
+    max_fps: u32,
+    render_scale: f32,
+}
+
+impl Default for WebPlayerControlState {
+    fn default() -> Self {
+        Self {
+            paused: false,
+            max_fps: 0,
+            render_scale: 1.0,
+        }
+    }
+}
+
+static WEB_PLAYER_STATES: OnceLock<Mutex<HashMap<String, WebPlayerControlState>>> = OnceLock::new();
 static WEB_GLOBAL_PAUSED: AtomicBool = AtomicBool::new(false);
 
-fn pause_states() -> &'static Mutex<HashMap<String, bool>> {
-    WEB_PAUSE_STATES.get_or_init(|| Mutex::new(HashMap::new()))
+fn player_states() -> &'static Mutex<HashMap<String, WebPlayerControlState>> {
+    WEB_PLAYER_STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Updates the pause state for a specific web player ID (used by `/web/__rw_pause_poll.js`).
 pub fn set_web_player_paused(player_id: &str, paused: bool) {
-    if let Ok(mut map) = pause_states().lock() {
-        map.insert(player_id.to_string(), paused);
+    if let Ok(mut map) = player_states().lock() {
+        map.entry(player_id.to_string()).or_default().paused = paused;
     }
+}
+
+/// Updates the FPS cap (`None` = uncapped) and render scale (`0.5..=1.0`) for a web player ID.
+pub fn set_web_player_performance(player_id: &str, fps_cap: Option<u32>, render_scale: f32) {
+    if let Ok(mut map) = player_states().lock() {
+        let entry = map.entry(player_id.to_string()).or_default();
+        entry.max_fps = fps_cap.unwrap_or(0);
+        entry.render_scale = render_scale.clamp(0.5, 1.0);
+    }
+}
+
+/// Returns `(paused, max_fps, render_scale)` for `/web/__rw_pause_poll.js`.
+pub fn get_web_player_control_state(player_id: Option<&str>) -> (bool, u32, f32) {
+    let global_paused = WEB_GLOBAL_PAUSED.load(Ordering::Relaxed);
+    let Some(id) = player_id.filter(|s| !s.is_empty()) else {
+        return (global_paused, 0, 1.0);
+    };
+    let st = player_states()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(id).copied())
+        .unwrap_or_default();
+    (global_paused || st.paused, st.max_fps, st.render_scale)
 }
 
 /// Returns whether a web player should currently freeze its JS/RAF/CSS/media execution.
 pub fn is_web_player_paused(player_id: Option<&str>) -> bool {
-    if WEB_GLOBAL_PAUSED.load(Ordering::Relaxed) {
-        return true;
-    }
-    let Some(id) = player_id.filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    pause_states()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(id).copied())
-        .unwrap_or(false)
+    get_web_player_control_state(player_id).0
 }
 
 fn remove_web_player_paused(player_id: &str) {
-    if let Ok(mut map) = pause_states().lock() {
+    if let Ok(mut map) = player_states().lock() {
         map.remove(player_id);
     }
 }
@@ -423,7 +496,6 @@ impl WebPlayer {
             .arg("--disable-sync")
             .arg("--disable-background-networking")
             .arg("--disable-site-isolation-trials")
-            .arg("--disable-gpu-shader-disk-cache")
             .arg("--disable-back-forward-cache")
             .arg("--disable-extensions")
             .arg("--disable-pdf-extension")
@@ -538,6 +610,11 @@ impl WebPlayer {
 
     pub fn is_paused(&self) -> bool {
         self.is_paused.load(Ordering::SeqCst)
+    }
+
+    /// Updates FPS cap and render scale (`0.5..=1.0`) for this web wallpaper via the injected shim.
+    pub fn update_performance(&self, fps_cap: Option<u32>, render_scale: f32) {
+        set_web_player_performance(&self.player_id, fps_cap, render_scale);
     }
 
     /// Pauses web rendering by freezing JS/RAF/CSS/media via the pause shim and hiding the window.
@@ -772,6 +849,22 @@ mod tests {
             ),
             "http://127.0.0.1:24242/web/scenes/scene_1/index.html"
         );
+        assert_eq!(
+            resolve_web_url(
+                r"C:\Users\hakim\AppData\Local\RustWallpaper\downloads\zip_1\index.html"
+            ),
+            "http://127.0.0.1:24242/web/downloads/zip_1/index.html"
+        );
+    }
+
+    #[test]
+    fn web_player_performance_registry_clamps_and_stores_caps() {
+        let id = "unit_test_perf_player";
+        set_web_player_performance(id, Some(30), 0.75);
+        assert_eq!(get_web_player_control_state(Some(id)), (false, 30, 0.75));
+        set_web_player_performance(id, None, 0.2);
+        assert_eq!(get_web_player_control_state(Some(id)), (false, 0, 0.5));
+        remove_web_player_paused(id);
     }
 
     #[test]
@@ -816,7 +909,8 @@ mod tests {
 
         let no_head = b"<div>no head</div>";
         let prepended = String::from_utf8(inject_web_pause_shim(no_head)).unwrap();
-        assert!(prepended.starts_with("<script src=\"http://127.0.0.1:24242/web/__rw_pause.js\"></script>"));
+        assert!(prepended
+            .starts_with("<script src=\"http://127.0.0.1:24242/web/__rw_pause.js\"></script>"));
     }
 
     #[test]

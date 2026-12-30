@@ -49,8 +49,7 @@ mod platform {
         fmt_value: PdhFmtCounterValue,
     }
 
-    type FnPdhOpenQueryW =
-        unsafe extern "system" fn(PCWSTR, usize, *mut PdhHQuery) -> PdhStatus;
+    type FnPdhOpenQueryW = unsafe extern "system" fn(PCWSTR, usize, *mut PdhHQuery) -> PdhStatus;
     type FnPdhAddEnglishCounterW =
         unsafe extern "system" fn(PdhHQuery, PCWSTR, usize, *mut PdhHCounter) -> PdhStatus;
     type FnPdhCollectQueryData = unsafe extern "system" fn(PdhHQuery) -> PdhStatus;
@@ -84,18 +83,16 @@ mod platform {
             let open_query = std::mem::transmute::<*const c_void, FnPdhOpenQueryW>(load_sym(s!(
                 "PdhOpenQueryW"
             ))?);
-            let add_english_counter =
-                std::mem::transmute::<*const c_void, FnPdhAddEnglishCounterW>(load_sym(s!(
-                    "PdhAddEnglishCounterW"
-                ))?);
-            let collect_query_data =
-                std::mem::transmute::<*const c_void, FnPdhCollectQueryData>(load_sym(s!(
-                    "PdhCollectQueryData"
-                ))?);
-            let get_formatted_array =
-                std::mem::transmute::<*const c_void, FnPdhGetFormattedCounterArrayW>(load_sym(s!(
-                    "PdhGetFormattedCounterArrayW"
-                ))?);
+            let add_english_counter = std::mem::transmute::<*const c_void, FnPdhAddEnglishCounterW>(
+                load_sym(s!("PdhAddEnglishCounterW"))?,
+            );
+            let collect_query_data = std::mem::transmute::<*const c_void, FnPdhCollectQueryData>(
+                load_sym(s!("PdhCollectQueryData"))?,
+            );
+            let get_formatted_array = std::mem::transmute::<
+                *const c_void,
+                FnPdhGetFormattedCounterArrayW,
+            >(load_sym(s!("PdhGetFormattedCounterArrayW"))?);
             let close_query = std::mem::transmute::<*const c_void, FnPdhCloseQuery>(load_sym(s!(
                 "PdhCloseQuery"
             ))?);

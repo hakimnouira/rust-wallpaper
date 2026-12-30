@@ -289,7 +289,9 @@ pub fn compute_16_bands(samples: &[f32], sample_rate: u32) -> [f32; BANDS_16] {
 
 #[cfg(windows)]
 unsafe fn query_default_render_endpoint_id() -> Option<String> {
-    use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
     let enumerator: IMMDeviceEnumerator =
@@ -618,9 +620,7 @@ unsafe fn run_wasapi_session(
         }
 
         // Reconnect automatically if the user changes the default playback device (e.g. headset).
-        if !using_process_loopback
-            && last_endpoint_check.elapsed() >= Duration::from_secs(2)
-        {
+        if !using_process_loopback && last_endpoint_check.elapsed() >= Duration::from_secs(2) {
             last_endpoint_check = std::time::Instant::now();
             if query_default_render_endpoint_id() != initial_endpoint_id {
                 break;

@@ -1137,7 +1137,7 @@ impl WallpaperManager {
         }
     }
 
-    /// Live-updates FPS cap, scene render scale, and/or MPV demuxer cache on a single monitor.
+    /// Live-updates FPS cap, scene/web render scale, and/or MPV demuxer cache on a single monitor.
     pub fn apply_player_performance(
         &mut self,
         device: &str,
@@ -1148,6 +1148,12 @@ impl WallpaperManager {
         let clamped = render_scale.clamp(0.5, 1.0);
         if let Some(scene) = self.scene_players.get(device) {
             scene.update_performance(fps_cap, clamped);
+        }
+        if let Some(web) = self.web_players.get(device) {
+            // For Chromium WebGL kiosks without an explicit FPS cap under Low-GPU (`<= 0.75`)
+            // render scale, default to a 30 FPS cap to cut heavy fragment-shader GPU usage in half.
+            let effective_web_fps = fps_cap.or(if clamped <= 0.75 { Some(30) } else { None });
+            web.update_performance(effective_web_fps, clamped);
         }
         if let Some(player) = self.players.get_mut(device) {
             if player.launch_config().target_fps != fps_cap {

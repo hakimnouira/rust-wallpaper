@@ -641,6 +641,12 @@ document.addEventListener("DOMContentLoaded", async () => {
             iconPackFeedback.textContent = `Imported ${packName} (${count} icons)`;
             iconPackFeedback.className = "msg-feedback success";
           }
+        } else if (res && res.needsPairing) {
+          setPairingVisible(true, res.error || "Please pair the extension first.");
+          if (iconPackFeedback) {
+            iconPackFeedback.textContent = res.error || "Pairing required.";
+            iconPackFeedback.className = "msg-feedback error";
+          }
         } else if (res && res.daemonOffline) {
           setDaemonStatus(false);
           if (iconPackFeedback) {

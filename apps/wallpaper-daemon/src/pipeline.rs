@@ -114,12 +114,24 @@ impl ExtractionPipeline {
                         &thumbnail_dir,
                     );
                     for wallpaper in wallpapers {
+                        let source_path = Path::new(&wallpaper.metadata.source);
                         let thumb_missing = wallpaper
                             .metadata
                             .thumbnail_path
                             .as_ref()
                             .is_none_or(|path| !Path::new(path).exists());
-                        if thumb_missing || wallpaper.metadata.is_processing() {
+                        let upgrade_placeholder_web_thumb = wallpaper
+                            .metadata
+                            .thumbnail_path
+                            .as_ref()
+                            .is_some_and(|path| {
+                                crate::metadata::is_placeholder_gradient_thumbnail(Path::new(path))
+                                    && crate::metadata::has_web_preview_image(source_path)
+                            });
+                        if thumb_missing
+                            || upgrade_placeholder_web_thumb
+                            || wallpaper.metadata.is_processing()
+                        {
                             if let Err(error) = pipeline.submit(
                                 wallpaper.id,
                                 PathBuf::from(&wallpaper.metadata.source),

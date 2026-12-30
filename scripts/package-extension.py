@@ -65,9 +65,18 @@ def find_openssl() -> str:
     found = shutil.which("openssl")
     if found:
         return found
-    git_openssl = Path("C:/Program Files/Git/usr/bin/openssl.exe")
-    if git_openssl.is_file():
-        return str(git_openssl)
+    git_bin = shutil.which("git")
+    candidates = [
+        Path("C:/Program Files/Git/usr/bin/openssl.exe"),
+        Path("D:/Program Files/Git/usr/bin/openssl.exe"),
+    ]
+    if git_bin:
+        git_root = Path(git_bin).resolve().parents[1]
+        candidates.insert(0, git_root / "usr" / "bin" / "openssl.exe")
+        candidates.insert(1, git_root / "mingw64" / "bin" / "openssl.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
     raise SystemExit("openssl executable not found. Install openssl or ensure Git is in PATH.")
 
 

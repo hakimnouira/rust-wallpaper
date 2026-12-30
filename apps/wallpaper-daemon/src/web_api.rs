@@ -30,7 +30,7 @@ pub const PAIRING_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
 pub const REGISTER_NONCE_TTL: Duration = Duration::from_secs(300);
 const MAX_REGISTER_NONCES: usize = 64;
 
-const WEB_ASSET_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' http://127.0.0.1:24242; style-src 'unsafe-inline' http://127.0.0.1:24242; img-src data: blob: http://127.0.0.1:24242; media-src data: blob: http://127.0.0.1:24242; font-src data: http://127.0.0.1:24242; connect-src 'none'; form-action 'none';";
+const WEB_ASSET_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob: http://127.0.0.1:24242; worker-src blob: http://127.0.0.1:24242; style-src 'unsafe-inline' http://127.0.0.1:24242; img-src data: blob: http://127.0.0.1:24242; media-src data: blob: http://127.0.0.1:24242; font-src data: http://127.0.0.1:24242; connect-src 'none'; form-action 'none';";
 
 fn default_data_dir() -> PathBuf {
     let local_app_data = std::env::var_os("LOCALAPPDATA")
@@ -652,12 +652,14 @@ Connection: close\r\n\r\n",
                     None
                 }
             });
-            let paused = wallpaper_windows::is_web_player_paused(player_id);
-            let body = if paused {
-                "window.___rwSetPaused&&window.___rwSetPaused(true);"
-            } else {
-                "window.___rwSetPaused&&window.___rwSetPaused(false);"
-            };
+            let (paused, max_fps, render_scale) =
+                wallpaper_windows::web_player::get_web_player_control_state(player_id);
+            let body = format!(
+                "window.___rwSetPaused&&window.___rwSetPaused({});window.___rwSetPerf&&window.___rwSetPerf({},{:.2});",
+                if paused { "true" } else { "false" },
+                max_fps,
+                render_scale
+            );
             let header = format!(
                 "HTTP/1.1 200 OK\r\n\
 Content-Type: application/javascript; charset=utf-8\r\n\
@@ -690,7 +692,22 @@ Connection: close\r\n\r\n",
             .await?;
         }
         ("GET", p) if p.starts_with("/web/scenes/") => {
-            handle_scene_web_asset(&mut stream, &p["/web/scenes/".len()..], allowed_origin).await?;
+            handle_subdir_web_asset(
+                &mut stream,
+                "scenes",
+                &p["/web/scenes/".len()..],
+                allowed_origin,
+            )
+            .await?;
+        }
+        ("GET", p) if p.starts_with("/web/downloads/") => {
+            handle_subdir_web_asset(
+                &mut stream,
+                "downloads",
+                &p["/web/downloads/".len()..],
+                allowed_origin,
+            )
+            .await?;
         }
         ("POST", "/api/wallpaper") | ("POST", "/api/wallpaper/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
@@ -981,15 +998,22 @@ fn content_type_for_scene_asset(path: &Path) -> &'static str {
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
         Some("otf") => "font/otf",
         Some("ttf") => "font/ttf",
+        Some("woff") => "font/woff",
         Some("woff2") => "font/woff2",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
         _ => "application/octet-stream",
     }
 }
 
-async fn handle_scene_web_asset(
+async fn handle_subdir_web_asset(
     stream: &mut TcpStream,
+    subdir: &str,
     raw_rel: &str,
     allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -1007,11 +1031,11 @@ async fn handle_scene_web_asset(
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
     let file_path = local_app_data
         .join("RustWallpaper")
-        .join("scenes")
+        .join(subdir)
         .join(&rel_path);
 
-    let bytes = match tokio::fs::read(&file_path).await {
-        Ok(b) => wallpaper_windows::inject_web_pause_shim(&b),
+    let raw_bytes = match tokio::fs::read(&file_path).await {
+        Ok(b) => b,
         Err(_) => {
             let json = serde_json::json!({
                 "error": "Not Found",
@@ -1024,9 +1048,9 @@ async fn handle_scene_web_asset(
 
     let content_type = content_type_for_scene_asset(&file_path);
     let bytes = if content_type.starts_with("text/html") {
-        wallpaper_windows::inject_web_pause_shim(&bytes)
+        wallpaper_windows::inject_web_pause_shim(&raw_bytes)
     } else {
-        bytes
+        raw_bytes
     };
     let header = format!(
         "HTTP/1.1 200 OK\r\n\
@@ -2604,6 +2628,7 @@ async fn send_cors_preflight(
 Access-Control-Allow-Origin: {cors_origin}\r\n\
 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
 Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token, X-RustWallpaper-Register-Nonce\r\n\
+Access-Control-Allow-Private-Network: true\r\n\
 Access-Control-Max-Age: 86400\r\n\
 Vary: Origin\r\n\
 Content-Length: 0\r\n\
@@ -2655,6 +2680,7 @@ Content-Type: application/json; charset=utf-8\r\n\
 Access-Control-Allow-Origin: {cors_origin}\r\n\
 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
 Access-Control-Allow-Headers: Content-Type, Authorization, X-RustWallpaper-Token, X-RustWallpaper-Register-Nonce\r\n\
+Access-Control-Allow-Private-Network: true\r\n\
 Vary: Origin\r\n\
 {extra}\
 Content-Length: {}\r\n\

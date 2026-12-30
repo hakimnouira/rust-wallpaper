@@ -231,6 +231,9 @@
   }
 
   function failureLabel(response) {
+    if (response && response.needsPairing) {
+      return "Pair in Popup";
+    }
     if (response && response.downloaded) {
       return `${formatAppliedMedia(response.data)} · Not applied`;
     }

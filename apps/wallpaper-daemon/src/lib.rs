@@ -928,9 +928,9 @@ pub fn run_daemon_with_options(
                     },
                     _ => (est_total_gpu_bytes, "Estimated GPU VRAM budget exceeded"),
                 };
-                let gpu_over_budget = ext_perf
-                    .gpu_vram_budget_mb
-                    .is_some_and(|mb| wallpaper_windows::is_vram_over_budget(observed_gpu_bytes, mb));
+                let gpu_over_budget = ext_perf.gpu_vram_budget_mb.is_some_and(|mb| {
+                    wallpaper_windows::is_vram_over_budget(observed_gpu_bytes, mb)
+                });
 
                 let adaptive_enabled = runtime.runtime.playback_settings().adaptive_resource_mode;
                 if adaptive_enabled || gpu_over_budget || ram_over_budget {
@@ -1042,18 +1042,13 @@ pub fn run_daemon_with_options(
                         for ctrl in per_monitor_adaptive.values_mut() {
                             ctrl.reset();
                         }
-                        for dev in &known_monitors {
-                            let per_dev_cache = allocated_caches
-                                .iter()
-                                .find(|(d, _)| d == dev)
-                                .and_then(|(_, b)| *b);
-                            manager.apply_player_performance(
-                                dev,
-                                base_fps,
-                                base_scale,
-                                per_dev_cache,
-                            );
-                        }
+                    }
+                    for dev in &known_monitors {
+                        let per_dev_cache = allocated_caches
+                            .iter()
+                            .find(|(d, _)| d == dev)
+                            .and_then(|(_, b)| *b);
+                        manager.apply_player_performance(dev, base_fps, base_scale, per_dev_cache);
                     }
                     daemon_cache.adaptive_per_monitor.clear();
                     daemon_cache.adaptive_status = ipc_commands::AdaptiveStatusSnapshot {

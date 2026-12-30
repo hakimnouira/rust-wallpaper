@@ -176,6 +176,135 @@ pub fn parse_ffmpeg_output(
     (duration_secs, width, height, aspect_ratio, fps, codec)
 }
 
+fn sanitize_relative_preview(parent: &Path, raw_rel: &str) -> Option<PathBuf> {
+    let rel = Path::new(raw_rel.trim());
+    if rel.as_os_str().is_empty()
+        || rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    let candidate = parent.join(rel);
+    candidate.is_file().then_some(candidate)
+}
+
+/// Resolves a preview image file alongside a web/scene `index.html` bundle.
+///
+/// Checks `scene_meta.json`, `LivelyInfo.json`, `project.json`, and common preview filenames
+/// (`original-preview.*`, `preview.*`, `thumbnail.*`).
+pub fn find_web_preview_image(html_path: &Path) -> Option<PathBuf> {
+    let parent = html_path.parent()?;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(text) = std::fs::read_to_string(parent.join("scene_meta.json")) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(rel) = json.get("preview").and_then(|v| v.as_str()) {
+                if let Some(p) = sanitize_relative_preview(parent, rel) {
+                    candidates.push(p);
+                }
+            }
+        }
+    }
+
+    if let Ok(text) = std::fs::read_to_string(parent.join("LivelyInfo.json")) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            for key in ["Thumbnail", "thumbnail", "Preview", "preview"] {
+                if let Some(rel) = json.get(key).and_then(|v| v.as_str()) {
+                    if let Some(p) = sanitize_relative_preview(parent, rel) {
+                        candidates.push(p);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(text) = std::fs::read_to_string(parent.join("project.json")) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(rel) = json.get("preview").and_then(|v| v.as_str()) {
+                if let Some(p) = sanitize_relative_preview(parent, rel) {
+                    candidates.push(p);
+                }
+            }
+        }
+    }
+
+    for name in [
+        "original-preview.png",
+        "original-preview.jpg",
+        "original-preview.jpeg",
+        "original-preview.webp",
+        "preview.png",
+        "preview.jpg",
+        "preview.jpeg",
+        "preview.webp",
+        "preview.gif",
+        "thumbnail.png",
+        "thumbnail.jpg",
+        "thumbnail.jpeg",
+        "thumbnail.webp",
+        "thumbnail.gif",
+    ] {
+        let p = parent.join(name);
+        if p.is_file() {
+            candidates.push(p);
+        }
+    }
+
+    candidates.into_iter().find(|p| {
+        image::ImageReader::open(p)
+            .ok()
+            .and_then(|r| r.with_guessed_format().ok())
+            .and_then(|r| r.into_dimensions().ok())
+            .is_some_and(|(w, h)| w > 0 && h > 0)
+    })
+}
+
+/// Returns `true` when `html_path` is a web bundle (`html`/`htm`) that has a real preview image
+/// sitting next to it on disk.
+pub fn has_web_preview_image(html_path: &Path) -> bool {
+    let is_web = html_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    is_web && find_web_preview_image(html_path).is_some()
+}
+
+/// Returns `true` when `thumb_path` appears to be the synthetic 480x270 dark blue/purple
+/// fallback gradient previously generated for web bundles without `scene_meta.json`.
+pub fn is_placeholder_gradient_thumbnail(thumb_path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(thumb_path) else {
+        return false;
+    };
+    if meta.len() > 10 * 1024 {
+        return false;
+    }
+    let Ok(reader) = image::ImageReader::open(thumb_path).and_then(|r| r.with_guessed_format())
+    else {
+        return false;
+    };
+    let Ok(decoded) = reader.decode() else {
+        return false;
+    };
+    let rgb = decoded.to_rgb8();
+    if rgb.dimensions() != (480, 270) {
+        return false;
+    }
+    let approx = |actual: [u8; 3], expected: [u8; 3]| -> bool {
+        actual[0].abs_diff(expected[0]) <= 12
+            && actual[1].abs_diff(expected[1]) <= 12
+            && actual[2].abs_diff(expected[2]) <= 12
+    };
+    approx(rgb.get_pixel(0, 0).0, [18, 22, 36])
+        && approx(rgb.get_pixel(479, 0).0, [33, 22, 58])
+        && approx(rgb.get_pixel(0, 269).0, [18, 42, 48])
+        && approx(rgb.get_pixel(479, 269).0, [33, 42, 71])
+}
+
 /// Extracts metadata and generates a thumbnail frame for a video file.
 /// Never mutates the source file. Handles corrupt, empty, or unreadable files gracefully.
 pub fn extract_video_metadata_and_thumbnail(
@@ -228,25 +357,22 @@ pub fn extract_video_metadata_and_thumbnail(
                         scene_h = (h as u32).max(1);
                     }
                     scene_codec = "scene-webgl2".to_string();
-                    if let Some(preview_rel) = meta_json.get("preview").and_then(|v| v.as_str()) {
-                        let preview_path = parent.join(preview_rel);
-                        if let Ok(Ok(r)) =
-                            image::ImageReader::open(&preview_path).map(|r| r.with_guessed_format())
-                        {
-                            if let Ok(decoded) = r.decode() {
-                                let thumb = decoded.resize_to_fill(
-                                    480,
-                                    270,
-                                    image::imageops::FilterType::Triangle,
-                                );
-                                if thumb
-                                    .save_with_format(thumbnail_path, image::ImageFormat::Jpeg)
-                                    .is_ok()
-                                {
-                                    wrote_scene_thumb = true;
-                                }
-                            }
-                        }
+                }
+            }
+        }
+
+        if let Some(preview_path) = find_web_preview_image(source_path) {
+            if let Ok(Ok(r)) =
+                image::ImageReader::open(&preview_path).map(|r| r.with_guessed_format())
+            {
+                if let Ok(decoded) = r.decode() {
+                    let thumb =
+                        decoded.resize_to_fill(480, 270, image::imageops::FilterType::Lanczos3);
+                    if thumb
+                        .save_with_format(thumbnail_path, image::ImageFormat::Jpeg)
+                        .is_ok()
+                    {
+                        wrote_scene_thumb = true;
                     }
                 }
             }
@@ -654,5 +780,48 @@ Input #0, matroska,webm, from 'sample.webm':
         assert!(result2.is_err());
         assert!(result2.unwrap_err().contains("empty"));
         let _ = std::fs::remove_file(zero_byte);
+    }
+
+    #[test]
+    fn extracts_lively_or_preview_thumbnail_for_web_bundles_and_detects_placeholder() {
+        let temp_dir = std::env::temp_dir().join(format!("rw-web-meta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let html = temp_dir.join("index.html");
+        std::fs::write(&html, b"<html><body></body></html>").unwrap();
+
+        // Without any preview image, fallback gradient is written and recognized as placeholder
+        let thumb_placeholder = temp_dir.join("placeholder.jpg");
+        extract_video_metadata_and_thumbnail(&html, &thumb_placeholder).unwrap();
+        assert!(is_placeholder_gradient_thumbnail(&thumb_placeholder));
+        assert!(!has_web_preview_image(&html));
+
+        // With preview.png (e.g. Ink Dragon / DesktopHut bundle), real bright orange preview wins
+        let preview = temp_dir.join("preview.png");
+        image::RgbImage::from_pixel(640, 360, image::Rgb([230, 120, 40]))
+            .save(&preview)
+            .unwrap();
+        std::fs::write(
+            temp_dir.join("LivelyInfo.json"),
+            br#"{"Thumbnail":"preview.png"}"#,
+        )
+        .unwrap();
+
+        let thumb_real = temp_dir.join("real.jpg");
+        extract_video_metadata_and_thumbnail(&html, &thumb_real).unwrap();
+        assert!(has_web_preview_image(&html));
+        assert!(!is_placeholder_gradient_thumbnail(&thumb_real));
+
+        let decoded = image::ImageReader::open(&thumb_real)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .to_rgb8();
+        let center = decoded.get_pixel(240, 135).0;
+        assert!(
+            center[0] > 180 && center[2] < 80,
+            "expected orange pixel, got {center:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

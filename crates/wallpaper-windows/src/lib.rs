@@ -58,8 +58,7 @@ pub use fullscreen::{
 };
 pub use manager::{WallpaperManager, WallpaperManagerError, SPAN_DEVICE_NAME};
 pub use mpv::{
-    find_mpv_executable, video_read_mode_args, MpvError, MpvLaunchConfig, MpvPlayer,
-    VideoReadMode,
+    find_mpv_executable, video_read_mode_args, MpvError, MpvLaunchConfig, MpvPlayer, VideoReadMode,
 };
 pub use policy::{
     ActualPlayback, ControlCommand, ForegroundObservation, MonitorStatus, PendingWork,
@@ -397,8 +396,7 @@ mod platform {
     /// or `NORMAL_PRIORITY_CLASS` (when `false`), matching Wallpaper Engine's priority toggle.
     pub fn set_process_below_normal_priority(below_normal: bool) -> bool {
         use windows::Win32::System::Threading::{
-            GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS,
-            NORMAL_PRIORITY_CLASS,
+            GetCurrentProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
         };
         let class = if below_normal {
             BELOW_NORMAL_PRIORITY_CLASS
@@ -533,7 +531,8 @@ mod lib_tests {
 
     #[test]
     fn enumerate_monitor_details_returns_stable_descriptors() {
-        let details = enumerate_monitor_details().expect("enumerate_monitor_details should succeed");
+        let details =
+            enumerate_monitor_details().expect("enumerate_monitor_details should succeed");
         for d in details {
             assert!(!d.info.device_name.is_empty());
             assert!(d.info.width > 0 && d.info.height > 0);
