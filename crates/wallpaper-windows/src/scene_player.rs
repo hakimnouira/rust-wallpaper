@@ -1402,6 +1402,7 @@ pub fn evaluate_text_binding(
         Some("time_mm") => format!("{:02}", now.minute()),
         Some("time_ss") => format!("{:02}", now.second()),
         Some("weekday") => now.format("%A").to_string().to_uppercase(),
+        Some("date_long") => format!("{} {} {}", now.format("%A,"), now.format("%B"), now.day()),
         Some("date") => format!("{:02} / {:02} / {}", now.month(), now.day(), now.year()),
         Some("ampm") => {
             let (is_pm, _) = now.hour12();
@@ -1471,17 +1472,38 @@ pub fn rasterize_text_bitmap(
         g.position.y += baseline_y;
         if let Some(og) = font.outline_glyph(g) {
             let bounds = og.px_bounds();
+            let shadow_off = (px * 0.025).round().clamp(1.0, 4.0) as i32;
             og.draw(|gx, gy, cov| {
+                // Subtle drop-shadow pass for glass-like readability over bright art.
+                let sx = bounds.min.x as i32 + gx as i32 + shadow_off;
+                let sy = bounds.min.y as i32 + gy as i32 + shadow_off;
+                if sx >= 0 && sx < w as i32 && sy >= 0 && sy < h as i32 {
+                    let sidx = (sy as usize * w + sx as usize) * 4;
+                    let sa = (cov.clamp(0.0, 1.0) * 115.0).round() as u8;
+                    if buf[sidx + 3] < sa {
+                        buf[sidx] = 0;
+                        buf[sidx + 1] = 0;
+                        buf[sidx + 2] = 0;
+                        buf[sidx + 3] = sa;
+                    }
+                }
                 let px_x = bounds.min.x as i32 + gx as i32;
                 let px_y = bounds.min.y as i32 + gy as i32;
                 if px_x >= 0 && px_x < w as i32 && px_y >= 0 && px_y < h as i32 {
                     let idx = (px_y as usize * w + px_x as usize) * 4;
                     let a = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    if a > buf[idx + 3] {
-                        buf[idx] = 255;
-                        buf[idx + 1] = 255;
-                        buf[idx + 2] = 255;
-                        buf[idx + 3] = a;
+                    if a > 0 {
+                        let inv = 1.0 - (a as f32 / 255.0);
+                        buf[idx] = (255.0 * (a as f32 / 255.0) + buf[idx] as f32 * inv)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        buf[idx + 1] = (255.0 * (a as f32 / 255.0) + buf[idx + 1] as f32 * inv)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        buf[idx + 2] = (255.0 * (a as f32 / 255.0) + buf[idx + 2] as f32 * inv)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        buf[idx + 3] = buf[idx + 3].max(a);
                     }
                 }
             });
@@ -1496,6 +1518,34 @@ fn load_font_bytes_map(scene_dir: &Path, bundle: &CompiledSceneBundle) -> HashMa
         if let Ok(bytes) = fs::read(scene_dir.join(&f.url)) {
             map.insert(f.family.clone(), bytes);
         }
+    }
+    // Auto-discover any TTF/OTF font bundled in `<scene_dir>/fonts/`.
+    if let Ok(entries) = fs::read_dir(scene_dir.join("fonts")) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+            {
+                if let (Some(stem), Ok(bytes)) =
+                    (p.file_stem().and_then(|s| s.to_str()), fs::read(&p))
+                {
+                    map.entry(stem.to_string()).or_insert(bytes);
+                }
+            }
+        }
+    }
+    if let Ok(bold) = fs::read(r"C:\Windows\Fonts\segoeuib.ttf")
+        .or_else(|_| fs::read(r"C:\Windows\Fonts\bahnschrift.ttf"))
+        .or_else(|_| fs::read(r"C:\Windows\Fonts\arialbd.ttf"))
+    {
+        map.insert("__clock_bold__".into(), bold);
+    }
+    if let Ok(semi) = fs::read(r"C:\Windows\Fonts\segoeuisl.ttf")
+        .or_else(|_| fs::read(r"C:\Windows\Fonts\segoeui.ttf"))
+        .or_else(|_| fs::read(r"C:\Windows\Fonts\arial.ttf"))
+    {
+        map.insert("__clock_date__".into(), semi);
     }
     if let Ok(fallback) = fs::read(r"C:\Windows\Fonts\segoeui.ttf")
         .or_else(|_| fs::read(r"C:\Windows\Fonts\arial.ttf"))

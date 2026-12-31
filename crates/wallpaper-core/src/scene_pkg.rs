@@ -2425,12 +2425,13 @@ impl Default for DetectedSceneFeatures {
     }
 }
 
-/// Scans `wallpaper.js` and `engine.js` for built-in clock/date options so
-/// `NativeScenePlayer` can recreate them natively in OpenGL 3.3.
+/// Scans `wallpaper.js`, `engine.js`, and `index.html` for built-in clock/date options
+/// so `NativeScenePlayer` can recreate them natively across any DesktopHut-style scene.
 pub fn detect_desktophut_features(dir: &Path) -> DetectedSceneFeatures {
     let wp_js = fs::read_to_string(dir.join("wallpaper.js")).unwrap_or_default();
     let eng_js = fs::read_to_string(dir.join("engine.js")).unwrap_or_default();
-    let combined = format!("{wp_js}\n{eng_js}");
+    let html = fs::read_to_string(dir.join("index.html")).unwrap_or_default();
+    let combined = format!("{wp_js}\n{eng_js}\n{html}");
     let mut out = DetectedSceneFeatures::default();
 
     let clock_disabled = wp_js.contains("\"clock\": false")
@@ -2440,7 +2441,8 @@ pub fn detect_desktophut_features(dir: &Path) -> DetectedSceneFeatures {
         && (combined.contains("clockPos")
             || combined.contains("drawClock")
             || combined.contains("clock: true")
-            || combined.contains("\"clock\": true"))
+            || combined.contains("\"clock\": true")
+            || combined.contains("getHours()"))
     {
         out.has_clock = true;
     }
@@ -2448,7 +2450,13 @@ pub fn detect_desktophut_features(dir: &Path) -> DetectedSceneFeatures {
     let date_disabled = wp_js.contains("\"date\": false")
         || wp_js.contains("\"date\":false")
         || wp_js.contains("date: false");
-    if out.has_clock && !date_disabled && combined.contains("date") {
+    if out.has_clock
+        && !date_disabled
+        && (combined.contains("dateFmt")
+            || combined.contains("\"date\"")
+            || combined.contains("date: true")
+            || combined.contains("DateTimeFormat"))
+    {
         out.has_date = true;
     }
 
@@ -2459,30 +2467,38 @@ pub fn detect_desktophut_features(dir: &Path) -> DetectedSceneFeatures {
         out.has_seconds = true;
     }
 
-    for pos in ["topleft", "center", "left", "right", "top"] {
-        if wp_js.contains(&format!("\"{pos}\"")) || wp_js.contains(&format!("'{pos}'")) {
-            // Only accept if near clockPos
-            if let Some(idx) = wp_js.find("clockPos") {
-                let slice = &wp_js[idx..(idx + 40).min(wp_js.len())];
-                if slice.contains(pos) {
+    // Prefer scene-specific overrides in `wallpaper.js`, falling back to `engine.js` defaults.
+    for src in [&wp_js, &eng_js] {
+        if let Some(idx) = src.find("clockPos") {
+            let slice = &src[idx..(idx + 40).min(src.len())];
+            let mut matched = false;
+            for pos in ["topleft", "center", "left", "right", "top"] {
+                if slice.contains(&format!("\"{pos}\"")) || slice.contains(&format!("'{pos}'")) {
                     out.clock_pos = pos.to_string();
+                    matched = true;
                     break;
                 }
+            }
+            if matched {
+                break;
             }
         }
     }
 
-    if let Some(idx) = wp_js.find("clockSize") {
-        let slice = &wp_js[idx..(idx + 32).min(wp_js.len())];
-        if let Some(colon) = slice.find(':') {
-            let num_str: String = slice[colon + 1..]
-                .trim_start()
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '.')
-                .collect();
-            if let Ok(parsed) = num_str.parse::<f32>() {
-                if parsed.is_finite() {
-                    out.clock_size = parsed.clamp(0.4, 1.5);
+    for src in [&wp_js, &eng_js] {
+        if let Some(idx) = src.find("clockSize") {
+            let slice = &src[idx..(idx + 32).min(src.len())];
+            if let Some(colon) = slice.find(':') {
+                let num_str: String = slice[colon + 1..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                if let Ok(parsed) = num_str.parse::<f32>() {
+                    if parsed.is_finite() {
+                        out.clock_size = parsed.clamp(0.4, 1.5);
+                        break;
+                    }
                 }
             }
         }
@@ -2573,27 +2589,27 @@ pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePk
         let (cx, time_y, date_y, halign) = match features.clock_pos.as_str() {
             "topleft" => {
                 let date_y = hf * 0.89;
-                let time_y = date_y - ts * 0.72;
+                let time_y = date_y - ts * 0.56;
                 (wf * 0.06 + box_w * 0.5, time_y, date_y, "left")
             }
             "left" => {
                 let time_y = hf * 0.16;
-                let date_y = time_y + ts * 0.72;
+                let date_y = time_y + ts * 0.56;
                 (wf * 0.06 + box_w * 0.5, time_y, date_y, "left")
             }
             "right" => {
                 let time_y = hf * 0.16;
-                let date_y = time_y + ts * 0.72;
+                let date_y = time_y + ts * 0.56;
                 (wf * 0.94 - box_w * 0.5, time_y, date_y, "right")
             }
             "center" => {
                 let time_y = hf * 0.48;
-                let date_y = time_y + ts * 0.72;
+                let date_y = time_y + ts * 0.56;
                 (wf * 0.50, time_y, date_y, "center")
             }
             _ => {
                 let date_y = hf * 0.89;
-                let time_y = date_y - ts * 0.72;
+                let time_y = date_y - ts * 0.56;
                 (wf * 0.50, time_y, date_y, "center")
             }
         };
@@ -2607,45 +2623,18 @@ pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePk
                 id: 2,
                 parent: None,
                 kind: "text".to_string(),
-                name: "Native Weekday".to_string(),
-                visible: true,
-                origin: [cx, date_y + ds * 1.25, 0.0],
-                size: Some([box_w, ds * 1.8]),
-                scale: [1.0, 1.0, 1.0],
-                angles: [0.0, 0.0, 0.0],
-                alpha: 0.72,
-                color: [0.90, 0.93, 1.0],
-                blending: "normal".to_string(),
-                texture: None,
-                texture_size: None,
-                font_family: None,
-                pointsize: date_pt * 0.88,
-                horizontalalign: halign.to_string(),
-                verticalalign: "center".to_string(),
-                padding: [0.0, 0.0],
-                spacing: [0.0, 0.0],
-                text_value: Some("DAY".to_string()),
-                text_script: None,
-                text_script_props: Value::Object(serde_json::Map::new()),
-                text_binding: Some("weekday".to_string()),
-                effects: Vec::new(),
-            });
-            objects.push(CompiledObject {
-                id: 3,
-                parent: None,
-                kind: "text".to_string(),
                 name: "Native Date".to_string(),
                 visible: true,
                 origin: [cx, date_y, 0.0],
-                size: Some([box_w, ds * 1.8]),
+                size: Some([box_w, ds * 1.9]),
                 scale: [1.0, 1.0, 1.0],
                 angles: [0.0, 0.0, 0.0],
-                alpha: 0.82,
-                color: [0.94, 0.96, 1.0],
+                alpha: 0.86,
+                color: [0.95, 0.96, 1.0],
                 blending: "normal".to_string(),
                 texture: None,
                 texture_size: None,
-                font_family: None,
+                font_family: Some("__clock_date__".to_string()),
                 pointsize: date_pt,
                 horizontalalign: halign.to_string(),
                 verticalalign: "center".to_string(),
@@ -2654,12 +2643,12 @@ pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePk
                 text_value: Some("DATE".to_string()),
                 text_script: None,
                 text_script_props: Value::Object(serde_json::Map::new()),
-                text_binding: Some("date".to_string()),
+                text_binding: Some("date_long".to_string()),
                 effects: Vec::new(),
             });
         }
         objects.push(CompiledObject {
-            id: 4,
+            id: 3,
             parent: None,
             kind: "text".to_string(),
             name: "Native Clock".to_string(),
@@ -2668,12 +2657,12 @@ pub fn convert_desktophut_to_native_scene(dir: &Path) -> Result<PathBuf, ScenePk
             size: Some([box_w, ts * 1.35]),
             scale: [1.0, 1.0, 1.0],
             angles: [0.0, 0.0, 0.0],
-            alpha: 0.95,
-            color: [0.98, 0.98, 1.0],
+            alpha: 0.97,
+            color: [0.99, 0.99, 1.0],
             blending: "normal".to_string(),
             texture: None,
             texture_size: None,
-            font_family: None,
+            font_family: Some("__clock_bold__".to_string()),
             pointsize: time_pt,
             horizontalalign: halign.to_string(),
             verticalalign: "center".to_string(),
@@ -3013,10 +3002,9 @@ mod tests {
         assert_eq!((parsed.width, parsed.height), (1, 1));
         assert!(parsed.parallax);
         assert!(parsed.has_clock);
-        assert_eq!(parsed.objects.len(), 4);
-        assert_eq!(parsed.objects[1].text_binding.as_deref(), Some("weekday"));
-        assert_eq!(parsed.objects[2].text_binding.as_deref(), Some("date"));
-        assert_eq!(parsed.objects[3].text_binding.as_deref(), Some("time_hhmm"));
+        assert_eq!(parsed.objects.len(), 3);
+        assert_eq!(parsed.objects[1].text_binding.as_deref(), Some("date_long"));
+        assert_eq!(parsed.objects[2].text_binding.as_deref(), Some("time_hhmm"));
         let _ = fs::remove_dir_all(&tmp);
     }
 }
