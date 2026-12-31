@@ -2723,6 +2723,7 @@ dependencies = [
  "tokio",
  "wallpaper-core",
  "wallpaper-protocol",
+ "wallpaper-windows",
 ]
 
 [[package]]

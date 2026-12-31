@@ -3,6 +3,7 @@
 pub mod adaptive;
 pub mod automation;
 pub mod diagnostics;
+pub mod eww_layout;
 pub mod filter;
 pub mod health;
 pub mod i18n;
@@ -24,6 +25,7 @@ pub mod supervisor;
 pub mod telemetry;
 pub mod updater;
 pub mod wallpaper_pack;
+pub mod widget_packs;
 pub mod widgets;
 pub mod workshop;
 pub mod zip_wallpaper;
@@ -33,6 +35,12 @@ pub use automation::{
     AutomationAction, AutomationEngine, AutomationRule, AutomationTrigger, FiredAutomationRule,
 };
 pub use diagnostics::{export_diagnostics_bundle, sanitize_diagnostic_text, DiagnosticsReport};
+pub use eww_layout::{
+    builtin_adi_nord_dashboard, builtin_axarva_sidebar, builtin_deskglaze_clock,
+    builtin_deskglaze_workbench, builtin_eww_pack, builtin_tokyo_dashboard, custom_widgets_dir,
+    export_eww_pack_html, html_widgets_dir, load_eww_pack, render_eww_pack_html, reset_eww_pack,
+    resolve_eww_metric, resolve_eww_text, save_eww_pack, EwwNode, EwwPack, EwwStyle,
+};
 pub use filter::{
     AspectRatioFilter, CodecFilter, LibraryQuery, ResolutionFilter, SortDirection, SortKey,
     StatusFilter, WallpaperKindFilter,
@@ -83,10 +91,15 @@ pub use wallpaper_pack::{
     export_wallpaper_pack, extract_wallpaper_pack, read_pack_manifest_from_zip,
     WallpaperPackManifest,
 };
+pub use widget_packs::{
+    delete_imported_widget_pack, import_widget_pack_archive, imported_widgets_dir,
+    is_widget_pack_archive_ext, list_imported_widget_packs, ImportedWidgetPack, WidgetPackKind,
+};
 pub use widgets::{
     default_mac_dock_items, ensure_widget_file, get_builtin_widgets, AppGroupWidgetConfig,
     AppShortcutEntry, DesktopWidgetConfig, DesktopWidgetKind, InteractiveWidget, MacDockConfig,
-    MacDockPosition, MacTopBarConfig, TodoItem, WidgetOverlaySettings, WidgetThemePreset,
+    MacDockPosition, MacTopBarConfig, TodoItem, WidgetOverlaySettings, WidgetRenderEngine,
+    WidgetThemePreset,
 };
 pub use workshop::{
     detect_steam_and_wallpaper_engine, fetch_steam_workshop_items, find_steam_installations,

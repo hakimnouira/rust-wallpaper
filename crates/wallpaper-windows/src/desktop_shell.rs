@@ -94,6 +94,46 @@ pub fn query_active_window_title() -> String {
     "Desktop".into()
 }
 
+/// Queries the focused window's active keyboard layout locale (e.g. `"en-US"`).
+///
+/// Adapted from Zebar's `providers/keyboard/keyboard_provider.rs`: reads
+/// `GUITHREADINFO::hwndFocus` so edge/UWP/hosted apps return the right input layout.
+#[cfg(windows)]
+pub fn query_active_keyboard_layout() -> Option<String> {
+    use windows::Win32::Globalization::{LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+
+    const LOCALE_NAME_MAX_LEN: usize = 85;
+    unsafe {
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(0, &mut gui).is_err() {
+            return None;
+        }
+        let thread_id = GetWindowThreadProcessId(gui.hwndFocus, None);
+        let hkl = GetKeyboardLayout(thread_id);
+        let lang_id = (hkl.0 as usize as u32) & 0xffff;
+        let mut buf = [0u16; LOCALE_NAME_MAX_LEN];
+        let written = LCIDToLocaleName(lang_id, Some(&mut buf), LOCALE_ALLOW_NEUTRAL_NAMES);
+        if written <= 0 {
+            return None;
+        }
+        let end = (written as usize).saturating_sub(1);
+        let name = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn query_active_keyboard_layout() -> Option<String> {
+    None
+}
+
 /// Renders the macOS Top Menu Bar into a premultiplied BGRA `PixelBuffer`.
 pub fn render_mac_top_bar(
     cfg: &MacTopBarConfig,
@@ -162,15 +202,33 @@ pub fn render_mac_top_bar(
     }
     if cfg.show_battery {
         if let Some(pct) = stats.battery_pct {
-            let btxt = if stats.on_battery == Some(true) {
+            let mut btxt = if stats.on_battery == Some(true) {
                 format!("Bat {pct}%")
             } else {
                 format!("AC {pct}%")
             };
+            if stats.on_battery == Some(true) {
+                if let Some(secs) = stats.battery_time_remaining_secs {
+                    btxt.push_str(&format!(
+                        " · {}",
+                        wallpaper_core::telemetry::format_duration_hm(secs)
+                    ));
+                }
+            }
             let bw = btxt.len() as f32 * 6.5 + 8.0;
             rx -= bw;
             draw_text(&mut buf, regular, &btxt, rx, mid_y, 11.5, muted_col);
             rx -= 14.0;
+        }
+    }
+    if let Some(layout) = stats.keyboard_layout.as_deref() {
+        let short = layout.split('-').next().unwrap_or(layout).to_uppercase();
+        if !short.is_empty() {
+            let lw = (short.len() as f32 * 7.2 + 12.0).max(28.0);
+            rx -= lw;
+            buf.fill_rounded_rect(rx, 5.0, lw, (h as f32 - 10.0).max(14.0), 5.0, pill_bg);
+            draw_text(&mut buf, bold, &short, rx + 6.0, mid_y, 10.5, text_col);
+            rx -= 12.0;
         }
     }
     if cfg.show_cpu_ram {
@@ -196,8 +254,7 @@ pub struct DockAnimState {
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
-    let u = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - u * u * u
+    crate::edge_motion::EasingCurve::EaseCubic.eval(t as f64) as f32
 }
 
 /// Renders the macOS Floating Glass Dock into a premultiplied BGRA `PixelBuffer`
@@ -387,6 +444,41 @@ pub fn render_app_group_buffer_animated(
             [ar, ag, ab, scale_alpha(250, op)],
             [240, 249, 255, scale_alpha(250, op)],
             [ar, ag, ab, scale_alpha(28, op)],
+        ),
+        (WidgetThemePreset::TokyoNight, _) => (
+            [26, 27, 38, scale_alpha(232, op)],
+            [122, 162, 247, scale_alpha(120, op)],
+            [187, 154, 247, scale_alpha(248, op)],
+            [169, 177, 214, scale_alpha(252, op)],
+            [30, 32, 46, scale_alpha(200, op)],
+        ),
+        (WidgetThemePreset::AxarvaVelvet, _) => (
+            [18, 18, 18, scale_alpha(238, op)],
+            [211, 93, 110, scale_alpha(135, op)],
+            [211, 93, 110, scale_alpha(250, op)],
+            [255, 213, 205, scale_alpha(252, op)],
+            [78, 78, 78, scale_alpha(130, op)],
+        ),
+        (WidgetThemePreset::AdiPaper, _) => (
+            [245, 238, 230, scale_alpha(246, op)],
+            [22, 22, 22, scale_alpha(245, op)],
+            [192, 67, 100, scale_alpha(250, op)],
+            [21, 21, 21, scale_alpha(252, op)],
+            [216, 206, 194, scale_alpha(200, op)],
+        ),
+        (WidgetThemePreset::DeskGlazePaper, false) => (
+            [43, 37, 32, scale_alpha(234, op)],
+            [241, 230, 214, scale_alpha(48, op)],
+            [180, 85, 45, scale_alpha(250, op)],
+            [241, 230, 214, scale_alpha(252, op)],
+            [74, 63, 54, scale_alpha(190, op)],
+        ),
+        (WidgetThemePreset::DeskGlazePaper, true) => (
+            [247, 240, 227, scale_alpha(244, op)],
+            [74, 59, 42, scale_alpha(80, op)],
+            [180, 85, 45, scale_alpha(250, op)],
+            [74, 59, 42, scale_alpha(252, op)],
+            [226, 216, 198, scale_alpha(210, op)],
         ),
         (WidgetThemePreset::FrostedGlass, true) => (
             [244, 247, 252, scale_alpha(216, op)],
@@ -645,6 +737,10 @@ mod platform {
         dock_tooltip_idx: Option<usize>,
         dock_slide: f32,
         top_bar_slide: f32,
+        /// Active AppBar work-area reservation for the top menu bar, if any.
+        top_bar_appbar: Option<crate::app_bar::AppBarGuard>,
+        /// Height the AppBar was registered with, so we can re-register on resize.
+        top_bar_appbar_height: u32,
         group_flash: HashMap<String, (usize, f32)>,
         last_anim_instant: std::time::Instant,
         animating: bool,
@@ -675,6 +771,8 @@ mod platform {
                 dock_tooltip_idx: None,
                 dock_slide: 1.0,
                 top_bar_slide: 1.0,
+                top_bar_appbar: None,
+                top_bar_appbar_height: 0,
                 group_flash: HashMap::new(),
                 last_anim_instant: std::time::Instant::now(),
                 animating: false,
@@ -1049,11 +1147,49 @@ mod platform {
                             SWP_NOACTIVATE | SWP_NOSIZE,
                         );
                     }
+
+                    // Reserve real work-area space for the top bar so maximized windows
+                    // stop underneath it. Re-register whenever the bar height changes.
+                    let want_reserve = settings.mac_top_bar.reserve_work_area;
+                    let bar_h = buf.height.max(1);
+                    if want_reserve {
+                        if self.top_bar_appbar.is_none()
+                            || self.top_bar_appbar_height != bar_h
+                        {
+                            self.top_bar_appbar = None; // drop old reservation first
+                            let rect = crate::app_bar::AppBarRect {
+                                x: 0,
+                                y: 0,
+                                width: screen_w as i32,
+                                height: bar_h as i32,
+                            };
+                            match crate::app_bar::AppBarGuard::register(
+                                win.hwnd.0 as isize,
+                                rect,
+                                crate::app_bar::AppBarEdge::Top,
+                            ) {
+                                Ok(guard) => {
+                                    self.top_bar_appbar = Some(guard);
+                                    self.top_bar_appbar_height = bar_h;
+                                }
+                                Err(_) => {
+                                    self.top_bar_appbar_height = 0;
+                                }
+                            }
+                        }
+                    } else if self.top_bar_appbar.take().is_some() {
+                        self.top_bar_appbar_height = 0;
+                    }
                 }
-            } else if let Some(win) = self.top_bar.take() {
-                self.top_bar_slide = 0.0;
-                unsafe {
-                    let _ = DestroyWindow(win.hwnd);
+            } else {
+                // Release the AppBar reservation before destroying the window.
+                self.top_bar_appbar = None;
+                self.top_bar_appbar_height = 0;
+                if let Some(win) = self.top_bar.take() {
+                    self.top_bar_slide = 0.0;
+                    unsafe {
+                        let _ = DestroyWindow(win.hwnd);
+                    }
                 }
             }
 
@@ -1242,6 +1378,8 @@ mod platform {
         }
 
         pub fn destroy_all(&mut self) {
+            self.top_bar_appbar = None;
+            self.top_bar_appbar_height = 0;
             if let Some(win) = self.top_bar.take() {
                 unsafe {
                     let _ = DestroyWindow(win.hwnd);

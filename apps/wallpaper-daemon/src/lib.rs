@@ -619,6 +619,98 @@ pub fn run_daemon_with_options(
                                 let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
                             }
                         }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::HabitIncrement(idx) => {
+                            if let Some(h) =
+                                widgets_config.get_mut(wallpaper_core::DesktopWidgetKind::HabitRings)
+                            {
+                                if idx < 3 {
+                                    let step = [10u8, 5, 20][idx];
+                                    let cur = h.habit_values[idx];
+                                    h.habit_values[idx] = if cur >= 100 {
+                                        0
+                                    } else {
+                                        cur.saturating_add(step).min(100)
+                                    };
+                                    cfg_dirty = true;
+                                }
+                            }
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::AudioToggleMute => {
+                            if let Ok((_, muted)) = wallpaper_windows::get_default_volume() {
+                                let _ = wallpaper_windows::set_default_mute(!muted);
+                            }
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::AudioSetVolumePct(pct) => {
+                            let target = (pct.clamp(0.0, 1.0) * 100.0).round() as u8;
+                            let _ = wallpaper_windows::set_default_volume(target);
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::AudioSelectDevice(device_id) => {
+                            let _ = wallpaper_windows::set_default_device(&device_id, true);
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::MicToggleMute => {
+                            if let Ok((_, muted)) = wallpaper_windows::get_default_volume_for(false) {
+                                let _ = wallpaper_windows::set_default_mute_for(false, !muted);
+                            }
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::MicSetVolumePct(pct) => {
+                            let target = (pct.clamp(0.0, 1.0) * 100.0).round() as u8;
+                            let _ = wallpaper_windows::set_default_volume_for(false, target);
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::BrightnessSetPct(pct) => {
+                            let target = (pct.clamp(0.0, 1.0) * 100.0).round() as u8;
+                            let _ = wallpaper_windows::set_brightness(target);
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::IslandToggleExpand => {
+                            if let Some(i) = widgets_config
+                                .get_mut(wallpaper_core::DesktopWidgetKind::DynamicIsland)
+                            {
+                                i.island_expanded = !i.island_expanded;
+                                cfg_dirty = true;
+                            }
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::VirtualDesktopSelect(idx) => {
+                            let _ = wallpaper_windows::select_virtual_desktop(idx);
+                        }
+                        wallpaper_windows::widget_overlay::WidgetInteraction::QuickAction(idx) => {
+                            match idx {
+                                0 => {
+                                    let _ = std::process::Command::new("rundll32.exe")
+                                        .args(["user32.dll,LockWorkStation"])
+                                        .spawn();
+                                }
+                                1 => {
+                                    if let Ok((_, muted)) = wallpaper_windows::get_default_volume() {
+                                        let _ = wallpaper_windows::set_default_mute(!muted);
+                                    }
+                                }
+                                2 => {
+                                    let _ = std::process::Command::new("explorer.exe")
+                                        .arg("ms-screenclip:")
+                                        .spawn();
+                                }
+                                3 => {
+                                    let cur = wallpaper_windows::are_desktop_icons_hidden();
+                                    if cur {
+                                        if desktop_recovery::show_icons_tracked(
+                                            &app_data_dir,
+                                            &desktop_recovery::WindowsDesktopStateOps,
+                                        )
+                                        .is_ok()
+                                        {
+                                            icon_policy.daemon_hid_icons = false;
+                                        }
+                                    } else if let Ok(hid_by_us) =
+                                        desktop_recovery::hide_icons_tracked(
+                                            &app_data_dir,
+                                            &desktop_recovery::WindowsDesktopStateOps,
+                                        )
+                                    {
+                                        icon_policy.daemon_hid_icons = hid_by_us;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 if cfg_dirty {
@@ -1411,6 +1503,117 @@ pub fn run_daemon_with_options(
                     }
                     if widgets_config.mac_top_bar.enabled {
                         stats.active_window_title = wallpaper_windows::query_active_window_title();
+                        stats.keyboard_layout = wallpaper_windows::query_active_keyboard_layout();
+                    }
+                    if widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::AudioSlider)
+                        .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::QuickActions)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::TokyoSystray)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AxarvaSliders)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AdiArinBar)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::TokyoDashboard)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AxarvaSidebar)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AdiNordDashboard)
+                            .is_some_and(|w| w.enabled)
+                    {
+                        if let Ok((pct, muted)) = wallpaper_windows::get_default_volume() {
+                            stats.volume_pct = Some(pct);
+                            stats.volume_muted = Some(muted);
+                        }
+                    }
+                    let want_audio_devices = widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::AudioDevices)
+                        .is_some_and(|w| w.enabled);
+                    let want_mic = widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::MicSlider)
+                        .is_some_and(|w| w.enabled);
+                    if want_audio_devices || want_mic {
+                        if let Ok(devices) = wallpaper_windows::list_audio_devices() {
+                            stats.audio_devices = devices
+                                .into_iter()
+                                .map(|d| wallpaper_core::telemetry::AudioDeviceSnapshot {
+                                    id: d.id,
+                                    name: d.name,
+                                    is_playback: d.is_playback,
+                                    volume_pct: d.volume_pct,
+                                    is_muted: d.is_muted,
+                                    is_default: d.is_default,
+                                })
+                                .collect();
+                        }
+                    }
+                    if want_mic {
+                        if let Ok((pct, muted)) =
+                            wallpaper_windows::get_default_volume_for(false)
+                        {
+                            stats.mic_volume_pct = Some(pct);
+                            stats.mic_muted = Some(muted);
+                        }
+                    }
+                    if widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::KeyboardLayout)
+                        .is_some_and(|w| w.enabled)
+                        && stats.keyboard_layout.is_none()
+                    {
+                        stats.keyboard_layout = wallpaper_windows::query_active_keyboard_layout();
+                    }
+                    if widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::BrightnessSlider)
+                        .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::TokyoSystray)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AxarvaSliders)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::TokyoDashboard)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AxarvaSidebar)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AdiNordDashboard)
+                            .is_some_and(|w| w.enabled)
+                    {
+                        if let Ok(level) = wallpaper_windows::get_brightness() {
+                            stats.brightness_pct = Some(level);
+                        }
+                    }
+                    if widgets_config
+                        .get(wallpaper_core::DesktopWidgetKind::VirtualDesktop)
+                        .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AdiArinBar)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::TokyoDashboard)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AxarvaSidebar)
+                            .is_some_and(|w| w.enabled)
+                        || widgets_config
+                            .get(wallpaper_core::DesktopWidgetKind::AdiNordDashboard)
+                            .is_some_and(|w| w.enabled)
+                    {
+                        if let Some(vd) = wallpaper_windows::query_virtual_desktop() {
+                            stats.virtual_desktop_index = Some(vd.index);
+                            stats.virtual_desktop_count = Some(vd.count);
+                        }
                     }
                     if let Ok(mut guard) = shared_stats.write() {
                         *guard = stats.clone();
@@ -1490,19 +1693,21 @@ pub fn run_daemon_with_options(
                 info!("Scheduled run duration reached; shutting down");
                 break;
             }
-            // Most work is event-driven; use 16 ms (~60 fps) during shell animations,
-            // 25 ms when Audio Visualizer is active (~30 fps), 100 ms when completely
-            // quiet (no widgets/top bar/dock), otherwise 50 ms idle wait.
-            let sleep_ms = if desktop_shell.is_animating() {
-                16
-            } else if audio_capture.is_enabled() {
-                25
-            } else if !shell_active {
-                100
+            // Most work is event-driven: pace shell animations directly against the DWM
+            // compositor clock (`DCompositionWaitForCompositorClock` with 40 ms cap);
+            // 25 ms when Audio Visualizer is active, 100 ms when quiet, 50 ms otherwise.
+            if desktop_shell.is_animating() {
+                wallpaper_windows::wait_compositor_tick();
             } else {
-                50
-            };
-            std::thread::sleep(Duration::from_millis(sleep_ms));
+                let sleep_ms = if audio_capture.is_enabled() {
+                    25
+                } else if !shell_active {
+                    100
+                } else {
+                    50
+                };
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
         }
 
         info!("Shutting down daemon");

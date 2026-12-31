@@ -3,27 +3,38 @@
 //! Provides monitor enumeration, desktop host (`WorkerW`/`Progman`) discovery,
 //! native Win32 wallpaper window orchestration, and embedded MPV video playback.
 
+pub mod app_bar;
 pub mod audio_capture;
 pub mod autostart;
 pub mod browser_extension;
 pub mod desktop_host;
 pub mod desktop_icons;
 pub mod desktop_shell;
+pub mod display_brightness;
+pub mod edge_motion;
 pub mod events;
+pub mod eww_renderer;
 pub mod fullscreen;
 pub mod icon_customizer;
 pub mod manager;
 pub mod media_session;
 pub mod mpv;
+pub mod pace;
 pub mod policy;
 pub mod scene_player;
 pub mod single_instance;
 pub mod static_wallpaper;
+pub mod system_audio;
 pub mod vram;
+pub mod virtual_desktop;
 pub mod web_player;
 pub mod widget_overlay;
 pub mod window;
 
+pub use app_bar::{
+    compute_adjusted_rect, register_app_bar, remove_app_bar, set_tool_window_exstyle, AppBarEdge,
+    AppBarGuard, AppBarRect,
+};
 pub use audio_capture::{compute_16_bands, AudioVisualizerCapture};
 pub use autostart::{
     get_autostart_command, get_autostart_delay_secs, is_autostart_enabled, set_autostart,
@@ -38,9 +49,21 @@ pub use browser_extension::{
     register_browser_extension_elevated, unregister_browser_extension, BrowserDetection,
     ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION, UPDATE_URL,
 };
-pub use desktop_icons::{are_desktop_icons_hidden, set_desktop_icons_hidden};
+pub use desktop_icons::{
+    are_desktop_icons_hidden, restore_desktop_icon_positions, set_desktop_icons_hidden,
+    snapshot_desktop_icon_positions, DesktopIconPosition,
+};
 pub use desktop_shell::{
-    query_active_window_title, set_windows_taskbar_hidden, DesktopShellManager, ShellAction,
+    query_active_keyboard_layout, query_active_window_title, set_windows_taskbar_hidden,
+    DesktopShellManager, ShellAction,
+};
+pub use display_brightness::{
+    brightness_from_slider, format_brightness_pct, get_brightness, set_brightness,
+    BrightnessPoller, BRIGHTNESS_POLL_INTERVAL,
+};
+pub use edge_motion::{
+    draw_ring_arc_rgba, format_binary_pair, EasingCurve, EdgePopState, HoverCrossfade,
+    RingGaugePreset, ToggleAnimation, ToggleDirection,
 };
 pub use icon_customizer::{
     apply_icon_pack, apply_imported_icon_pack, clear_icon_cache, convert_image_to_ico,
@@ -50,9 +73,11 @@ pub use icon_customizer::{
     DesktopShortcutInfo, IconPackTheme, SystemIconKind,
 };
 pub use media_session::{MediaSessionMonitor, MediaSessionSnapshot};
+pub use pace::wait_compositor_tick;
 
 pub use desktop_host::{ensure_desktop_host, DesktopHost, DesktopHostDiagnostics, DesktopHostKind};
 pub use events::{query_power_status, ListenerPoll, SystemEventListener, SystemPlatformEvent};
+pub use eww_renderer::{parse_css_rgba, render_eww_pack};
 pub use fullscreen::{
     check_foreground_fullscreen, FullscreenProbe, FullscreenStatus, FullscreenTracker,
 };
@@ -73,7 +98,17 @@ pub use static_wallpaper::{
     apply_desktop_background_color, apply_static_desktop_wallpaper,
     apply_static_desktop_wallpaper_span, query_monitor_desktop_wallpaper, rgb_to_colorref,
 };
+pub use system_audio::{
+    get_default_volume, get_default_volume_for, list_audio_devices, set_default_device,
+    set_default_mute, set_default_mute_for, set_default_volume, set_default_volume_for,
+    set_device_mute, set_device_volume, AudioChangeDebouncer, AudioDeviceInfo,
+    AUDIO_BATCH_DELAY,
+};
 pub use vram::{is_vram_over_budget, GpuVramMonitor};
+pub use virtual_desktop::{
+    parse_virtual_desktop_state, query_virtual_desktop, select_virtual_desktop,
+    switch_virtual_desktop, VirtualDesktopState,
+};
 pub use web_player::{
     find_web_browser_executable, inject_web_pause_shim, is_web_player_paused,
     set_web_player_paused, WebPlayer, WebPlayerError, WEB_PAUSE_SHIM_JS,

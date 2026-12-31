@@ -428,6 +428,7 @@ fn extract_win32_shgetfileinfo(target_path: &str, size: u32) -> Option<(u32, u32
         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
     };
     use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
@@ -437,6 +438,23 @@ fn extract_win32_shgetfileinfo(target_path: &str, size: u32) -> Option<(u32, u32
     {
         return None;
     }
+    // `SHGetFileInfoW` may load shell extensions that expect COM to be initialized on the
+    // calling thread. Initialise STA here and balance it via the guard; if COM was already
+    // initialised with another model, leave it alone.
+    struct StaGuard {
+        should_uninit: bool,
+    }
+    impl Drop for StaGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _com = StaGuard {
+        should_uninit: com_hr.is_ok(),
+    };
     let wide: Vec<u16> = std::ffi::OsStr::new(target_path)
         .encode_wide()
         .chain(std::iter::once(0))

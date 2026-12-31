@@ -61,6 +61,46 @@ pub struct DriveUsage {
     pub used_gb: f32,
     pub total_gb: f32,
     pub pct: f32,
+    /// Drive media kind: `"SSD"`, `"HDD"` or `"Unknown"`.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub removable: bool,
+    #[serde(default)]
+    pub fs: String,
+    #[serde(default)]
+    pub used_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
+/// Snapshot of a Windows Core Audio endpoint, carried in telemetry for widgets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AudioDeviceSnapshot {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub is_playback: bool,
+    #[serde(default)]
+    pub volume_pct: u8,
+    #[serde(default)]
+    pub is_muted: bool,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// Formats a byte count for drive capacity displays using either SI (GB = 1e9) or
+/// IEC (GiB = 2^30) units, matching `df -H` vs `df -h` conventions.
+pub fn format_capacity_bytes(bytes: u64, si: bool) -> String {
+    let (divisor, suffix) = if si { (1_000_000_000.0, "GB") } else { (1_073_741_824.0, "GiB") };
+    let value = bytes as f64 / divisor;
+    if value >= 100.0 {
+        format!("{value:.0} {suffix}")
+    } else {
+        format!("{value:.1} {suffix}")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -95,6 +135,16 @@ pub struct SystemStats {
     pub uptime_secs: u64,
     pub battery_pct: Option<u8>,
     pub on_battery: Option<bool>,
+    #[serde(default)]
+    pub battery_time_remaining_secs: Option<u32>,
+    #[serde(default)]
+    pub battery_full_time_secs: Option<u32>,
+    #[serde(default)]
+    pub battery_saver: Option<bool>,
+    #[serde(default)]
+    pub battery_charge_rate_mw: Option<i32>,
+    #[serde(default)]
+    pub keyboard_layout: Option<String>,
     pub weather: Option<WeatherStats>,
     #[serde(default)]
     pub drives: Vec<DriveUsage>,
@@ -102,6 +152,27 @@ pub struct SystemStats {
     pub net_down_history: Vec<f32>,
     #[serde(default)]
     pub net_up_history: Vec<f32>,
+    #[serde(default)]
+    pub cpu_history: Vec<f32>,
+    #[serde(default)]
+    pub ram_history: Vec<f32>,
+    #[serde(default)]
+    pub volume_pct: Option<u8>,
+    #[serde(default)]
+    pub volume_muted: Option<bool>,
+    #[serde(default)]
+    pub mic_volume_pct: Option<u8>,
+    #[serde(default)]
+    pub mic_muted: Option<bool>,
+    #[serde(default)]
+    pub audio_devices: Vec<AudioDeviceSnapshot>,
+    #[serde(default)]
+    pub brightness_pct: Option<u8>,
+    /// 0-based index of the active Windows virtual desktop.
+    #[serde(default)]
+    pub virtual_desktop_index: Option<u8>,
+    #[serde(default)]
+    pub virtual_desktop_count: Option<u8>,
     #[serde(default)]
     pub media: Option<MediaNowPlaying>,
     #[serde(default)]
@@ -167,6 +238,8 @@ pub struct TelemetrySampler {
     preferred_city: Option<String>,
     net_down_history: Vec<f32>,
     net_up_history: Vec<f32>,
+    cpu_history: Vec<f32>,
+    ram_history: Vec<f32>,
     components: Components,
     last_temp_sample: Option<Instant>,
     cpu_temp_c: Option<f32>,
@@ -209,6 +282,8 @@ impl TelemetrySampler {
             preferred_city: None,
             net_down_history: Vec::with_capacity(24),
             net_up_history: Vec::with_capacity(24),
+            cpu_history: Vec::with_capacity(24),
+            ram_history: Vec::with_capacity(24),
             components: Components::new(),
             last_temp_sample: None,
             cpu_temp_c: None,
@@ -494,7 +569,7 @@ impl TelemetrySampler {
 
         let (disk_used_gb, disk_total_gb, disk_pct, drives) = summarize_disks(&self.disks);
         let uptime_secs = System::uptime();
-        let (battery_pct, on_battery) = query_battery_status();
+        let bat = query_battery_status();
 
         if self.net_down_history.len() >= 24 {
             self.net_down_history.remove(0);
@@ -504,6 +579,14 @@ impl TelemetrySampler {
             self.net_up_history.remove(0);
         }
         self.net_up_history.push(net_up_kbps);
+        if self.cpu_history.len() >= 24 {
+            self.cpu_history.remove(0);
+        }
+        self.cpu_history.push(cpu_usage_pct);
+        if self.ram_history.len() >= 24 {
+            self.ram_history.remove(0);
+        }
+        self.ram_history.push(ram_pct.clamp(0.0, 100.0));
 
         if poll_gpu {
             self.maybe_trigger_gpu_poll(now);
@@ -537,12 +620,27 @@ impl TelemetrySampler {
             net_down_kbps,
             net_up_kbps,
             uptime_secs,
-            battery_pct,
-            on_battery,
+            battery_pct: bat.pct,
+            on_battery: bat.on_battery,
+            battery_time_remaining_secs: bat.time_remaining_secs,
+            battery_full_time_secs: bat.full_time_secs,
+            battery_saver: bat.saver,
+            battery_charge_rate_mw: bat.charge_rate_mw,
+            keyboard_layout: None,
             weather,
             drives,
             net_down_history: self.net_down_history.clone(),
             net_up_history: self.net_up_history.clone(),
+            cpu_history: self.cpu_history.clone(),
+            ram_history: self.ram_history.clone(),
+            volume_pct: None,
+            volume_muted: None,
+            mic_volume_pct: None,
+            mic_muted: None,
+            audio_devices: Vec::new(),
+            brightness_pct: None,
+            virtual_desktop_index: None,
+            virtual_desktop_count: None,
             media: None,
             audio_bars: Vec::new(),
             active_window_title: String::new(),
@@ -649,12 +747,23 @@ fn summarize_disks(disks: &Disks) -> (f32, f32, f32, Vec<DriveUsage>) {
         total = total.saturating_add(disk_total);
         available = available.saturating_add(disk_avail);
         let label = disk.name().to_string_lossy().trim().to_string();
+        let kind = match disk.kind() {
+            sysinfo::DiskKind::SSD => "SSD".to_string(),
+            sysinfo::DiskKind::HDD => "HDD".to_string(),
+            sysinfo::DiskKind::Unknown(_) => "Unknown".to_string(),
+        };
+        let fs = disk.file_system().to_string_lossy().trim().to_string();
         drives.push(DriveUsage {
             mount,
             label,
             used_gb: (disk_used as f64 / BYTES_PER_GIB) as f32,
             total_gb: (disk_total as f64 / BYTES_PER_GIB) as f32,
             pct: ((disk_used as f64 / disk_total as f64) * 100.0) as f32,
+            kind,
+            removable: disk.is_removable(),
+            fs,
+            used_bytes: disk_used,
+            total_bytes: disk_total,
         });
     }
 
@@ -672,17 +781,42 @@ fn summarize_disks(disks: &Disks) -> (f32, f32, f32, Vec<DriveUsage>) {
     (used_gb, total_gb, pct, drives)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct BatteryDetails {
+    pct: Option<u8>,
+    on_battery: Option<bool>,
+    time_remaining_secs: Option<u32>,
+    full_time_secs: Option<u32>,
+    saver: Option<bool>,
+    charge_rate_mw: Option<i32>,
+}
+
+/// Formats a duration in seconds as compact hours/minutes (e.g. `2h 15m` or `42m`).
+pub fn format_duration_hm(secs: u32) -> String {
+    let total_mins = secs / 60;
+    let hrs = total_mins / 60;
+    let mins = total_mins % 60;
+    if hrs > 0 {
+        format!("{hrs}h {mins:02}m")
+    } else {
+        format!("{mins}m")
+    }
+}
+
 #[cfg(windows)]
-fn query_battery_status() -> (Option<u8>, Option<bool>) {
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+fn query_battery_status() -> BatteryDetails {
+    use windows::Win32::System::Power::{
+        CallNtPowerInformation, GetSystemPowerStatus, SystemBatteryState, SYSTEM_BATTERY_STATE,
+        SYSTEM_POWER_STATUS,
+    };
 
     let mut status = SYSTEM_POWER_STATUS::default();
     let ok = unsafe { GetSystemPowerStatus(&mut status) }.is_ok();
     if !ok || (status.BatteryFlag & 128) != 0 {
-        return (None, None);
+        return BatteryDetails::default();
     }
 
-    let battery_pct = if status.BatteryLifePercent <= 100 {
+    let pct = if status.BatteryLifePercent <= 100 {
         Some(status.BatteryLifePercent)
     } else {
         None
@@ -692,12 +826,52 @@ fn query_battery_status() -> (Option<u8>, Option<bool>) {
         1 => Some(false),
         _ => None,
     };
-    (battery_pct, on_battery)
+    // Win32 sets BatteryLifeTime / BatteryFullLifeTime to u32::MAX when unknown or on AC.
+    let mut time_remaining_secs = (status.BatteryLifeTime != u32::MAX
+        && status.BatteryLifeTime > 0)
+        .then_some(status.BatteryLifeTime);
+    let full_time_secs = (status.BatteryFullLifeTime != u32::MAX && status.BatteryFullLifeTime > 0)
+        .then_some(status.BatteryFullLifeTime);
+    let saver = Some((status.SystemStatusFlag & 1) != 0);
+
+    // Enrich with rate (mW) and estimated time via CallNtPowerInformation (zero extra deps).
+    let mut charge_rate_mw = None;
+    let mut state = SYSTEM_BATTERY_STATE::default();
+    let nt_status = unsafe {
+        CallNtPowerInformation(
+            SystemBatteryState,
+            None,
+            0,
+            Some((&mut state as *mut SYSTEM_BATTERY_STATE).cast()),
+            std::mem::size_of::<SYSTEM_BATTERY_STATE>() as u32,
+        )
+    };
+    if nt_status.0 == 0 && bool::from(state.BatteryPresent) {
+        let rate = state.Rate as i32;
+        if rate != 0 && rate != i32::MIN {
+            charge_rate_mw = Some(rate);
+        }
+        if time_remaining_secs.is_none()
+            && state.EstimatedTime != u32::MAX
+            && state.EstimatedTime > 0
+        {
+            time_remaining_secs = Some(state.EstimatedTime);
+        }
+    }
+
+    BatteryDetails {
+        pct,
+        on_battery,
+        time_remaining_secs,
+        full_time_secs,
+        saver,
+        charge_rate_mw,
+    }
 }
 
 #[cfg(not(windows))]
-fn query_battery_status() -> (Option<u8>, Option<bool>) {
-    (None, None)
+fn query_battery_status() -> BatteryDetails {
+    BatteryDetails::default()
 }
 
 #[cfg(windows)]
@@ -1132,6 +1306,14 @@ mod tests {
     }
 
     #[test]
+    fn format_duration_hm_formats_compactly() {
+        assert_eq!(format_duration_hm(0), "0m");
+        assert_eq!(format_duration_hm(45 * 60), "45m");
+        assert_eq!(format_duration_hm(2 * 3600 + 15 * 60), "2h 15m");
+        assert_eq!(format_duration_hm(3600 + 5 * 60 + 59), "1h 05m");
+    }
+
+    #[test]
     fn sampler_returns_valid_metrics() {
         let mut sampler = TelemetrySampler::new();
         let stats = sampler.sample();
@@ -1182,5 +1364,34 @@ mod tests {
         let sample = "\"(PDH-CSV 4.0) (UTC)(0)\",\"\\\\PC\\GPU Engine(pid_1_engtype_3D)\\Utilization Percentage\"\n\"12/09/2026 07:50:00.000\",\"12.500000\",\"4.250000\"\n";
         let pct = parse_typeperf_gpu_output(sample).expect("gpu pct");
         assert!((pct - 16.75).abs() < 1e-3);
+    }
+
+    #[test]
+    fn capacity_formatter_switches_between_iec_and_si() {
+        let bytes = 1_000_000_000_000u64; // 1 TB decimal = 0.909 TiB
+        assert_eq!(format_capacity_bytes(bytes, true), "1000 GB");
+        assert_eq!(format_capacity_bytes(bytes, false), "931 GiB");
+        assert_eq!(format_capacity_bytes(512_000_000_000, true), "512 GB");
+        assert_eq!(format_capacity_bytes(512_000_000_000, false), "477 GiB");
+    }
+
+    #[test]
+    fn audio_device_snapshot_round_trips_through_json() {
+        let snap = AudioDeviceSnapshot {
+            id: "render-1".to_string(),
+            name: "Speakers".to_string(),
+            is_playback: true,
+            volume_pct: 42,
+            is_muted: false,
+            is_default: true,
+        };
+        let json = serde_json::to_string(&snap).expect("serialize");
+        let back: AudioDeviceSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, snap);
+        // Old telemetry payloads without the new fields still deserialize.
+        let legacy = r#"{"name":"Headset"}"#;
+        let parsed: AudioDeviceSnapshot = serde_json::from_str(legacy).expect("legacy");
+        assert_eq!(parsed.name, "Headset");
+        assert!(!parsed.is_playback);
     }
 }

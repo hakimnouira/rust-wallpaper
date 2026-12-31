@@ -32,6 +32,7 @@ pub enum CliCommand {
     ExportDiagnostics {
         output_path: String,
     },
+    Restore,
     Help,
 }
 
@@ -47,7 +48,8 @@ pub fn usage() -> &'static str {
                                            Set performance profile\n  \
        apply-layout <id-or-name>           Apply a saved monitor layout profile\n  \
        set-wallpaper <uuid> [monitor]      Apply a wallpaper by UUID\n  \
-       export-diagnostics <output.zip>     Export diagnostics bundle"
+       export-diagnostics <output.zip>     Export diagnostics bundle\n  \
+       restore | --restore                 Emergency restore desktop icons & Windows taskbar"
 }
 
 pub fn parse_cli_args<I, S>(args: I) -> Result<CliCommand, String>
@@ -118,6 +120,10 @@ where
         "export-diagnostics" => {
             let output_path = parse_required_single("export-diagnostics", rest)?;
             Ok(CliCommand::ExportDiagnostics { output_path })
+        }
+        "restore" | "--restore" => {
+            expect_no_args("restore", rest)?;
+            Ok(CliCommand::Restore)
         }
         other => Err(format!("Unknown command '{other}'.\n\n{}", usage())),
     }
@@ -289,6 +295,7 @@ async fn run_command(cmd: CliCommand) -> Result<String, String> {
                 _ => Ok("Diagnostics export requested".into()),
             }
         }
+        CliCommand::Restore => unreachable!("handled offline without daemon"),
     }
 }
 
@@ -300,6 +307,21 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+
+    if matches!(cmd, CliCommand::Restore) {
+        let icon_res = wallpaper_windows::set_desktop_icons_hidden(false);
+        wallpaper_windows::set_windows_taskbar_hidden(false);
+        match icon_res {
+            Ok(()) => {
+                println!("Restored desktop icons and Windows taskbar.");
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("Restored Windows taskbar; desktop icon restore reported: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

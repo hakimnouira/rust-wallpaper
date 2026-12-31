@@ -363,6 +363,7 @@ fn requires_auth(method: &str, route_path: &str) -> bool {
         || route_path.starts_with("/api/action")
         || route_path.starts_with("/api/import-local")
         || route_path.starts_with("/api/icon-pack")
+        || route_path.starts_with("/api/widget-pack")
         || route_path == "/extension/register"
         || route_path == "/extension/register/"
     {
@@ -727,6 +728,21 @@ Connection: close\r\n\r\n",
         ("POST", "/api/icon-pack") | ("POST", "/api/icon-pack/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
             handle_download_icon_pack(&mut stream, &body_str, allowed_origin).await?;
+        }
+        ("GET", "/api/widget-packs") | ("GET", "/api/widget-packs/") => {
+            handle_list_widget_packs(&mut stream, allowed_origin).await?;
+        }
+        ("POST", "/api/widget-pack/import-local") | ("POST", "/api/widget-pack/import-local/") => {
+            let body_str = String::from_utf8_lossy(&body_bytes);
+            handle_import_local_widget_pack(&mut stream, &body_str, allowed_origin).await?;
+        }
+        ("POST", "/api/widget-pack/delete") | ("POST", "/api/widget-pack/delete/") => {
+            let body_str = String::from_utf8_lossy(&body_bytes);
+            handle_delete_widget_pack(&mut stream, &body_str, allowed_origin).await?;
+        }
+        ("POST", "/api/widget-pack") | ("POST", "/api/widget-pack/") => {
+            let body_str = String::from_utf8_lossy(&body_bytes);
+            handle_download_widget_pack(&mut stream, &body_str, allowed_origin).await?;
         }
         ("POST", "/api/action") | ("POST", "/api/action/") => {
             let body_str = String::from_utf8_lossy(&body_bytes);
@@ -1936,6 +1952,423 @@ async fn handle_download_icon_pack(
     Ok(())
 }
 
+const MAX_WIDGET_PACK_DOWNLOAD_BYTES: u64 = 150 * 1024 * 1024;
+const MAX_GITHUB_RELEASE_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const WIDGET_PACK_DOWNLOAD_TIMEOUT_SECS: u64 = 30;
+
+fn widget_pack_ext_from_url(url: &str) -> Option<&'static str> {
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    let lower = without_query.to_ascii_lowercase();
+    if lower.ends_with(".rmskin") {
+        Some("rmskin")
+    } else if lower.ends_with(".zip") {
+        Some("zip")
+    } else {
+        None
+    }
+}
+
+fn is_safe_github_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn parse_github_repo_root(url: &str) -> Option<(String, String)> {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let without_query = without_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(without_scheme);
+    let (host, path) = without_query.split_once('/')?;
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
+        return None;
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() != 2 {
+        return None;
+    }
+    let owner = segments[0];
+    let repo = segments[1].strip_suffix(".git").unwrap_or(segments[1]);
+    if !is_safe_github_segment(owner) || !is_safe_github_segment(repo) {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+fn github_latest_release_api_url(owner: &str, repo: &str) -> String {
+    format!("https://api.github.com/repos/{owner}/{repo}/releases/latest")
+}
+
+fn github_main_archive_url(owner: &str, repo: &str) -> String {
+    format!("https://github.com/{owner}/{repo}/archive/refs/heads/main.zip")
+}
+
+fn pick_github_release_asset_url(release_json: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(release_json).ok()?;
+    let assets = parsed.get("assets")?.as_array()?;
+    let mut best: Option<(u8, String)> = None;
+    for asset in assets {
+        let Some(dl_url) = asset
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if !dl_url.starts_with("https://") && !dl_url.starts_with("http://") {
+            continue;
+        }
+        let rank = match widget_pack_ext_from_url(dl_url) {
+            Some("rmskin") => 2,
+            Some("zip") => 1,
+            _ => continue,
+        };
+        if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+            best = Some((rank, dl_url.to_string()));
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+fn is_safe_widget_pack_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed == id
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains("..")
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains(':')
+        && !trimmed.contains('\0')
+}
+
+async fn handle_list_widget_packs(
+    stream: &mut TcpStream,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let packs = tokio::task::spawn_blocking(wallpaper_core::widget_packs::list_imported_widget_packs)
+        .await
+        .unwrap_or_default();
+    let payload = serde_json::to_value(packs).unwrap_or_else(|_| serde_json::json!([]));
+    send_json_response(stream, 200, "OK", &payload, allowed_origin).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ImportLocalWidgetPackRequest {
+    path: String,
+    title: Option<String>,
+    source_url: Option<String>,
+}
+
+async fn handle_import_local_widget_pack(
+    stream: &mut TcpStream,
+    body: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let req: ImportLocalWidgetPackRequest = match serde_json::from_str(body) {
+        Ok(r) => r,
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "Bad Request",
+                "message": format!("Invalid JSON body: {e}")
+            });
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    let src_path = PathBuf::from(req.path.trim());
+    if !src_path.is_file() {
+        let json = serde_json::json!({
+            "error": "Not Found",
+            "message": format!("Local file not found: {}", src_path.display())
+        });
+        send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    if !wallpaper_core::widget_packs::is_widget_pack_archive_ext(&src_path) {
+        let json = serde_json::json!({
+            "error": "Unsupported File Type",
+            "message": format!("Expected .rmskin or .zip archive: {}", src_path.display())
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let _guard = ActivePathGuard::global(&src_path);
+    let title = req.title.filter(|s| !s.trim().is_empty());
+    let source_url = req.source_url.filter(|s| !s.trim().is_empty());
+
+    match tokio::task::spawn_blocking(move || {
+        wallpaper_core::widget_packs::import_widget_pack_archive(
+            &src_path,
+            title.as_deref(),
+            source_url.as_deref(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(pack)) => {
+            let json = serde_json::json!({
+                "success": true,
+                "pack": pack,
+            });
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+        }
+        Ok(Err(err)) => {
+            let json = serde_json::json!({
+                "error": "Widget Pack Import Failed",
+                "message": err,
+            });
+            send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+        }
+        Err(err) => {
+            let json = serde_json::json!({
+                "error": "Widget Pack Import Failed",
+                "message": format!("Widget pack import worker failed: {err}"),
+            });
+            send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DownloadWidgetPackRequest {
+    url: String,
+    title: Option<String>,
+}
+
+async fn handle_download_widget_pack(
+    stream: &mut TcpStream,
+    body: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let req: DownloadWidgetPackRequest = match serde_json::from_str(body) {
+        Ok(r) => r,
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "Bad Request",
+                "message": format!("Invalid JSON body: {e}")
+            });
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    let target_url = req.url.trim().to_string();
+    if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
+        let json = serde_json::json!({
+            "error": "Bad Request",
+            "message": "URL must begin with http:// or https://"
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let downloads_dir = default_data_dir().join("downloads");
+    let _ = std::fs::create_dir_all(&downloads_dir);
+    let temp_id = uuid::Uuid::new_v4();
+
+    // If URL is a GitHub repo root, try resolving the latest release .rmskin/.zip asset first,
+    // falling back to the main branch zip archive.
+    let download_url = if let Some((owner, repo)) = parse_github_repo_root(&target_url) {
+        let api_url = github_latest_release_api_url(&owner, &repo);
+        let release_json_path = downloads_dir.join(format!("widget_release_{temp_id}.json"));
+        let _release_guard = ActivePathGuard::global(&release_json_path);
+        let release_asset = match download_bounded_with_timeout(
+            api_url,
+            release_json_path.clone(),
+            MAX_GITHUB_RELEASE_JSON_BYTES,
+            WIDGET_PACK_DOWNLOAD_TIMEOUT_SECS,
+        )
+        .await
+        {
+            Ok(()) => {
+                let raw = std::fs::read_to_string(&release_json_path).unwrap_or_default();
+                let _ = std::fs::remove_file(&release_json_path);
+                pick_github_release_asset_url(&raw)
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&release_json_path);
+                None
+            }
+        };
+        release_asset.unwrap_or_else(|| github_main_archive_url(&owner, &repo))
+    } else {
+        target_url.clone()
+    };
+
+    let mut temp_archive = downloads_dir.join(format!(
+        "widget_pack_{temp_id}.{}",
+        widget_pack_ext_from_url(&download_url).unwrap_or("bin")
+    ));
+    let mut _widget_pack_guards = vec![ActivePathGuard::global(&temp_archive)];
+
+    if let Err(err) = download_bounded_with_timeout(
+        download_url,
+        temp_archive.clone(),
+        MAX_WIDGET_PACK_DOWNLOAD_BYTES,
+        WIDGET_PACK_DOWNLOAD_TIMEOUT_SECS,
+    )
+    .await
+    {
+        let _ = std::fs::remove_file(&temp_archive);
+        let json = serde_json::json!({
+            "error": "Download Failed",
+            "message": err
+        });
+        send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    if is_probably_html_file(&temp_archive) {
+        let _ = std::fs::remove_file(&temp_archive);
+        let json = serde_json::json!({
+            "error": "Invalid Archive",
+            "message": "Downloaded content is an HTML page, not a .rmskin or .zip archive"
+        });
+        send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    if !wallpaper_core::widget_packs::is_widget_pack_archive_ext(&temp_archive) {
+        if let Some("zip") = detect_archive_ext_from_magic(&temp_archive) {
+            let renamed = temp_archive.with_extension("zip");
+            _widget_pack_guards.push(ActivePathGuard::global(&renamed));
+            if std::fs::rename(&temp_archive, &renamed).is_ok() {
+                temp_archive = renamed;
+            }
+        }
+    }
+
+    if !wallpaper_core::widget_packs::is_widget_pack_archive_ext(&temp_archive) {
+        let _ = std::fs::remove_file(&temp_archive);
+        let json = serde_json::json!({
+            "error": "Unsupported File Type",
+            "message": "Downloaded file is not a supported .rmskin or .zip widget pack archive"
+        });
+        send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let title = req.title.filter(|s| !s.trim().is_empty());
+    let source_url = Some(target_url);
+    let archive_for_worker = temp_archive.clone();
+    let import_res = tokio::task::spawn_blocking(move || {
+        wallpaper_core::widget_packs::import_widget_pack_archive(
+            &archive_for_worker,
+            title.as_deref(),
+            source_url.as_deref(),
+        )
+    })
+    .await;
+    let _ = std::fs::remove_file(&temp_archive);
+
+    match import_res {
+        Ok(Ok(pack)) => {
+            let json = serde_json::json!({
+                "success": true,
+                "pack": pack,
+            });
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+        }
+        Ok(Err(err)) => {
+            let json = serde_json::json!({
+                "error": "Widget Pack Import Failed",
+                "message": err,
+            });
+            send_json_response(stream, 422, "Unprocessable Entity", &json, allowed_origin).await?;
+        }
+        Err(err) => {
+            let json = serde_json::json!({
+                "error": "Widget Pack Import Failed",
+                "message": format!("Widget pack import worker failed: {err}"),
+            });
+            send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DeleteWidgetPackRequest {
+    id: String,
+}
+
+async fn handle_delete_widget_pack(
+    stream: &mut TcpStream,
+    body: &str,
+    allowed_origin: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let req: DeleteWidgetPackRequest = match serde_json::from_str(body) {
+        Ok(r) => r,
+        Err(e) => {
+            let json = serde_json::json!({
+                "error": "Bad Request",
+                "message": format!("Invalid JSON body: {e}")
+            });
+            send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+            return Ok(());
+        }
+    };
+
+    if !is_safe_widget_pack_id(&req.id) {
+        let json = serde_json::json!({
+            "error": "Bad Request",
+            "message": "Invalid widget pack id"
+        });
+        send_json_response(stream, 400, "Bad Request", &json, allowed_origin).await?;
+        return Ok(());
+    }
+
+    let id = req.id;
+    let id_for_worker = id.clone();
+    match tokio::task::spawn_blocking(move || {
+        wallpaper_core::widget_packs::delete_imported_widget_pack(&id_for_worker)
+    })
+    .await
+    {
+        Ok(Ok(())) => {
+            let json = serde_json::json!({
+                "success": true,
+                "id": id,
+            });
+            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
+        }
+        Ok(Err(err)) => {
+            let is_not_found = err.to_ascii_lowercase().contains("not found");
+            let (code, text) = if is_not_found {
+                (404, "Not Found")
+            } else {
+                (422, "Unprocessable Entity")
+            };
+            let json = serde_json::json!({
+                "error": "Widget Pack Delete Failed",
+                "message": err,
+            });
+            send_json_response(stream, code, text, &json, allowed_origin).await?;
+        }
+        Err(err) => {
+            let json = serde_json::json!({
+                "error": "Widget Pack Delete Failed",
+                "message": format!("Widget pack delete worker failed: {err}"),
+            });
+            send_json_response(stream, 502, "Bad Gateway", &json, allowed_origin).await?;
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn import_and_respond(
     stream: &mut TcpStream,
@@ -2872,6 +3305,10 @@ mod security_tests {
                 ("POST", "/api/icon-pack"),
                 ("POST", "/api/icon-pack/import-local"),
                 ("GET", "/api/icon-packs"),
+                ("POST", "/api/widget-pack"),
+                ("POST", "/api/widget-pack/import-local"),
+                ("POST", "/api/widget-pack/delete"),
+                ("GET", "/api/widget-packs"),
                 ("POST", "/extension/register"),
             ] {
                 let req = format!(
@@ -3141,6 +3578,124 @@ mod security_tests {
             Some("https://vsthemes.org/icons/pack.zip")
         );
         assert_eq!(remote.title.as_deref(), Some("Glass"));
+    }
+
+    #[test]
+    fn widget_pack_requests_deserialize_correctly() {
+        let local: ImportLocalWidgetPackRequest = serde_json::from_str(
+            r#"{"path":"C:\\Downloads\\mond.rmskin","title":"Mond","source_url":"https://visualskins.com/skin/mond"}"#,
+        )
+        .unwrap();
+        assert_eq!(local.path, r"C:\Downloads\mond.rmskin");
+        assert_eq!(local.title.as_deref(), Some("Mond"));
+        assert_eq!(
+            local.source_url.as_deref(),
+            Some("https://visualskins.com/skin/mond")
+        );
+
+        let remote: DownloadWidgetPackRequest = serde_json::from_str(
+            r#"{"url":"https://github.com/glzr-io/zebar","title":"Zebar"}"#,
+        )
+        .unwrap();
+        assert_eq!(remote.url, "https://github.com/glzr-io/zebar");
+        assert_eq!(remote.title.as_deref(), Some("Zebar"));
+
+        let del: DeleteWidgetPackRequest = serde_json::from_str(r#"{"id":"mond_123"}"#).unwrap();
+        assert_eq!(del.id, "mond_123");
+    }
+
+    #[test]
+    fn github_repo_url_normalization_and_release_asset_selection() {
+        assert_eq!(
+            parse_github_repo_root("https://github.com/owner/repo"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_repo_root("https://github.com/owner/repo/"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_repo_root("https://github.com/owner/repo.git?ref=1#readme"),
+            Some(("owner".to_string(), "repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_repo_root("https://www.github.com/my-org/my_skin"),
+            Some(("my-org".to_string(), "my_skin".to_string()))
+        );
+        for non_root in [
+            "https://github.com/owner/repo/releases",
+            "https://github.com/owner/repo/releases/download/v1.0/skin.rmskin",
+            "https://github.com/owner/repo/archive/refs/heads/main.zip",
+            "https://github.com/owner",
+            "https://github.com/",
+            "https://visualskins.com/skin/mond",
+            "https://github.com.evil.com/owner/repo",
+            "ftp://github.com/owner/repo",
+            "https://github.com/../repo",
+            "https://github.com/owner/..",
+        ] {
+            assert_eq!(parse_github_repo_root(non_root), None, "matched {non_root}");
+        }
+
+        assert_eq!(
+            github_latest_release_api_url("owner", "repo"),
+            "https://api.github.com/repos/owner/repo/releases/latest"
+        );
+        assert_eq!(
+            github_main_archive_url("owner", "repo"),
+            "https://github.com/owner/repo/archive/refs/heads/main.zip"
+        );
+
+        let release_json = r#"{
+            "assets": [
+                { "browser_download_url": "https://example.com/notes.txt" },
+                { "browser_download_url": "https://github.com/owner/repo/releases/download/v1/widget.zip" },
+                { "browser_download_url": "https://github.com/owner/repo/releases/download/v1/skin.rmskin" }
+            ]
+        }"#;
+        assert_eq!(
+            pick_github_release_asset_url(release_json),
+            Some("https://github.com/owner/repo/releases/download/v1/skin.rmskin".to_string())
+        );
+
+        let zip_only_json = r#"{
+            "assets": [
+                { "browser_download_url": "https://github.com/owner/repo/releases/download/v1/widget.zip" }
+            ]
+        }"#;
+        assert_eq!(
+            pick_github_release_asset_url(zip_only_json),
+            Some("https://github.com/owner/repo/releases/download/v1/widget.zip".to_string())
+        );
+
+        let bad_scheme_json = r#"{
+            "assets": [
+                { "browser_download_url": "file:///C:/evil.rmskin" }
+            ]
+        }"#;
+        assert_eq!(pick_github_release_asset_url(bad_scheme_json), None);
+    }
+
+    #[test]
+    fn widget_pack_id_validation_and_auth_guard() {
+        assert!(is_safe_widget_pack_id("mond_abc123"));
+        assert!(is_safe_widget_pack_id("zebar-pack-1"));
+        for bad in ["", ".", "..", "a/../b", "a/b", "a\\b", "C:evil", "a\0b", " id "] {
+            assert!(!is_safe_widget_pack_id(bad), "accepted {bad:?}");
+        }
+
+        for (method, path) in [
+            ("GET", "/api/widget-packs"),
+            ("GET", "/api/widget-packs/"),
+            ("POST", "/api/widget-pack"),
+            ("POST", "/api/widget-pack/"),
+            ("POST", "/api/widget-pack/import-local"),
+            ("POST", "/api/widget-pack/import-local/"),
+            ("POST", "/api/widget-pack/delete"),
+            ("POST", "/api/widget-pack/delete/"),
+        ] {
+            assert!(requires_auth(method, path), "missing auth for {method} {path}");
+        }
     }
 
     fn test_state(data_dir: PathBuf) -> WebApiState {

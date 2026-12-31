@@ -20,6 +20,7 @@ const DEFAULT_SETTINGS = {
   autoApplyZipDownloads: true,
   deleteZipAfterImport: false,
   autoImportIconPacks: true,
+  autoImportWidgetPacks: true,
 };
 
 const RESTRICTED_URL_RE = /^(chrome|brave|edge|opera|vivaldi|about|chrome-extension|devtools|view-source):/i;
@@ -467,6 +468,7 @@ async function getSettings() {
     "autoImportZipDownloads",
     "deleteZipAfterImport",
     "autoImportIconPacks",
+    "autoImportWidgetPacks",
   ]);
   return {
     hoverBadgesEnabled:
@@ -492,6 +494,10 @@ async function getSettings() {
       typeof stored.autoImportIconPacks === "boolean"
         ? stored.autoImportIconPacks
         : DEFAULT_SETTINGS.autoImportIconPacks,
+    autoImportWidgetPacks:
+      typeof stored.autoImportWidgetPacks === "boolean"
+        ? stored.autoImportWidgetPacks
+        : DEFAULT_SETTINGS.autoImportWidgetPacks,
   };
 }
 
@@ -521,6 +527,10 @@ async function updateSettings(patch) {
       typeof patch.autoImportIconPacks === "boolean"
         ? patch.autoImportIconPacks
         : current.autoImportIconPacks,
+    autoImportWidgetPacks:
+      typeof patch.autoImportWidgetPacks === "boolean"
+        ? patch.autoImportWidgetPacks
+        : current.autoImportWidgetPacks,
   };
   await chrome.storage.local.set(next);
   return next;
@@ -837,6 +847,90 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "importWidgetPack") {
+    void (async () => {
+      const tabId = sender.tab ? sender.tab.id : message.tabId ?? null;
+      const showToast = Boolean(sender.tab || message.fromPage);
+      const packUrl = typeof message.url === "string" ? message.url.trim() : "";
+      const packTitle =
+        (typeof message.title === "string" && message.title.trim()) || "Widget Pack";
+
+      if (!/^https?:\/\//i.test(packUrl)) {
+        const errMsg = "Missing or invalid widget pack URL.";
+        notifyUser("Widget Pack Import Failed", errMsg);
+        sendResponse({ success: false, error: errMsg });
+        return;
+      }
+
+      let { daemonOnline = false, lastHealthCheck = 0 } = await getSessionState([
+        "daemonOnline",
+        "lastHealthCheck",
+      ]);
+      if (!daemonOnline && Date.now() - lastHealthCheck > 5000) {
+        daemonOnline = await checkDaemonHealth();
+      }
+      if (!daemonOnline) {
+        const errMsg = "RustWallpaper daemon is not running. Please start the desktop app.";
+        notifyUser("RustWallpaper Not Running", errMsg);
+        if (showToast) {
+          await sendToastToTab(tabId, "RustWallpaper desktop app is offline.", "error");
+        }
+        sendResponse({ success: false, error: errMsg, daemonOffline: true });
+        return;
+      }
+
+      if (showToast) {
+        await sendToastToTab(tabId, "Importing widget pack into RustWallpaper...", "info");
+      }
+
+      try {
+        const { ok, status, needsPairing, data } = await postLocalJsonWithRetry(
+          "/api/widget-pack",
+          { url: packUrl, title: packTitle },
+          120000
+        );
+        if (needsPairing) {
+          await notifyPairingRequired(tabId);
+          sendResponse({
+            success: false,
+            needsPairing: true,
+            error: "Extension is not paired. Open the popup and enter a pairing code.",
+          });
+          return;
+        }
+        if (!ok || !data || data.success === false) {
+          const errMsg = (data && (data.message || data.error)) || `Server responded with ${status}`;
+          notifyUser("Widget Pack Import Failed", errMsg);
+          if (showToast) {
+            await sendToastToTab(tabId, errMsg, "error");
+          }
+          sendResponse({ success: false, error: errMsg });
+          return;
+        }
+
+        await notifyWidgetPackImported(data, packTitle, tabId, showToast);
+        sendResponse({ success: true, data });
+      } catch (err) {
+        const isOffline =
+          err &&
+          (err.name === "AbortError" ||
+            (err.message && (err.message.includes("Failed to fetch") || err.message.includes("NetworkError"))));
+        const errMsg = isOffline
+          ? "RustWallpaper daemon is offline. Please start the desktop app."
+          : (err && err.message) || "Failed to import widget pack.";
+        notifyUser(
+          isOffline ? "RustWallpaper Not Running" : "Widget Pack Import Failed",
+          errMsg
+        );
+        if (showToast) {
+          await sendToastToTab(tabId, errMsg, "error");
+        }
+        sendResponse({ success: false, error: errMsg, daemonOffline: isOffline });
+      }
+    })();
+    return true;
+  }
+
   if (message.action === "CLEAR_HISTORY") {
     void (async () => {
       await chrome.storage.local.set({ wallpaperHistory: [] });
@@ -931,7 +1025,7 @@ function isLikelyIconPackDownload(item) {
 function deriveTitleFromDownload(item, fallback = "Web Wallpaper") {
   const rawPath = (item && item.filename) || "";
   const baseName = rawPath.split(/[\\/]/).pop() || "";
-  let stem = baseName.replace(/\.(zip|rar|7z|mp4|webm|mkv|mov)$/i, "");
+  let stem = baseName.replace(/\.(rmskin|zip|rar|7z|mp4|webm|mkv|mov)$/i, "");
   stem = stem.replace(/^[a-z0-9]{8,12}-/i, "");
   stem = stem.replace(/^mylivewallpapers-com-/i, "");
   const cleaned = stem.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
@@ -1065,6 +1159,69 @@ async function tryImportLocalIconPack(item, downloadId, deleteAfterImport) {
   return { imported: true, ignored: false };
 }
 
+async function notifyWidgetPackImported(resData, fallbackName, tabId = null, showToast = true) {
+  const pack = (resData && resData.pack) || resData || {};
+  const packName = pack.name || fallbackName || "Widget Pack";
+  const filesCount = typeof pack.files_count === "number" ? pack.files_count : null;
+  const details = filesCount !== null ? `${packName} · ${filesCount} files` : packName;
+
+  notifyUser("Widget Pack Imported", `${details} — Open Widgets tab to view`);
+
+  if (!showToast) return;
+  try {
+    let targetTabId = tabId;
+    if (typeof targetTabId !== "number") {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      targetTabId = activeTab && typeof activeTab.id === "number" ? activeTab.id : null;
+    }
+    if (typeof targetTabId === "number") {
+      await sendToastToTab(targetTabId, `Widget Pack Imported: ${packName}`, "success");
+    }
+  } catch (_) {}
+}
+
+async function tryImportLocalWidgetPack(item, downloadId, deleteAfterImport) {
+  const payload = {
+    path: item.filename,
+    title: deriveTitleFromDownload(item, "Widget Pack"),
+    source_url: item.finalUrl || item.url || "",
+  };
+
+  try {
+    const { ok, status, needsPairing, data: resData } = await postLocalJsonWithRetry(
+      "/api/widget-pack/import-local",
+      payload,
+      120000
+    );
+    if (needsPairing) {
+      await notifyPairingRequired();
+      return { imported: false, needsPairing: true };
+    }
+    if (!ok || !resData || resData.success === false) {
+      const errMsg =
+        (resData && (resData.message || resData.error)) || `Server responded with ${status}`;
+      notifyUser("Widget Pack Import Failed", errMsg);
+      return { imported: false };
+    }
+
+    await notifyWidgetPackImported(resData, payload.title);
+    await cleanupCompletedDownload(downloadId, deleteAfterImport);
+    return { imported: true };
+  } catch (err) {
+    const isOffline =
+      err &&
+      (err.name === "AbortError" ||
+        (err.message && (err.message.includes("Failed to fetch") || err.message.includes("NetworkError"))));
+    notifyUser(
+      isOffline ? "RustWallpaper Not Running" : "Widget Pack Import Failed",
+      isOffline
+        ? "RustWallpaper daemon is offline. Please start the desktop app."
+        : (err && err.message) || "Failed to import local widget pack."
+    );
+    return { imported: false };
+  }
+}
+
 async function handleCompletedDownload(downloadId) {
   try {
     const stored = await chrome.storage.local.get([
@@ -1072,6 +1229,7 @@ async function handleCompletedDownload(downloadId) {
       "autoApplyZipDownloads",
       "deleteZipAfterImport",
       "autoImportIconPacks",
+      "autoImportWidgetPacks",
       "targetMonitor",
     ]);
     const autoImportZip =
@@ -1082,22 +1240,46 @@ async function handleCompletedDownload(downloadId) {
       stored.autoImportIconPacks !== undefined
         ? Boolean(stored.autoImportIconPacks)
         : DEFAULT_SETTINGS.autoImportIconPacks;
+    const autoImportWidgetPacks =
+      stored.autoImportWidgetPacks !== undefined
+        ? Boolean(stored.autoImportWidgetPacks)
+        : DEFAULT_SETTINGS.autoImportWidgetPacks;
     const deleteZipAfterImport =
       stored.deleteZipAfterImport !== undefined
         ? Boolean(stored.deleteZipAfterImport)
         : DEFAULT_SETTINGS.deleteZipAfterImport;
-    if (!autoImportZip && !autoImportIconPacks) return;
+    if (!autoImportZip && !autoImportIconPacks && !autoImportWidgetPacks) return;
 
     const { processedDownloadIds = [] } = await getSessionState(["processedDownloadIds"]);
     if (processedDownloadIds.includes(downloadId)) return;
 
     const results = await chrome.downloads.search({ id: downloadId });
     const item = results && results[0];
+    if (!item || !item.filename) {
+      return;
+    }
+
+    const isRmSkin = /\.rmskin$/i.test(item.filename);
     if (
-      !item ||
-      !item.filename ||
-      (!ICON_PACK_ARCHIVE_RE.test(item.filename) && !WALLPAPER_MEDIA_DOWNLOAD_RE.test(item.filename))
+      !isRmSkin &&
+      !ICON_PACK_ARCHIVE_RE.test(item.filename) &&
+      !WALLPAPER_MEDIA_DOWNLOAD_RE.test(item.filename)
     ) {
+      return;
+    }
+
+    if (isRmSkin) {
+      if (!autoImportWidgetPacks) return;
+      const nextIds = [downloadId, ...processedDownloadIds].slice(0, 50);
+      await setSessionState({ processedDownloadIds: nextIds });
+
+      let { daemonOnline = false } = await getSessionState(["daemonOnline"]);
+      if (!daemonOnline) {
+        daemonOnline = await checkDaemonHealth();
+      }
+      if (!daemonOnline) return;
+
+      await tryImportLocalWidgetPack(item, downloadId, deleteZipAfterImport);
       return;
     }
 

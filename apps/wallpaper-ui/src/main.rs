@@ -19,6 +19,7 @@ mod desktop {
     mod overview;
     mod settings;
     mod theme;
+    mod ui_kit;
     mod widgets;
     use eframe::egui;
     use std::collections::{HashMap, HashSet};
@@ -415,6 +416,21 @@ mod desktop {
         pub(crate) update_error: Option<String>,
         pub(crate) i18n: wallpaper_core::Translator,
         pub(crate) update_result: Option<wallpaper_core::updater::UpdateCheckResult>,
+        /// Open/closed state of the collapsible Settings groups.
+        ///
+        /// Shared via `Rc` so the collapsible renderer can read and update the
+        /// state without holding a borrow of the whole app.
+        pub(crate) settings_sections: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
+        /// Currently selected Settings group (empty = show every group).
+        pub(crate) settings_filter: String,
+        /// Free-text filter applied to Settings group titles.
+        pub(crate) settings_search: String,
+        /// Active category filter on the Widgets page (empty = show every category).
+        pub(crate) widgets_filter: String,
+        /// Tracks the last `notice` string turned into a floating toast.
+        last_notice_seen: String,
+        /// Active floating toast `(message, status, shown_at)`.
+        toast: Option<(String, ui_kit::Status, Instant)>,
     }
 
     impl DesktopApp {
@@ -625,6 +641,14 @@ mod desktop {
                     &prefs.language,
                     wallpaper_core::Translator::default_search_dirs(),
                 ),
+                settings_sections: std::rc::Rc::new(std::cell::RefCell::new(
+                    std::collections::HashMap::new(),
+                )),
+                settings_filter: String::new(),
+                settings_search: String::new(),
+                widgets_filter: String::new(),
+                last_notice_seen: String::new(),
+                toast: None,
             };
             app.start_update_check(false);
             app
@@ -932,28 +956,68 @@ mod desktop {
             resp
         }
 
-        fn nav_tab(&self, ui: &mut egui::Ui, page: Page, label: &str) -> bool {
+        /// Renders one navigation pill with clean spacing between icon and label.
+        fn nav_tab_with_icon(
+            &self,
+            ui: &mut egui::Ui,
+            page: Page,
+            label: &str,
+            icon: Option<icons::Icon>,
+            shortcut_hint: &str,
+        ) -> bool {
             let active = self.page == page;
+            let accent = accent_color(&self.theme);
+            let icon_color = if active { accent } else { secondary_text(&self.theme) };
             let text_color = if active {
                 primary_text(&self.theme)
             } else {
                 secondary_text(&self.theme)
             };
-            let text = egui::RichText::new(label).size(13.0).color(text_color);
-            let btn = egui::Button::new(if active { text.strong() } else { text })
-                .fill(egui::Color32::TRANSPARENT)
-                .stroke(egui::Stroke::NONE)
-                .min_size(egui::vec2(0.0, 30.0))
-                .rounding(egui::Rounding::same(6.0));
-            let resp = ui.add(btn);
+
+            let font_id = egui::FontId::proportional(12.5);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_string(), font_id, text_color);
+            let icon_slot = if icon.is_some() { 15.0 + 6.0 } else { 0.0 };
+            let pad_x = 11.0;
+            let size = egui::vec2(pad_x * 2.0 + icon_slot + galley.size().x, 30.0);
+            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            let resp = resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{label} ({shortcut_hint})"));
+            let painter = ui.painter();
+            let fill = if active {
+                soft_accent(&self.theme)
+            } else if resp.hovered() {
+                egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 18)
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            painter.rect_filled(rect, egui::Rounding::same(8.0), fill);
             if active {
-                let y = resp.rect.bottom() - 1.0;
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(resp.rect.left() + 6.0, y),
-                        egui::pos2(resp.rect.right() - 6.0, y),
-                    ],
-                    egui::Stroke::new(2.0_f32, accent_color(&self.theme)),
+                painter.rect_stroke(
+                    rect,
+                    egui::Rounding::same(8.0),
+                    egui::Stroke::new(1.0_f32, accent),
+                );
+            }
+            let mut x = rect.left() + pad_x;
+            if let Some(icon) = icon {
+                let icon_rect = egui::Rect::from_min_size(
+                    egui::pos2(x, rect.center().y - 7.5),
+                    egui::vec2(15.0, 15.0),
+                );
+                icons::paint_icon(painter, icon_rect, icon, icon_color);
+                x += 15.0 + 6.0;
+            }
+            let text_pos = egui::pos2(x, rect.center().y - galley.size().y * 0.5);
+            painter.galley(text_pos, galley.clone(), text_color);
+            // Subtle faux-bold pass on the active tab label.
+            if active {
+                painter.galley(
+                    egui::pos2(text_pos.x + 0.35, text_pos.y),
+                    galley,
+                    text_color,
                 );
             }
             resp.clicked()
@@ -961,30 +1025,77 @@ mod desktop {
 
         /// Renders all primary navigation tabs horizontally; used inside `horizontal` or `horizontal_wrapped`.
         fn render_nav_tabs(&mut self, ui: &mut egui::Ui) {
-            if self.nav_tab(ui, Page::Overview, self.i18n.t("nav.overview")) {
-                self.page = Page::Overview;
+            let tabs = [
+                (Page::Overview, self.i18n.t("nav.overview"), icons::Icon::Grid, "Ctrl+1"),
+                (Page::Library, self.i18n.t("nav.library"), icons::Icon::Layers, "Ctrl+2"),
+                (Page::Browse, self.i18n.t("nav.browse"), icons::Icon::Globe, "Ctrl+3"),
+                (Page::Monitors, self.i18n.t("nav.monitors"), icons::Icon::Monitor, "Ctrl+4"),
+                (Page::Widgets, self.i18n.t("nav.widgets"), icons::Icon::Window, "Ctrl+5"),
+                (Page::Extension, self.i18n.t("nav.extension"), icons::Icon::Puzzle, "Ctrl+6"),
+                (Page::Appearance, self.i18n.t("nav.appearance"), icons::Icon::Palette, "Ctrl+7"),
+                (Page::Settings, self.i18n.t("nav.settings"), icons::Icon::Settings, "Ctrl+8"),
+            ];
+            for (page, label, icon, shortcut) in tabs {
+                if self.nav_tab_with_icon(ui, page, label, Some(icon), shortcut) {
+                    self.page = page;
+                }
             }
-            if self.nav_tab(ui, Page::Library, self.i18n.t("nav.library")) {
-                self.page = Page::Library;
-            }
-            if self.nav_tab(ui, Page::Browse, self.i18n.t("nav.browse")) {
-                self.page = Page::Browse;
-            }
-            if self.nav_tab(ui, Page::Monitors, self.i18n.t("nav.monitors")) {
-                self.page = Page::Monitors;
-            }
-            if self.nav_tab(ui, Page::Widgets, self.i18n.t("nav.widgets")) {
-                self.page = Page::Widgets;
-            }
-            if self.nav_tab(ui, Page::Extension, self.i18n.t("nav.extension")) {
-                self.page = Page::Extension;
-            }
-            if self.nav_tab(ui, Page::Appearance, self.i18n.t("nav.appearance")) {
-                self.page = Page::Appearance;
-            }
-            if self.nav_tab(ui, Page::Settings, self.i18n.t("nav.settings")) {
-                self.page = Page::Settings;
-            }
+        }
+
+        /// Top-bar action rendered with reserved space for a vector icon + label.
+        fn topbar_action(
+            &self,
+            ui: &mut egui::Ui,
+            icon: icons::Icon,
+            label: &str,
+            tooltip: &str,
+            active: bool,
+        ) -> egui::Response {
+            let accent = accent_color(&self.theme);
+            let color = if active { accent } else { primary_text(&self.theme) };
+            let font_id = egui::FontId::proportional(11.5);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_string(), font_id, color);
+            let pad_x = 9.0;
+            let icon_w = 13.0;
+            let gap = 5.0;
+            let size = egui::vec2(pad_x * 2.0 + icon_w + gap + galley.size().x, 28.0);
+            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let fill = if active {
+                soft_accent(&self.theme)
+            } else if resp.hovered() {
+                egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 18)
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            let stroke_color = if active || resp.hovered() {
+                accent
+            } else {
+                chip_stroke(&self.theme, false)
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, egui::Rounding::same(7.0), fill);
+            painter.rect_stroke(
+                rect,
+                egui::Rounding::same(7.0),
+                egui::Stroke::new(1.0_f32, stroke_color),
+            );
+            let icon_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + pad_x, rect.center().y - icon_w * 0.5),
+                egui::vec2(icon_w, icon_w),
+            );
+            icons::paint_icon(painter, icon_rect, icon, color);
+            painter.galley(
+                egui::pos2(
+                    rect.left() + pad_x + icon_w + gap,
+                    rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                color,
+            );
+            resp.on_hover_text(tooltip)
         }
 
         /// Renders right-aligned top bar actions (Tray, Boot, Icons, Status, Update, Import, Search).
@@ -1001,19 +1112,14 @@ mod desktop {
             search_width: f32,
         ) {
             // Minimize to Tray
-            if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new(self.i18n.t("topbar.tray"))
-                            .size(12.0)
-                            .color(secondary_text(&self.theme)),
-                    )
-                    .fill(egui::Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::new(1.0_f32, chip_stroke(&self.theme, false)))
-                    .rounding(egui::Rounding::same(7.0))
-                    .min_size(egui::vec2(0.0, 28.0)),
+            if self
+                .topbar_action(
+                    ui,
+                    icons::Icon::ArrowDown,
+                    self.i18n.t("topbar.tray"),
+                    "Minimize to Windows system tray",
+                    false,
                 )
-                .on_hover_text("Minimize to Windows system tray")
                 .clicked()
             {
                 self.window_visible = false;
@@ -1034,32 +1140,18 @@ mod desktop {
 
             // Quick Toggle: Start on Boot
             let boot_lbl = if self.autostart_enabled {
-                "🚀 Boot: On"
+                "Boot: On"
             } else {
-                "🚀 Boot: Off"
+                "Boot: Off"
             };
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new(boot_lbl).size(11.5).color(
-                        if self.autostart_enabled {
-                            success_color(&self.theme)
-                        } else {
-                            primary_text(&self.theme)
-                        },
-                    ))
-                    .fill(if self.autostart_enabled {
-                        if dark {
-                            egui::Color32::from_rgb(20, 48, 36)
-                        } else {
-                            egui::Color32::from_rgb(212, 239, 222)
-                        }
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    })
-                    .rounding(egui::Rounding::same(7.0))
-                    .min_size(egui::vec2(0.0, 28.0)),
+            if self
+                .topbar_action(
+                    ui,
+                    icons::Icon::Power,
+                    boot_lbl,
+                    "Toggle Start on Windows Boot (--tray)",
+                    self.autostart_enabled,
                 )
-                .on_hover_text("Toggle Start on Windows Boot (--tray)")
                 .clicked()
             {
                 let next = !self.autostart_enabled;
@@ -1080,28 +1172,18 @@ mod desktop {
 
             // Quick Toggle: Hide/Show Desktop Icons
             let icons_lbl = if snapshot.desktop_icons_hidden {
-                format!("👁 {}", self.i18n.t("topbar.show_icons"))
+                self.i18n.t("topbar.show_icons")
             } else {
-                format!("🙈 {}", self.i18n.t("topbar.hide_icons"))
+                self.i18n.t("topbar.hide_icons")
             };
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new(icons_lbl).size(11.5).color(
-                        if snapshot.desktop_icons_hidden {
-                            accent
-                        } else {
-                            primary_text(&self.theme)
-                        },
-                    ))
-                    .fill(if snapshot.desktop_icons_hidden {
-                        soft_accent(&self.theme)
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    })
-                    .rounding(egui::Rounding::same(7.0))
-                    .min_size(egui::vec2(0.0, 28.0)),
+            if self
+                .topbar_action(
+                    ui,
+                    icons::Icon::Monitor,
+                    icons_lbl,
+                    "Toggle Windows Desktop Icons (Alt+H)",
+                    snapshot.desktop_icons_hidden,
                 )
-                .on_hover_text("Toggle Windows Desktop Icons (Alt+H)")
                 .clicked()
             {
                 let next = !snapshot.desktop_icons_hidden;
@@ -1116,66 +1198,16 @@ mod desktop {
             }
 
             // Live Status Pill
-            let (pill_bg, dot_color, status_text) = if snapshot.connected {
+            let (status_kind, status_text) = if snapshot.connected {
                 if playing_count > 0 {
-                    (
-                        if dark {
-                            egui::Color32::from_rgb(16, 36, 26)
-                        } else {
-                            egui::Color32::from_rgb(214, 240, 224)
-                        },
-                        success_color(&self.theme),
-                        format!("{playing_count} Active"),
-                    )
+                    (ui_kit::Status::Ok, format!("{playing_count} Active"))
                 } else {
-                    (
-                        if dark {
-                            egui::Color32::from_rgb(30, 27, 16)
-                        } else {
-                            egui::Color32::from_rgb(248, 236, 212)
-                        },
-                        warning_color(&self.theme),
-                        "Paused".to_string(),
-                    )
+                    (ui_kit::Status::Warn, "Paused".to_string())
                 }
             } else {
-                (
-                    if dark {
-                        egui::Color32::from_rgb(38, 18, 22)
-                    } else {
-                        egui::Color32::from_rgb(248, 220, 222)
-                    },
-                    danger_color(&self.theme),
-                    "Offline".to_string(),
-                )
+                (ui_kit::Status::Error, "Offline".to_string())
             };
-            egui::Frame::none()
-                .fill(pill_bg)
-                .stroke(egui::Stroke::new(
-                    1.0_f32,
-                    egui::Color32::from_rgba_unmultiplied(
-                        dot_color.r(),
-                        dot_color.g(),
-                        dot_color.b(),
-                        60,
-                    ),
-                ))
-                .rounding(egui::Rounding::same(14.0))
-                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (dot_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                        ui.painter()
-                            .circle_filled(dot_rect.center(), 3.5, dot_color);
-                        ui.label(
-                            egui::RichText::new(status_text)
-                                .size(11.5)
-                                .strong()
-                                .color(dot_color),
-                        );
-                    });
-                });
+            ui_kit::status_pill(ui, status_kind, &status_text, &self.theme);
 
             // One-click Software Update Pill
             if let Some((version, setup_url)) = self
@@ -1225,26 +1257,74 @@ mod desktop {
                 }
             }
 
-            // + Import button
-            if ui
-                .add_enabled(
-                    snapshot.connected,
-                    egui::Button::new(
-                        egui::RichText::new(self.i18n.t("topbar.import"))
-                            .size(12.5)
-                            .strong()
-                            .color(accent),
-                    )
-                    .fill(egui::Color32::from_rgba_unmultiplied(
-                        accent.r(),
-                        accent.g(),
-                        accent.b(),
-                        28,
-                    ))
-                    .stroke(egui::Stroke::new(1.0_f32, accent))
-                    .rounding(egui::Rounding::same(7.0))
-                    .min_size(egui::vec2(0.0, 28.0)),
-                )
+            // + Import button (custom layout so the upload icon never overlaps text)
+            let import_resp = {
+                let enabled = snapshot.connected;
+                let lbl = self.i18n.t("topbar.import");
+                let lbl = lbl.trim_start_matches('+').trim();
+                let fg = if enabled {
+                    accent
+                } else {
+                    secondary_text(&self.theme)
+                };
+                let font_id = egui::FontId::proportional(12.0);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(lbl.to_string(), font_id, fg);
+                let pad_x = 10.0;
+                let icon_w = 13.0;
+                let gap = 5.0;
+                let size = egui::vec2(pad_x * 2.0 + icon_w + gap + galley.size().x, 28.0);
+                let sense = if enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                };
+                let (rect, mut resp) = ui.allocate_exact_size(size, sense);
+                if enabled {
+                    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+                let alpha = if !enabled {
+                    12
+                } else if resp.hovered() {
+                    46
+                } else {
+                    28
+                };
+                let painter = ui.painter();
+                painter.rect_filled(
+                    rect,
+                    egui::Rounding::same(7.0),
+                    egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha),
+                );
+                painter.rect_stroke(
+                    rect,
+                    egui::Rounding::same(7.0),
+                    egui::Stroke::new(
+                        1.0_f32,
+                        if enabled {
+                            accent
+                        } else {
+                            chip_stroke(&self.theme, false)
+                        },
+                    ),
+                );
+                let icon_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + pad_x, rect.center().y - icon_w * 0.5),
+                    egui::vec2(icon_w, icon_w),
+                );
+                icons::paint_icon(painter, icon_rect, icons::Icon::ArrowUp, fg);
+                painter.galley(
+                    egui::pos2(
+                        rect.left() + pad_x + icon_w + gap,
+                        rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    fg,
+                );
+                resp
+            };
+            if import_resp
                 .on_hover_text("Import local video, image, or HTML5 wallpapers")
                 .clicked()
             {
@@ -1281,7 +1361,7 @@ mod desktop {
                 }
             }
 
-            // Command Search / URL Bar (Ctrl+K)
+            // Command Search / URL Bar (Ctrl+K) — forced LTR inside RTL top bar.
             egui::Frame::none()
                 .fill(if dark {
                     egui::Color32::from_rgb(18, 20, 28)
@@ -1292,19 +1372,25 @@ mod desktop {
                 .rounding(egui::Rounding::same(8.0))
                 .inner_margin(egui::Margin::symmetric(10.0, 4.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Ctrl+K")
-                                .size(10.5)
-                                .color(secondary_text(&self.theme)),
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        icons::draw_icon(
+                            ui,
+                            icons::Icon::Search,
+                            13.0,
+                            secondary_text(&self.theme),
                         );
+                        ui.add_space(4.0);
+                        let input_w = (ui.available_width() - 56.0).max(search_width.min(180.0));
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.query.search)
                                 .id(search_id)
                                 .frame(false)
-                                .desired_width(search_width)
+                                .desired_width(input_w)
                                 .hint_text("Search library or paste URL…"),
                         );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui_kit::badge(ui, "Ctrl+K", &self.theme);
+                        });
                         if resp.changed()
                             && !self.query.search.trim().is_empty()
                             && !self.query.search.trim().starts_with("http://")
@@ -1958,6 +2044,30 @@ mod desktop {
             if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
                 ctx.memory_mut(|m| m.request_focus(search_id));
             }
+            // Ctrl+1..8 jump straight to a page; Ctrl+0 returns to Overview.
+            let shortcut_page = ctx.input(|i| {
+                if !i.modifiers.command || i.modifiers.shift {
+                    return None;
+                }
+                let pages = [
+                    (egui::Key::Num1, Page::Overview),
+                    (egui::Key::Num2, Page::Library),
+                    (egui::Key::Num3, Page::Browse),
+                    (egui::Key::Num4, Page::Monitors),
+                    (egui::Key::Num5, Page::Widgets),
+                    (egui::Key::Num6, Page::Extension),
+                    (egui::Key::Num7, Page::Appearance),
+                    (egui::Key::Num8, Page::Settings),
+                    (egui::Key::Num0, Page::Overview),
+                ];
+                pages
+                    .iter()
+                    .find(|(key, _)| i.key_pressed(*key))
+                    .map(|(_, page)| *page)
+            });
+            if let Some(page) = shortcut_page {
+                self.page = page;
+            }
 
             let dark = self.theme.dark_mode;
             let accent = accent_color(&self.theme);
@@ -2159,6 +2269,46 @@ mod desktop {
 
             // Keep GPU texture memory bounded and retain only thumbnails used by this frame.
             self.prune_texture_cache();
+
+            // Promote any new `self.notice` into a floating toast notification.
+            if self.notice != self.last_notice_seen {
+                self.last_notice_seen = self.notice.clone();
+                let trimmed = self.notice.trim();
+                if !trimmed.is_empty() {
+                    let lower = trimmed.to_lowercase();
+                    let status = if lower.contains("error")
+                        || lower.contains("failed")
+                        || lower.contains("could not")
+                        || lower.contains("disconnected")
+                    {
+                        ui_kit::Status::Error
+                    } else if lower.contains("warn")
+                        || lower.contains("paused")
+                        || lower.contains("no ready")
+                        || lower.contains("throttl")
+                    {
+                        ui_kit::Status::Warn
+                    } else {
+                        ui_kit::Status::Ok
+                    };
+                    self.toast = Some((trimmed.to_string(), status, Instant::now()));
+                }
+            }
+            if self.screenshot_runner.is_none() {
+                if let Some((msg, status, mut shown_at)) = self.toast.take() {
+                    let (dismissed, hovered) =
+                        ui_kit::toast(ctx, status, &msg, &self.theme);
+                    if hovered {
+                        // Pause auto-dismiss while the user is reading/hovering the toast.
+                        shown_at = Instant::now();
+                    }
+                    if !dismissed && shown_at.elapsed() < Duration::from_secs(4) {
+                        self.toast = Some((msg, status, shown_at));
+                        ctx.request_repaint_after(Duration::from_millis(250));
+                    }
+                }
+            }
+
             self.tick_screenshot_runner(ctx, &snapshot);
 
             // Drag-and-drop overlay indicator

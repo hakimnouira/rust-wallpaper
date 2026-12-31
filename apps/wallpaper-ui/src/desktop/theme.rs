@@ -197,15 +197,21 @@ impl UiTheme {
     }
 }
 
+/// Background fill color used by raised card surfaces.
+pub fn card_fill(theme: &UiTheme) -> egui::Color32 {
+    let (_, _background, dark) = theme.colors();
+    if dark {
+        egui::Color32::from_rgb(18, 20, 28)
+    } else {
+        egui::Color32::from_rgb(236, 241, 247)
+    }
+}
+
 /// Raised surface used for cards, settings groups and status tiles.
 pub fn card_frame(theme: &UiTheme) -> egui::Frame {
     let (_, _background, dark) = theme.colors();
     egui::Frame::none()
-        .fill(if dark {
-            egui::Color32::from_rgb(18, 20, 28)
-        } else {
-            egui::Color32::from_rgb(236, 241, 247)
-        })
+        .fill(card_fill(theme))
         .stroke(egui::Stroke::new(
             1.0_f32,
             if dark {

@@ -12,7 +12,7 @@ use wallpaper_core::widgets::{
     DesktopWidgetConfig, DesktopWidgetKind, WidgetOverlaySettings, WidgetThemePreset,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WidgetInteraction {
     MediaPrev,
     MediaPlayPause,
@@ -23,6 +23,16 @@ pub enum WidgetInteraction {
     TodoToggle(usize),
     StocksToggleMode,
     QuickSearchOpen,
+    HabitIncrement(usize),
+    AudioToggleMute,
+    AudioSetVolumePct(f32),
+    AudioSelectDevice(String),
+    MicToggleMute,
+    MicSetVolumePct(f32),
+    BrightnessSetPct(f32),
+    IslandToggleExpand,
+    VirtualDesktopSelect(u8),
+    QuickAction(u8),
 }
 
 /// Premultiplied BGRA pixel buffer (matches Win32 32-bit DIB layout).
@@ -654,6 +664,32 @@ pub fn widget_base_dimensions(cfg: &DesktopWidgetConfig) -> (f32, f32) {
         DesktopWidgetKind::ServiceMonitor => (300.0, 176.0),
         DesktopWidgetKind::RssFeed => (320.0, 180.0),
         DesktopWidgetKind::CalendarEvents => (320.0, 180.0),
+        DesktopWidgetKind::CircularRings => (320.0, 128.0),
+        DesktopWidgetKind::LiveSparkline => (320.0, 132.0),
+        DesktopWidgetKind::HabitRings => (300.0, 130.0),
+        DesktopWidgetKind::AudioSlider => (300.0, 96.0),
+        DesktopWidgetKind::AudioDevices => (300.0, 196.0),
+        DesktopWidgetKind::MicSlider => (300.0, 96.0),
+        DesktopWidgetKind::KeyboardLayout => (240.0, 104.0),
+        DesktopWidgetKind::DynamicIsland => {
+            if cfg.island_expanded {
+                (420.0, 132.0)
+            } else {
+                (360.0, 54.0)
+            }
+        }
+        DesktopWidgetKind::BrightnessSlider => (300.0, 108.0),
+        DesktopWidgetKind::VirtualDesktop => (300.0, 108.0),
+        DesktopWidgetKind::QuickActions => (320.0, 96.0),
+        DesktopWidgetKind::EwwDashboard => (360.0, 176.0),
+        DesktopWidgetKind::TokyoSystray => (248.0, 248.0),
+        DesktopWidgetKind::AxarvaSliders => (280.0, 152.0),
+        DesktopWidgetKind::AdiArinBar => (396.0, 146.0),
+        DesktopWidgetKind::TokyoDashboard => (700.0, 392.0),
+        DesktopWidgetKind::AxarvaSidebar => (280.0, 486.0),
+        DesktopWidgetKind::AdiNordDashboard => (700.0, 368.0),
+        DesktopWidgetKind::DeskGlazeClock => (220.0, 116.0),
+        DesktopWidgetKind::DeskGlazeWorkbench => (264.0, 152.0),
     }
 }
 
@@ -667,6 +703,18 @@ pub fn render_widget_buffer_themed(
 ) -> PixelBuffer {
     let s = cfg.scale.clamp(0.5, 2.5);
     let op = cfg.opacity.clamp(0.2, 1.0);
+    if matches!(
+        cfg.kind,
+        DesktopWidgetKind::TokyoDashboard
+            | DesktopWidgetKind::AxarvaSidebar
+            | DesktopWidgetKind::AdiNordDashboard
+            | DesktopWidgetKind::DeskGlazeClock
+            | DesktopWidgetKind::DeskGlazeWorkbench
+    ) {
+        if let Some(pack) = wallpaper_core::eww_layout::load_eww_pack(cfg.kind.id()) {
+            return crate::eww_renderer::render_eww_pack(&pack, stats, fonts, s, op);
+        }
+    }
     let [ar, ag, ab] = parse_hex_rgb(&cfg.accent_hex);
 
     let (base_w, base_h) = widget_base_dimensions(cfg);
@@ -675,7 +723,16 @@ pub fn render_widget_buffer_themed(
     let height = (base_h * s).round().max(64.0) as u32;
     let mut buf = PixelBuffer::new(width, height);
 
-    let (bg, border, title_col, text_col, muted_col, track_col) = match (preset, light_mode) {
+    // Repo-exact Eww widgets render with their authentic source repo palette & border
+    // by default; users can still override BG, radius, border, accent, and title freely.
+    let eff_preset = match cfg.kind {
+        DesktopWidgetKind::TokyoSystray => WidgetThemePreset::TokyoNight,
+        DesktopWidgetKind::AxarvaSliders => WidgetThemePreset::AxarvaVelvet,
+        DesktopWidgetKind::AdiArinBar => WidgetThemePreset::AdiPaper,
+        _ => preset,
+    };
+
+    let (bg, border, title_col, text_col, muted_col, track_col) = match (eff_preset, light_mode) {
         (WidgetThemePreset::EditorialMinimal, false) => (
             [10, 14, 22, scale_alpha(52, op)],
             [ar, ag, ab, scale_alpha(0, op)],
@@ -700,6 +757,46 @@ pub fn render_widget_buffer_themed(
             [148, 163, 184, scale_alpha(220, op)],
             [ar, ag, ab, scale_alpha(42, op)],
         ),
+        (WidgetThemePreset::TokyoNight, _) => (
+            [26, 27, 38, scale_alpha(232, op)],
+            [122, 162, 247, scale_alpha(120, op)],
+            [187, 154, 247, scale_alpha(248, op)],
+            [169, 177, 214, scale_alpha(252, op)],
+            [120, 130, 168, scale_alpha(230, op)],
+            [30, 32, 46, scale_alpha(210, op)],
+        ),
+        (WidgetThemePreset::AxarvaVelvet, _) => (
+            [18, 18, 18, scale_alpha(252, op)],
+            [211, 93, 110, scale_alpha(135, op)],
+            [211, 93, 110, scale_alpha(250, op)],
+            [255, 213, 205, scale_alpha(252, op)],
+            [182, 152, 148, scale_alpha(225, op)],
+            [78, 78, 78, scale_alpha(150, op)],
+        ),
+        (WidgetThemePreset::AdiPaper, _) => (
+            [245, 238, 230, 255],
+            [22, 22, 22, 255],
+            [192, 67, 100, 255],
+            [21, 21, 21, 255],
+            [92, 82, 76, 255],
+            [216, 206, 194, 255],
+        ),
+        (WidgetThemePreset::DeskGlazePaper, false) => (
+            [43, 37, 32, scale_alpha(232, op)],
+            [241, 230, 214, scale_alpha(52, op)],
+            [180, 85, 45, scale_alpha(250, op)],
+            [241, 230, 214, scale_alpha(252, op)],
+            [203, 188, 168, scale_alpha(230, op)],
+            [74, 63, 54, scale_alpha(200, op)],
+        ),
+        (WidgetThemePreset::DeskGlazePaper, true) => (
+            [247, 240, 227, scale_alpha(244, op)],
+            [74, 59, 42, scale_alpha(78, op)],
+            [180, 85, 45, scale_alpha(250, op)],
+            [74, 59, 42, scale_alpha(252, op)],
+            [118, 98, 76, scale_alpha(225, op)],
+            [226, 216, 198, scale_alpha(220, op)],
+        ),
         (WidgetThemePreset::FrostedGlass, true) => (
             [244, 247, 252, scale_alpha(216, op)],
             [ar, ag, ab, scale_alpha(120, op)],
@@ -717,46 +814,83 @@ pub fn render_widget_buffer_themed(
             [255, 255, 255, scale_alpha(32, op)],
         ),
     };
+    let bg = if let Some(hex) = cfg.bg_hex.as_deref() {
+        let trimmed = hex.trim();
+        if trimmed.len() >= 6 {
+            let [br, bg_g, bb] = parse_hex_rgb(trimmed);
+            [br, bg_g, bb, bg[3]]
+        } else {
+            bg
+        }
+    } else {
+        bg
+    };
     let accent = [ar, ag, ab, scale_alpha(240, op)];
 
     let pad = 16.0 * s;
-    let radius = if preset == WidgetThemePreset::NeonHud {
-        12.0 * s
-    } else {
-        16.0 * s
+    let default_radius = match eff_preset {
+        WidgetThemePreset::NeonHud | WidgetThemePreset::TokyoNight | WidgetThemePreset::AdiPaper => {
+            12.0 * s
+        }
+        WidgetThemePreset::AxarvaVelvet => 10.0 * s,
+        _ => 16.0 * s,
     };
-    buf.fill_rounded_rect(
-        1.0,
-        1.0,
-        width as f32 - 2.0,
-        height as f32 - 2.0,
-        radius,
-        bg,
-    );
-    if border[3] > 0 {
-        buf.stroke_rounded_rect(
-            1.0,
-            1.0,
-            width as f32 - 2.0,
-            height as f32 - 2.0,
-            radius,
-            if preset == WidgetThemePreset::NeonHud {
-                (1.8 * s).max(1.2)
+    let radius = cfg
+        .corner_radius
+        .map(|r| r.clamp(0.0, 32.0) * s)
+        .unwrap_or(default_radius);
+    let default_border_w = match eff_preset {
+        WidgetThemePreset::AdiPaper => (1.8 * s).max(1.2),
+        WidgetThemePreset::NeonHud => (1.8 * s).max(1.2),
+        WidgetThemePreset::EditorialMinimal | WidgetThemePreset::AxarvaVelvet => 0.0,
+        _ => (1.2 * s).max(1.0),
+    };
+    let border_w = cfg
+        .border_width
+        .map(|bw| bw.clamp(0.0, 4.0) * s)
+        .unwrap_or(default_border_w);
+    // TokyoSystray draws 4 individual floating leaf-shaped cards (no outer wrapper box).
+    if cfg.kind != DesktopWidgetKind::TokyoSystray {
+        if cfg.kind == DesktopWidgetKind::AdiArinBar {
+            // Subtle offset drop shadow matching adi1090x/widgets arin.png
+            buf.fill_rounded_rect(
+                4.0 * s,
+                5.0 * s,
+                width as f32 - 6.0 * s,
+                height as f32 - 6.0 * s,
+                radius,
+                [0, 0, 0, scale_alpha(28, op)],
+            );
+        }
+        let cw = if cfg.kind == DesktopWidgetKind::AdiArinBar {
+            width as f32 - 5.0 * s
+        } else {
+            width as f32 - 2.0
+        };
+        let ch = if cfg.kind == DesktopWidgetKind::AdiArinBar {
+            height as f32 - 5.0 * s
+        } else {
+            height as f32 - 2.0
+        };
+        buf.fill_rounded_rect(1.0, 1.0, cw, ch, radius, bg);
+        if border_w > 0.05 && (border[3] > 0 || cfg.border_width.is_some()) {
+            let eff_border = if border[3] == 0 {
+                [ar, ag, ab, scale_alpha(200, op)]
             } else {
-                (1.2 * s).max(1.0)
-            },
-            border,
-        );
-    } else {
-        // Editorial Minimal: thin crisp left accent bar
-        buf.fill_rounded_rect(
-            4.0 * s,
-            14.0 * s,
-            3.0 * s,
-            height as f32 - 28.0 * s,
-            1.5 * s,
-            accent,
-        );
+                border
+            };
+            buf.stroke_rounded_rect(1.0, 1.0, cw, ch, radius, border_w, eff_border);
+        } else if eff_preset == WidgetThemePreset::EditorialMinimal {
+            // Editorial Minimal: thin crisp left accent bar
+            buf.fill_rounded_rect(
+                4.0 * s,
+                14.0 * s,
+                3.0 * s,
+                height as f32 - 28.0 * s,
+                1.5 * s,
+                accent,
+            );
+        }
     }
 
     let regular = fonts.regular.as_ref();
@@ -1036,7 +1170,16 @@ pub fn render_widget_buffer_themed(
             );
 
             let power = match (stats.battery_pct, stats.on_battery) {
-                (Some(pct), Some(true)) => format!("Battery {}% · Discharging", pct),
+                (Some(pct), Some(true)) => {
+                    let mut line = format!("Battery {}% · Discharging", pct);
+                    if let Some(secs) = stats.battery_time_remaining_secs {
+                        line.push_str(&format!(
+                            " ({})",
+                            wallpaper_core::telemetry::format_duration_hm(secs)
+                        ));
+                    }
+                    line
+                }
                 (Some(pct), Some(false)) => format!("Battery {}% · Plugged in", pct),
                 (Some(pct), None) => format!("Battery {}%", pct),
                 _ => "Desktop · AC Power".to_string(),
@@ -1050,15 +1193,26 @@ pub fn render_widget_buffer_themed(
                 14.0 * s,
                 muted_col,
             );
-            let lock_hint = if cfg.locked {
-                "Locked (click-through)"
+            let mut sub_parts: Vec<String> = Vec::new();
+            if let Some(mw) = stats.battery_charge_rate_mw {
+                let watts = (mw.unsigned_abs() as f32) / 1000.0;
+                let dir = if mw > 0 { "+" } else { "-" };
+                sub_parts.push(format!("{dir}{watts:.1}W"));
+            }
+            if stats.battery_saver == Some(true) {
+                sub_parts.push("Saver On".to_string());
+            }
+            let lock_hint = if !sub_parts.is_empty() {
+                sub_parts.join(" · ")
+            } else if cfg.locked {
+                "Locked (click-through)".to_string()
             } else {
-                "Drag to reposition"
+                "Drag to reposition".to_string()
             };
             draw_text(
                 &mut buf,
                 regular,
-                lock_hint,
+                &lock_hint,
                 pad,
                 pad + 90.0 * s,
                 12.0 * s,
@@ -1976,6 +2130,853 @@ pub fn render_widget_buffer_themed(
                 }
             }
         }
+        DesktopWidgetKind::CircularRings => {
+            draw_text(
+                &mut buf,
+                bold,
+                "SYSTEM RINGS",
+                pad,
+                pad,
+                11.0 * s,
+                title_col,
+            );
+            let gauges: [(&str, f32, [u8; 4]); 4] = [
+                ("CPU", stats.cpu_usage_pct.clamp(0.0, 100.0), [ar, ag, ab, 255]),
+                ("RAM", stats.ram_pct.clamp(0.0, 100.0), [168, 85, 247, 255]),
+                (
+                    "GPU",
+                    stats.gpu_usage_pct.unwrap_or(0.0).clamp(0.0, 100.0),
+                    [34, 197, 94, 255],
+                ),
+                ("DISK", stats.disk_pct.clamp(0.0, 100.0), [249, 115, 22, 255]),
+            ];
+            let slot_w = (width as f32 - pad * 2.0) / 4.0;
+            let cy = 66.0 * s;
+            let r = 24.0 * s;
+            for (i, (label, val, col)) in gauges.iter().enumerate() {
+                let cx = pad + slot_w * (i as f32 + 0.5);
+                draw_ring_arc(&mut buf, cx, cy, r, 5.0 * s, *val / 100.0, track_col, *col);
+                let val_txt = format!("{:.0}%", val);
+                let tw = val_txt.len() as f32 * 6.0 * s;
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &val_txt,
+                    cx - tw * 0.5,
+                    cy - 7.0 * s,
+                    11.5 * s,
+                    text_col,
+                );
+                let lw = label.len() as f32 * 6.0 * s;
+                draw_text(
+                    &mut buf,
+                    regular,
+                    label,
+                    cx - lw * 0.5,
+                    cy + r + 8.0 * s,
+                    10.0 * s,
+                    muted_col,
+                );
+            }
+        }
+        DesktopWidgetKind::LiveSparkline => {
+            let metric = cfg.graph_metric.trim().to_ascii_lowercase();
+            let (title, series, latest_txt, col): (&str, &[f32], String, [u8; 4]) = match metric.as_str() {
+                "ram" => (
+                    "MEMORY GRAPH",
+                    &stats.ram_history,
+                    format!("{:.0}%", stats.ram_pct),
+                    [168, 85, 247, 255],
+                ),
+                "net" => (
+                    "NETWORK DOWN",
+                    &stats.net_down_history,
+                    format!("{:.0} KB/s", stats.net_down_kbps),
+                    [34, 197, 94, 255],
+                ),
+                _ => (
+                    "CPU GRAPH",
+                    &stats.cpu_history,
+                    format!("{:.0}%", stats.cpu_usage_pct),
+                    [ar, ag, ab, 255],
+                ),
+            };
+            draw_text(&mut buf, bold, title, pad, pad, 11.0 * s, title_col);
+            let lw = latest_txt.len() as f32 * 8.2 * s;
+            draw_text(
+                &mut buf,
+                bold,
+                &latest_txt,
+                width as f32 - pad - lw,
+                pad - 1.0 * s,
+                14.0 * s,
+                text_col,
+            );
+            let gx = pad;
+            let gy = 40.0 * s;
+            let gw = width as f32 - pad * 2.0;
+            let gh = height as f32 - gy - pad - 4.0 * s;
+            buf.fill_rounded_rect(gx, gy, gw, gh, 6.0 * s, [track_col[0], track_col[1], track_col[2], scale_alpha(64, op)]);
+            for line_i in 1..3 {
+                let ly = gy + (gh * line_i as f32 / 3.0);
+                buf.draw_line(gx + 4.0 * s, ly, gx + gw - 4.0 * s, ly, 1.0 * s, [track_col[0], track_col[1], track_col[2], scale_alpha(120, op)]);
+            }
+            if series.len() >= 2 {
+                draw_sparkline(&mut buf, gx + 4.0 * s, gy + 6.0 * s, gw - 8.0 * s, gh - 12.0 * s, series, col, 2.2 * s);
+            } else {
+                draw_text(&mut buf, regular, "Collecting samples…", gx + 10.0 * s, gy + gh * 0.42, 11.0 * s, muted_col);
+            }
+        }
+        DesktopWidgetKind::HabitRings => {
+            draw_text(
+                &mut buf,
+                bold,
+                "FOCUS & HABITS",
+                pad,
+                pad,
+                11.0 * s,
+                title_col,
+            );
+            draw_text(
+                &mut buf,
+                regular,
+                "Click a ring +",
+                width as f32 - pad - 76.0 * s,
+                pad,
+                10.0 * s,
+                muted_col,
+            );
+            let colors: [[u8; 4]; 3] = [
+                [100, 210, 255, 255],
+                [48, 209, 88, 255],
+                [255, 159, 10, 255],
+            ];
+            let slot_w = (width as f32 - pad * 2.0) / 3.0;
+            let cy = 66.0 * s;
+            let r = 25.0 * s;
+            for i in 0..3 {
+                let cx = pad + slot_w * (i as f32 + 0.5);
+                let pct = cfg.habit_values[i].min(100);
+                draw_ring_arc(&mut buf, cx, cy, r, 5.5 * s, pct as f32 / 100.0, track_col, colors[i]);
+                let ptxt = format!("{pct}%");
+                let tw = ptxt.len() as f32 * 6.0 * s;
+                draw_text(&mut buf, bold, &ptxt, cx - tw * 0.5, cy - 7.0 * s, 11.5 * s, text_col);
+                let lbl = cfg.habit_labels[i].trim();
+                let lbl = if lbl.is_empty() { "Goal" } else { lbl };
+                let lw = lbl.len() as f32 * 5.8 * s;
+                draw_text(&mut buf, regular, lbl, cx - lw * 0.5, cy + r + 8.0 * s, 10.5 * s, muted_col);
+            }
+        }
+        DesktopWidgetKind::AudioDevices => {
+            let total = stats.audio_devices.len();
+            let title = if total > 0 {
+                format!("AUDIO OUTPUT · {} DEVICES", total)
+            } else {
+                "AUDIO OUTPUT".to_string()
+            };
+            draw_text(&mut buf, bold, &title, pad, pad, 11.0 * s, title_col);
+            let row_h = 30.0 * s;
+            let max_rows = (((height as f32 - 44.0 * s) / row_h).floor() as usize).max(1);
+            if stats.audio_devices.is_empty() {
+                draw_text(
+                    &mut buf,
+                    regular,
+                    "No audio devices detected",
+                    pad,
+                    pad + 26.0 * s,
+                    11.5 * s,
+                    muted_col,
+                );
+            } else {
+                for (i, dev) in stats.audio_devices.iter().take(max_rows).enumerate() {
+                    let ry = pad + 26.0 * s + i as f32 * row_h;
+                    let active = dev.is_default && dev.is_playback;
+                    let row_bg = if active {
+                        [ar, ag, ab, 40]
+                    } else {
+                        [148, 163, 184, 26]
+                    };
+                    buf.fill_rounded_rect(
+                        pad - 4.0 * s,
+                        ry,
+                        width as f32 - (pad - 4.0 * s) * 2.0,
+                        row_h - 4.0 * s,
+                        8.0 * s,
+                        row_bg,
+                    );
+                    let dot_col = if dev.is_playback {
+                        if active {
+                            accent
+                        } else {
+                            [148, 163, 184, 200]
+                        }
+                    } else {
+                        [148, 163, 184, 120]
+                    };
+                    fill_circle_px(&mut buf, pad + 6.0 * s, ry + row_h * 0.5 - 2.0 * s, 3.5 * s, dot_col);
+                    let max_chars = (((width as f32 - pad * 2.0) / (6.3 * s)).floor() as usize).saturating_sub(10);
+                    let mut name: String = dev.name.chars().take(max_chars).collect();
+                    if dev.name.chars().count() > max_chars {
+                        name.push('…');
+                    }
+                    draw_text(
+                        &mut buf,
+                        if active { bold } else { regular },
+                        &name,
+                        pad + 16.0 * s,
+                        ry + 4.5 * s,
+                        11.5 * s,
+                        if active { text_col } else { muted_col },
+                    );
+                    if active {
+                        let tag = if dev.is_muted {
+                            "MUTED".to_string()
+                        } else {
+                            format!("{}%", dev.volume_pct)
+                        };
+                        let tw = tag.len() as f32 * 6.6 * s;
+                        draw_text(
+                            &mut buf,
+                            bold,
+                            &tag,
+                            width as f32 - pad - tw,
+                            ry + 5.5 * s,
+                            10.5 * s,
+                            if dev.is_muted { [248, 113, 113, 255] } else { accent },
+                        );
+                    }
+                }
+            }
+        }
+        DesktopWidgetKind::MicSlider => {
+            let vol = stats.mic_volume_pct.unwrap_or(70).min(100);
+            let muted = stats.mic_muted.unwrap_or(false);
+            let bar_col = if muted { [148, 163, 184, 210] } else { accent };
+            draw_text(
+                &mut buf,
+                bold,
+                if muted { "MICROPHONE · MUTED" } else { "MICROPHONE" },
+                pad,
+                pad,
+                11.0 * s,
+                if muted { muted_col } else { title_col },
+            );
+            let pct_txt = if muted { "MUTE".to_string() } else { format!("{vol}%") };
+            let pw = pct_txt.len() as f32 * 7.6 * s;
+            draw_text(
+                &mut buf,
+                bold,
+                &pct_txt,
+                width as f32 - pad - pw,
+                pad - 2.0 * s,
+                14.0 * s,
+                text_col,
+            );
+            let btn_x = pad;
+            let btn_y = 46.0 * s;
+            let btn_sz = 30.0 * s;
+            buf.fill_rounded_rect(
+                btn_x,
+                btn_y,
+                btn_sz,
+                btn_sz,
+                8.0 * s,
+                if muted { [239, 68, 68, 220] } else { track_col },
+            );
+            draw_text(
+                &mut buf,
+                bold,
+                if muted { "M" } else { "A" },
+                btn_x + 10.0 * s,
+                btn_y + 7.5 * s,
+                13.0 * s,
+                if muted { [255, 255, 255, 255] } else { text_col },
+            );
+            let sx = btn_x + btn_sz + 12.0 * s;
+            let sy = btn_y + 9.0 * s;
+            let sw = (width as f32 - pad - sx).max(60.0 * s);
+            let sh = 12.0 * s;
+            buf.fill_rounded_rect(sx, sy, sw, sh, 6.0 * s, track_col);
+            let fill_w = (sw * (vol as f32 / 100.0)).max(0.0);
+            if fill_w > 2.0 * s {
+                buf.fill_rounded_rect(sx, sy, fill_w, sh, 6.0 * s, bar_col);
+            }
+            let knob_x = (sx + fill_w).clamp(sx + 6.0 * s, sx + sw - 6.0 * s);
+            fill_circle_px(&mut buf, knob_x, sy + sh * 0.5, 8.0 * s, text_col);
+        }
+        DesktopWidgetKind::KeyboardLayout => {
+            let layout = stats
+                .keyboard_layout
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("EN")
+                .to_string();
+            draw_text(&mut buf, bold, "KEYBOARD LAYOUT", pad, pad, 10.5 * s, title_col);
+            let chip_w = (width as f32 - pad * 2.0).max(60.0 * s);
+            let chip_h = 42.0 * s;
+            let chip_y = pad + 22.0 * s;
+            buf.fill_rounded_rect(pad, chip_y, chip_w, chip_h, 10.0 * s, track_col);
+            let tw = layout.len() as f32 * 10.5 * s;
+            draw_text(
+                &mut buf,
+                bold,
+                &layout,
+                pad + (chip_w - tw) * 0.5,
+                chip_y + (chip_h - 20.0 * s) * 0.5,
+                18.0 * s,
+                text_col,
+            );
+        }
+        DesktopWidgetKind::DynamicIsland => {
+            let expanded = cfg.island_expanded;
+            let now = Local::now();
+            let time_str = now.format("%H:%M").to_string();
+            let date_str = now.format("%a %b %d").to_string();
+            let cpu = stats.cpu_usage_pct.clamp(0.0, 100.0);
+            let ram = stats.ram_pct.clamp(0.0, 100.0);
+            let battery = stats.battery_pct.map(|b| b.min(100) as f32);
+            let pill_y = 4.0 * s;
+            let pill_h = if expanded { height as f32 - 12.0 * s } else { 46.0 * s };
+            let pill_w = width as f32 - 8.0 * s;
+            buf.fill_rounded_rect(4.0 * s, pill_y, pill_w, pill_h, pill_h * 0.5, [0, 0, 0, 240]);
+            buf.stroke_rounded_rect(
+                4.0 * s,
+                pill_y,
+                pill_w,
+                pill_h,
+                pill_h * 0.5,
+                1.0 * s,
+                [255, 255, 255, 26],
+            );
+            let cy = pill_y + pill_h * 0.5;
+            let white = [245, 247, 250, 250];
+            let dim = [160, 172, 190, 235];
+            draw_text(&mut buf, bold, &time_str, 22.0 * s, cy - 9.0 * s, 16.0 * s, white);
+            fill_circle_px(&mut buf, width as f32 * 0.5, cy, 4.0 * s, [18, 20, 26, 255]);
+            fill_circle_px(&mut buf, width as f32 * 0.5, cy, 2.0 * s, [36, 60, 92, 255]);
+            let status = battery
+                .map(|b| format!("{:.0}%", b))
+                .unwrap_or_else(|| "AC".to_string());
+            let sw = status.len() as f32 * 7.2 * s;
+            draw_text(
+                &mut buf,
+                bold,
+                &status,
+                width as f32 - 22.0 * s - sw,
+                cy - 7.5 * s,
+                13.0 * s,
+                white,
+            );
+            if !expanded {
+                fill_circle_px(&mut buf, width as f32 - 16.0 * s, cy, 3.0 * s, accent);
+            } else {
+                let strip_y = cy + 14.0 * s;
+                let metrics: [(&str, f32, [u8; 4]); 3] = [
+                    ("CPU", cpu, accent),
+                    ("RAM", ram, [96, 165, 250, 255]),
+                    (
+                        "BAT",
+                        battery.unwrap_or(0.0),
+                        if battery.map(|b| b < 20.0).unwrap_or(false) {
+                            [248, 113, 113, 255]
+                        } else {
+                            [74, 222, 128, 255]
+                        },
+                    ),
+                ];
+                let col_w = (width as f32 - 44.0 * s) / 3.0;
+                for (i, (label, val, col)) in metrics.iter().enumerate() {
+                    let mx = 22.0 * s + i as f32 * col_w;
+                    draw_text(&mut buf, bold, label, mx, strip_y, 9.5 * s, dim);
+                    draw_text(
+                        &mut buf,
+                        bold,
+                        &format!("{:.0}%", val),
+                        mx + 30.0 * s,
+                        strip_y - 1.5 * s,
+                        12.0 * s,
+                        white,
+                    );
+                    let bar_y = strip_y + 18.0 * s;
+                    let bar_w = col_w - 14.0 * s;
+                    buf.fill_rounded_rect(mx, bar_y, bar_w, 4.0 * s, 2.0 * s, [255, 255, 255, 26]);
+                    let fw = (bar_w * (val / 100.0).clamp(0.0, 1.0)).max(0.0);
+                    if fw > 1.0 * s {
+                        buf.fill_rounded_rect(mx, bar_y, fw, 4.0 * s, 2.0 * s, *col);
+                    }
+                }
+                draw_text(&mut buf, regular, &date_str, 22.0 * s, height as f32 - 22.0 * s, 10.0 * s, dim);
+            }
+        }
+        DesktopWidgetKind::BrightnessSlider => {
+            let level = stats.brightness_pct.unwrap_or(50).min(100);
+            draw_text(&mut buf, bold, "DISPLAY BRIGHTNESS", pad, pad, 11.0 * s, title_col);
+            let pct_txt = format!("{level}%");
+            let pw = pct_txt.len() as f32 * 7.6 * s;
+            draw_text(
+                &mut buf,
+                bold,
+                &pct_txt,
+                width as f32 - pad - pw,
+                pad - 2.0 * s,
+                14.0 * s,
+                text_col,
+            );
+            let sx = pad;
+            let sy = 52.0 * s;
+            let sw = (width as f32 - pad * 2.0).max(80.0 * s);
+            let sh = 12.0 * s;
+            buf.fill_rounded_rect(sx, sy, sw, sh, 6.0 * s, track_col);
+            let fill_w = (sw * (level as f32 / 100.0)).max(0.0);
+            if fill_w > 2.0 * s {
+                buf.fill_rounded_rect(sx, sy, fill_w, sh, 6.0 * s, accent);
+            }
+            let knob_x = (sx + fill_w).clamp(sx + 6.0 * s, sx + sw - 6.0 * s);
+            fill_circle_px(&mut buf, knob_x, sy + sh * 0.5, 8.0 * s, text_col);
+            let low = [148, 163, 184, 180];
+            draw_text(&mut buf, regular, "LOW", pad, 78.0 * s, 9.0 * s, low);
+            let high_w = 28.0 * s;
+            draw_text(&mut buf, regular, "HIGH", width as f32 - pad - high_w, 78.0 * s, 9.0 * s, low);
+        }
+        DesktopWidgetKind::VirtualDesktop => {
+            let count = stats.virtual_desktop_count.unwrap_or(1).max(1);
+            let current = stats.virtual_desktop_index.unwrap_or(0);
+            draw_text(&mut buf, bold, "VIRTUAL DESKTOPS", pad, pad, 10.5 * s, title_col);
+            let label = format!("{} / {}", current.saturating_add(1), count);
+            let lw = label.len() as f32 * 7.0 * s;
+            draw_text(
+                &mut buf,
+                bold,
+                &label,
+                width as f32 - pad - lw,
+                pad - 1.5 * s,
+                12.5 * s,
+                text_col,
+            );
+            let row_y = pad + 26.0 * s;
+            let gap = 10.0 * s;
+            let pill_w = ((width as f32 - pad * 2.0 - gap * (count.saturating_sub(1) as f32)) / count as f32)
+                .clamp(28.0 * s, 72.0 * s);
+            let pill_h = 44.0 * s;
+            for i in 0..count {
+                let px = pad + i as f32 * (pill_w + gap);
+                let active = i == current;
+                buf.fill_rounded_rect(
+                    px,
+                    row_y,
+                    pill_w,
+                    pill_h,
+                    10.0 * s,
+                    if active { accent } else { track_col },
+                );
+                let num = format!("{}", i + 1);
+                let nw = num.len() as f32 * 8.0 * s;
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &num,
+                    px + (pill_w - nw) * 0.5,
+                    row_y + (pill_h - 17.0 * s) * 0.5,
+                    15.0 * s,
+                    if active { [15, 23, 42, 255] } else { text_col },
+                );
+            }
+            let hint = "Click a desktop to switch";
+            draw_text(&mut buf, regular, hint, pad, height as f32 - 26.0 * s, 10.0 * s, muted_col);
+        }
+        DesktopWidgetKind::QuickActions => {
+            // Way-Edges `button` inspired pill-shaped tactile action bar:
+            // border-framed pills with subtle vertical shading for quick desktop controls.
+            draw_text(&mut buf, bold, "QUICK ACTIONS", pad, pad, 10.5 * s, title_col);
+            let muted = stats.volume_muted.unwrap_or(false);
+            let icons_hidden = crate::desktop_icons::are_desktop_icons_hidden();
+            let labels: [(&str, bool); 4] = [
+                ("LOCK", false),
+                (if muted { "UNMUTE" } else { "MUTE" }, muted),
+                ("SNIP", false),
+                (if icons_hidden { "SHOW" } else { "ICONS" }, icons_hidden),
+            ];
+            let gap = 8.0 * s;
+            let row_y = 40.0 * s;
+            let pill_h = 38.0 * s;
+            let total_w = (width as f32 - pad * 2.0 - gap * 3.0).max(80.0 * s);
+            let pill_w = total_w / 4.0;
+            for (i, (label, active)) in labels.iter().enumerate() {
+                let px = pad + i as f32 * (pill_w + gap);
+                let radius = pill_h * 0.48;
+                let fill = if *active {
+                    [ar, ag, ab, scale_alpha(230, op)]
+                } else {
+                    track_col
+                };
+                let rim = if *active {
+                    [ar, ag, ab, scale_alpha(255, op)]
+                } else {
+                    border
+                };
+                buf.fill_rounded_rect(px, row_y, pill_w, pill_h, radius, fill);
+                // Bottom tactile shade inspired by Way-Edges button draw gradient.
+                buf.fill_rounded_rect(
+                    px + 2.0 * s,
+                    row_y + pill_h * 0.56,
+                    (pill_w - 4.0 * s).max(1.0),
+                    pill_h * 0.40,
+                    radius * 0.65,
+                    [0, 0, 0, scale_alpha(if *active { 48 } else { 38 }, op)],
+                );
+                buf.stroke_rounded_rect(px, row_y, pill_w, pill_h, radius, 1.5 * s, rim);
+                let lw = label.len() as f32 * 6.4 * s;
+                draw_text(
+                    &mut buf,
+                    bold,
+                    label,
+                    px + (pill_w - lw) * 0.5,
+                    row_y + (pill_h - 12.0 * s) * 0.5,
+                    10.5 * s,
+                    if *active { [10, 14, 22, 255] } else { text_col },
+                );
+            }
+        }
+        DesktopWidgetKind::EwwDashboard => {
+            // Flagship Eww-style bento card inspired by Tokyo Night, Axarva & adi1090x:
+            // header title + weather badge, large bold clock + date, now-playing pill, and 3 bars.
+            let now = Local::now();
+            let header = if cfg.custom_title.trim().is_empty() {
+                "BENTO DASHBOARD"
+            } else {
+                cfg.custom_title.trim()
+            };
+            draw_text(&mut buf, bold, header, pad, pad - 1.0 * s, 10.0 * s, title_col);
+
+            if let Some(w) = &stats.weather {
+                let wtxt = format!("{:.0}°C · {}", w.temp_c, w.city);
+                let pill_w = (wtxt.len() as f32 * 6.0 * s + 16.0 * s).min(130.0 * s);
+                let px = width as f32 - pad - pill_w;
+                buf.fill_rounded_rect(px, pad - 4.0 * s, pill_w, 18.0 * s, 9.0 * s, track_col);
+                draw_text(&mut buf, bold, &wtxt, px + 8.0 * s, pad - 0.5 * s, 9.5 * s, text_col);
+            }
+
+            let time_fmt = if cfg.use_24h { "%H:%M" } else { "%I:%M" };
+            let time_str = now.format(time_fmt).to_string();
+            draw_text(&mut buf, bold, &time_str, pad, 34.0 * s, 30.0 * s, text_col);
+
+            let date_str = now.format("%A, %b %d").to_string();
+            draw_text(&mut buf, regular, &date_str, pad + 98.0 * s, 40.0 * s, 12.0 * s, muted_col);
+
+            let subtitle = if let Some(m) = &stats.media {
+                let t: String = m.title.chars().take(24).collect();
+                format!("♪ {t}")
+            } else if !cfg.greeting_name.trim().is_empty() {
+                format!("Hi, {}", cfg.greeting_name.trim())
+            } else {
+                "No media playing".to_string()
+            };
+            draw_text(&mut buf, bold, &subtitle, pad + 98.0 * s, 56.0 * s, 10.5 * s, accent);
+
+            // 3 sleek horizontal Eww progress bars (CPU / RAM / DISK)
+            let bars: [(&str, f32, [u8; 4]); 3] = [
+                ("CPU", stats.cpu_usage_pct.clamp(0.0, 100.0), [ar, ag, ab, 255]),
+                ("RAM", stats.ram_pct.clamp(0.0, 100.0), [187, 154, 247, 255]),
+                ("DISK", stats.disk_pct.clamp(0.0, 100.0), [115, 218, 202, 255]),
+            ];
+            let bar_x = pad + 42.0 * s;
+            let val_w = 38.0 * s;
+            let bar_w = (width as f32 - pad - bar_x - val_w).max(60.0 * s);
+            let bar_h = 8.0 * s;
+            for (i, (label, pct, col)) in bars.iter().enumerate() {
+                let ry = 88.0 * s + i as f32 * 25.0 * s;
+                draw_text(&mut buf, bold, label, pad, ry - 2.0 * s, 10.5 * s, muted_col);
+                buf.fill_rounded_rect(bar_x, ry, bar_w, bar_h, bar_h * 0.5, track_col);
+                let fill_w = (bar_w * (pct / 100.0)).max(if *pct > 0.5 { bar_h } else { 0.0 });
+                if fill_w > 0.5 {
+                    buf.fill_rounded_rect(bar_x, ry, fill_w, bar_h, bar_h * 0.5, *col);
+                }
+                let ptxt = format!("{:.0}%", pct);
+                let pw = ptxt.len() as f32 * 6.2 * s;
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &ptxt,
+                    width as f32 - pad - pw,
+                    ry - 2.0 * s,
+                    10.5 * s,
+                    text_col,
+                );
+            }
+        }
+        DesktopWidgetKind::TokyoSystray => {
+            // Exact raexera/tokyo `TokyoNight.png` 2×2 leaf cards (verbatim SCSS hexes):
+            // #1A1B26 bg, #1E202E track, #7AA2F7 RAM, #BB9AF7 VOL, #9ECE6A BAT, #E0AF68 BRI.
+            let tile_bg = if let Some(hex) = cfg.bg_hex.as_deref() {
+                if hex.trim().len() >= 6 {
+                    let [br, bg_g, bb] = parse_hex_rgb(hex.trim());
+                    [br, bg_g, bb, scale_alpha(255, op)]
+                } else {
+                    [26, 27, 38, scale_alpha(255, op)]
+                }
+            } else {
+                [26, 27, 38, scale_alpha(255, op)]
+            };
+            let track = [30, 32, 46, scale_alpha(255, op)];
+            let gap = 12.0 * s;
+            let cell = ((width as f32).min(height as f32) - gap) * 0.5;
+            let big_r = (cell * 0.28).clamp(18.0 * s, 34.0 * s);
+            let small_r = 4.0 * s;
+            let tiles: [(f32, [u8; 4], u8); 4] = [
+                (stats.ram_pct.clamp(0.0, 100.0), [122, 162, 247, scale_alpha(255, op)], 0), // RAM pie
+                (stats.volume_pct.unwrap_or(65) as f32, [187, 154, 247, scale_alpha(255, op)], 1), // VOL speaker
+                (stats.battery_pct.unwrap_or(100) as f32, [158, 206, 106, scale_alpha(255, op)], 2), // BAT bolt
+                (stats.brightness_pct.unwrap_or(80) as f32, [224, 175, 104, scale_alpha(255, op)], 3), // BRI sun
+            ];
+            for (i, (val, col, icon_id)) in tiles.iter().enumerate() {
+                let tx = (i % 2) as f32 * (cell + gap);
+                let ty = (i / 2) as f32 * (cell + gap);
+                // Asymmetric `border-radius: 2rem 0;` (TL & BR large, TR & BL small)
+                let x0 = tx.floor() as i32;
+                let y0 = ty.floor() as i32;
+                let x1 = (tx + cell).ceil() as i32;
+                let y1 = (ty + cell).ceil() as i32;
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let lx = (px as f32 + 0.5) - tx;
+                        let ly = (py as f32 + 0.5) - ty;
+                        let inside = if lx < big_r && ly < big_r {
+                            (lx - big_r).hypot(ly - big_r) <= big_r
+                        } else if lx > cell - big_r && ly > cell - big_r {
+                            (lx - (cell - big_r)).hypot(ly - (cell - big_r)) <= big_r
+                        } else if lx > cell - small_r && ly < small_r {
+                            (lx - (cell - small_r)).hypot(ly - small_r) <= small_r
+                        } else if lx < small_r && ly > cell - small_r {
+                            (lx - small_r).hypot(ly - (cell - small_r)) <= small_r
+                        } else {
+                            lx >= 0.0 && lx <= cell && ly >= 0.0 && ly <= cell
+                        };
+                        if inside {
+                            buf.blend_pixel(px, py, tile_bg[0], tile_bg[1], tile_bg[2], tile_bg[3]);
+                        }
+                    }
+                }
+                let cx = tx + cell * 0.5;
+                let cy = ty + cell * 0.5;
+                draw_ring_arc(&mut buf, cx, cy, cell * 0.29, 9.5 * s, *val / 100.0, track, *col);
+                // Centered crisp vector glyph (matches TokyoNight.png)
+                match icon_id {
+                    0 => {
+                        // Pie chart icon
+                        buf.draw_circle_outline(cx, cy, 8.5 * s, 1.8 * s, *col);
+                        buf.draw_line(cx, cy, cx, cy - 8.5 * s, 1.8 * s, *col);
+                        buf.draw_line(cx, cy, cx + 8.0 * s, cy + 2.0 * s, 1.8 * s, *col);
+                    }
+                    1 => {
+                        // Speaker + wave arcs
+                        buf.fill_rounded_rect(cx - 8.5 * s, cy - 3.5 * s, 4.5 * s, 7.0 * s, 1.0 * s, *col);
+                        buf.draw_line(cx - 4.0 * s, cy - 3.5 * s, cx + 1.0 * s, cy - 7.5 * s, 2.0 * s, *col);
+                        buf.draw_line(cx - 4.0 * s, cy + 3.5 * s, cx + 1.0 * s, cy + 7.5 * s, 2.0 * s, *col);
+                        buf.draw_line(cx + 1.0 * s, cy - 7.5 * s, cx + 1.0 * s, cy + 7.5 * s, 2.0 * s, *col);
+                        buf.draw_line(cx + 5.0 * s, cy - 4.0 * s, cx + 5.0 * s, cy + 4.0 * s, 1.8 * s, *col);
+                        buf.draw_line(cx + 8.5 * s, cy - 6.5 * s, cx + 8.5 * s, cy + 6.5 * s, 1.6 * s, *col);
+                    }
+                    2 => {
+                        // Battery shell + charge bar
+                        buf.stroke_rounded_rect(cx - 9.5 * s, cy - 5.5 * s, 16.5 * s, 11.0 * s, 2.0 * s, 1.8 * s, *col);
+                        buf.fill_rounded_rect(cx + 7.5 * s, cy - 2.5 * s, 2.5 * s, 5.0 * s, 1.0 * s, *col);
+                        buf.draw_line(cx - 2.0 * s, cy - 3.0 * s, cx - 5.0 * s, cy + 0.5 * s, 1.8 * s, *col);
+                        buf.draw_line(cx - 5.0 * s, cy + 0.5 * s, cx - 0.5 * s, cy + 0.5 * s, 1.8 * s, *col);
+                        buf.draw_line(cx - 0.5 * s, cy + 0.5 * s, cx - 3.0 * s, cy + 3.5 * s, 1.8 * s, *col);
+                    }
+                    _ => {
+                        // Sun / brightness bulb
+                        fill_circle_px(&mut buf, cx, cy, 4.8 * s, *col);
+                        for k in 0..8 {
+                            let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+                            buf.draw_line(
+                                cx + ang.cos() * 7.5 * s,
+                                cy + ang.sin() * 7.5 * s,
+                                cx + ang.cos() * 10.5 * s,
+                                cy + ang.sin() * 10.5 * s,
+                                1.8 * s,
+                                *col,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        DesktopWidgetKind::AxarvaSliders => {
+            // Pixel-matched recreation of Axarva/dotfiles-2.0 `sidebar.png` sliders card:
+            // pure #121212 borderless rounded card, NO title, NO % numbers,
+            // 4 colored icons on left + 4 thin colored bars on dark grey troughs.
+            let trough = [78, 78, 78, scale_alpha(255, op)]; // #4e4e4e verbatim from eww.scss
+            let rows: [(f32, [u8; 4], u8); 4] = [
+                (stats.volume_pct.unwrap_or(72) as f32, [196, 126, 183, scale_alpha(255, op)], 0), // #c47eb7
+                (stats.brightness_pct.unwrap_or(82) as f32, [132, 175, 219, scale_alpha(255, op)], 1), // #84afdb
+                (stats.cpu_usage_pct.clamp(0.0, 100.0), [211, 93, 110, scale_alpha(255, op)], 2), // #D35D6E
+                (stats.battery_pct.unwrap_or(88) as f32, [144, 200, 97, scale_alpha(255, op)], 3), // #90c861
+            ];
+            let ix = 26.0 * s;
+            let sx = 52.0 * s;
+            let sw = (width as f32 - sx - 22.0 * s).max(80.0 * s);
+            let sh = 4.8 * s;
+            let row_step = (height as f32 - 36.0 * s) / 4.0;
+            for (i, (pct, col, icon_id)) in rows.iter().enumerate() {
+                let cy = 20.0 * s + row_step * (i as f32 + 0.5);
+                match icon_id {
+                    0 => {
+                        // Headphones icon
+                        buf.draw_circle_outline(ix, cy - 1.0 * s, 6.2 * s, 1.8 * s, *col);
+                        buf.fill_rounded_rect(ix - 7.5 * s, cy, 3.2 * s, 6.0 * s, 1.2 * s, *col);
+                        buf.fill_rounded_rect(ix + 4.3 * s, cy, 3.2 * s, 6.0 * s, 1.2 * s, *col);
+                    }
+                    1 => {
+                        // Brightness sun icon
+                        fill_circle_px(&mut buf, ix, cy, 3.8 * s, *col);
+                        for k in 0..8 {
+                            let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+                            buf.draw_line(
+                                ix + ang.cos() * 5.8 * s,
+                                cy + ang.sin() * 5.8 * s,
+                                ix + ang.cos() * 8.0 * s,
+                                cy + ang.sin() * 8.0 * s,
+                                1.5 * s,
+                                *col,
+                            );
+                        }
+                    }
+                    2 => {
+                        // CPU chip icon with pins
+                        buf.stroke_rounded_rect(ix - 5.0 * s, cy - 5.0 * s, 10.0 * s, 10.0 * s, 1.8 * s, 1.5 * s, *col);
+                        buf.fill_rounded_rect(ix - 2.0 * s, cy - 2.0 * s, 4.0 * s, 4.0 * s, 0.8 * s, *col);
+                        for off in [-2.6 * s, 2.6 * s] {
+                            buf.draw_line(ix + off, cy - 7.5 * s, ix + off, cy - 5.0 * s, 1.3 * s, *col);
+                            buf.draw_line(ix + off, cy + 5.0 * s, ix + off, cy + 7.5 * s, 1.3 * s, *col);
+                            buf.draw_line(ix - 7.5 * s, cy + off, ix - 5.0 * s, cy + off, 1.3 * s, *col);
+                            buf.draw_line(ix + 5.0 * s, cy + off, ix + 7.5 * s, cy + off, 1.3 * s, *col);
+                        }
+                    }
+                    _ => {
+                        // Plug / power icon
+                        buf.fill_rounded_rect(ix - 4.5 * s, cy - 2.5 * s, 9.0 * s, 6.5 * s, 2.5 * s, *col);
+                        buf.draw_line(ix - 2.5 * s, cy - 6.5 * s, ix - 2.5 * s, cy - 2.5 * s, 1.7 * s, *col);
+                        buf.draw_line(ix + 2.5 * s, cy - 6.5 * s, ix + 2.5 * s, cy - 2.5 * s, 1.7 * s, *col);
+                        buf.draw_line(ix, cy + 4.0 * s, ix, cy + 7.5 * s, 1.7 * s, *col);
+                    }
+                }
+                buf.fill_rounded_rect(sx, cy - sh * 0.5, sw, sh, sh * 0.5, trough);
+                let fill_w = (sw * (pct.clamp(0.0, 100.0) / 100.0)).max(if *pct > 0.5 { sh } else { 0.0 });
+                if fill_w > 0.5 {
+                    buf.fill_rounded_rect(sx, cy - sh * 0.5, fill_w, sh, sh * 0.5, *col);
+                }
+            }
+        }
+        DesktopWidgetKind::AdiArinBar => {
+            // Pixel-matched recreation of adi1090x/widgets `arin.png` system rings box:
+            // #F5EEE6 cream outer box + 1.5px #161616 border + 3 inner rounded boxes
+            // with thin colored rings (CPU pink, MEMORY purple, DISK cyan) and bottom
+            // bordered % pills overlapping each inner card.
+            let ink = [22, 22, 22, 255];
+            let inner_bg = [239, 232, 222, 255];
+            let inner_border = [208, 198, 186, 255];
+            let pill_bg = [245, 238, 230, 255];
+            let track = [218, 210, 200, 255];
+            let gap = 12.0 * s;
+            let outer_pad = 14.0 * s;
+            let avail_w = width as f32 - 5.0 * s - outer_pad * 2.0 - gap * 2.0;
+            let box_w = (avail_w / 3.0).max(50.0 * s);
+            let box_h = height as f32 - 5.0 * s - outer_pad * 2.0 - 8.0 * s;
+            let items: [(&str, f32, [u8; 4]); 3] = [
+                ("CPU", stats.cpu_usage_pct.clamp(0.0, 100.0), [229, 115, 153, scale_alpha(255, op)]),
+                ("MEMORY", stats.ram_pct.clamp(0.0, 100.0), [155, 135, 245, scale_alpha(255, op)]),
+                ("DISK", stats.disk_pct.clamp(0.0, 100.0), [79, 195, 247, scale_alpha(255, op)]),
+            ];
+            for (i, (lbl, val, col)) in items.iter().enumerate() {
+                let bx = 1.0 + outer_pad + i as f32 * (box_w + gap);
+                let by = 1.0 + outer_pad;
+                buf.fill_rounded_rect(bx, by, box_w, box_h, 12.0 * s, inner_bg);
+                buf.stroke_rounded_rect(bx, by, box_w, box_h, 12.0 * s, (1.0 * s).max(0.8), inner_border);
+
+                let cx = bx + box_w * 0.5;
+                let cy = by + box_h * 0.45;
+                let r = (box_w.min(box_h) * 0.34).max(16.0 * s);
+                draw_ring_arc(&mut buf, cx, cy, r, 3.6 * s, *val / 100.0, track, *col);
+
+                let lw = lbl.len() as f32 * 5.2 * s;
+                draw_text(&mut buf, bold, lbl, cx - lw * 0.5, cy - 5.5 * s, 9.0 * s, [68, 62, 58, 255]);
+
+                let ptxt = format!("{:.0}%", val);
+                let pw = 40.0 * s;
+                let ph = 18.0 * s;
+                let px = cx - pw * 0.5;
+                let py = by + box_h - ph * 0.55;
+                buf.fill_rounded_rect(px, py, pw, ph, ph * 0.5, pill_bg);
+                buf.stroke_rounded_rect(px, py, pw, ph, ph * 0.5, (1.3 * s).max(1.0), ink);
+                let tw = ptxt.len() as f32 * 5.6 * s;
+                draw_text(&mut buf, bold, &ptxt, cx - tw * 0.5, py + 3.5 * s, 9.5 * s, ink);
+            }
+        }
+        DesktopWidgetKind::AudioSlider => {
+            let vol = stats.volume_pct.unwrap_or(65).min(100);
+            let muted = stats.volume_muted.unwrap_or(false);
+            let bar_col = if muted {
+                [148, 163, 184, 210]
+            } else {
+                [ar, ag, ab, 255]
+            };
+            draw_text(
+                &mut buf,
+                bold,
+                if muted { "VOLUME · MUTED" } else { "SYSTEM VOLUME" },
+                pad,
+                pad,
+                11.0 * s,
+                if muted { muted_col } else { title_col },
+            );
+            let pct_txt = if muted {
+                "MUTE".to_string()
+            } else {
+                format!("{vol}%")
+            };
+            let pw = pct_txt.len() as f32 * 8.0 * s;
+            draw_text(
+                &mut buf,
+                bold,
+                &pct_txt,
+                width as f32 - pad - pw,
+                pad - 2.0 * s,
+                14.0 * s,
+                text_col,
+            );
+            // Clickable mute pill button (left) + slider bar (right)
+            let btn_x = pad;
+            let btn_y = 46.0 * s;
+            let btn_sz = 30.0 * s;
+            buf.fill_rounded_rect(btn_x, btn_y, btn_sz, btn_sz, 8.0 * s, if muted { [239, 68, 68, 220] } else { track_col });
+            draw_text(
+                &mut buf,
+                bold,
+                if muted { "M" } else { "V" },
+                btn_x + 10.5 * s,
+                btn_y + 7.5 * s,
+                13.0 * s,
+                if muted { [255, 255, 255, 255] } else { text_col },
+            );
+            let sx = btn_x + btn_sz + 12.0 * s;
+            let sy = btn_y + 9.0 * s;
+            let sw = (width as f32 - pad - sx).max(60.0 * s);
+            let sh = 12.0 * s;
+            buf.fill_rounded_rect(sx, sy, sw, sh, 6.0 * s, track_col);
+            let fill_w = (sw * (vol as f32 / 100.0)).max(0.0);
+            if fill_w > 2.0 * s {
+                buf.fill_rounded_rect(sx, sy, fill_w, sh, 6.0 * s, bar_col);
+            }
+            let knob_x = (sx + fill_w).clamp(sx + 6.0 * s, sx + sw - 6.0 * s);
+            fill_circle_px(&mut buf, knob_x, sy + sh * 0.5, 8.0 * s, text_col);
+        }
+        DesktopWidgetKind::TokyoDashboard
+        | DesktopWidgetKind::AxarvaSidebar
+        | DesktopWidgetKind::AdiNordDashboard
+        | DesktopWidgetKind::DeskGlazeClock
+        | DesktopWidgetKind::DeskGlazeWorkbench => {}
     }
 
     if !cfg.locked {
@@ -2043,6 +3044,9 @@ pub(crate) mod platform {
         moved_queue: Arc<Mutex<Vec<(DesktopWidgetKind, i32, i32)>>>,
         resized_queue: Arc<Mutex<Vec<(DesktopWidgetKind, f32)>>>,
         interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
+        /// Latest telemetry slice for widgets whose click targets depend on live data
+        /// (e.g. the ordered audio-device list or virtual-desktop count).
+        last_stats: SystemStats,
     }
 
     struct OverlayWindow {
@@ -2054,16 +3058,24 @@ pub(crate) mod platform {
         last_render_key: Option<u64>,
     }
 
-    /// Computes a cache key for widgets whose appearance only changes on config/theme/minute
-    /// boundaries (e.g. Clock, QuickNotes, Greeting, MiniCalendar), skipping redundant bitmap
-    /// rasterization and `UpdateLayeredWindow` uploads. Returns `None` for live-updating widgets.
-    fn static_or_clock_render_key(
+    /// Fine-grained per-source dirty key (inspired by Eww's `ScopeGraph`).
+    /// Each widget hashes only its own config, theme, and subscribed telemetry slice so unrelated
+    /// updates never trigger redundant rasterization or `UpdateLayeredWindow` uploads.
+    fn widget_render_key(
         cfg: &DesktopWidgetConfig,
         settings: &WidgetOverlaySettings,
+        stats: &SystemStats,
+        art_present: bool,
     ) -> Option<u64> {
         use chrono::Timelike;
         use std::hash::{Hash, Hasher};
-        let time_bucket: u64 = match cfg.kind {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (settings.theme_preset as u8).hash(&mut h);
+        settings.light_mode.hash(&mut h);
+        if let Ok(json) = serde_json::to_vec(cfg) {
+            json.hash(&mut h);
+        }
+        match cfg.kind {
             DesktopWidgetKind::Clock => {
                 let now = chrono::Local::now();
                 let secs = if cfg.analog_clock {
@@ -2071,26 +3083,200 @@ pub(crate) mod platform {
                 } else {
                     0
                 };
-                ((now.year() as u64) << 24)
+                (((now.year() as u64) << 24)
                     | ((now.ordinal() as u64) << 12)
                     | ((now.hour() as u64) << 7)
-                    | ((now.minute() as u64) << 1)
-                    ^ secs
+                    | ((now.minute() as u64) << 1) ^ secs)
+                    .hash(&mut h);
             }
             DesktopWidgetKind::Greeting
             | DesktopWidgetKind::QuickNotes
             | DesktopWidgetKind::MiniCalendar => {
                 let now = chrono::Local::now();
-                ((now.year() as u64) << 16) | ((now.ordinal() as u64) << 6) | (now.hour() as u64)
+                (((now.year() as u64) << 16) | ((now.ordinal() as u64) << 6) | (now.hour() as u64))
+                    .hash(&mut h);
             }
-            _ => return None,
-        };
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        time_bucket.hash(&mut h);
-        (settings.theme_preset as u8).hash(&mut h);
-        settings.light_mode.hash(&mut h);
-        if let Ok(json) = serde_json::to_vec(cfg) {
-            json.hash(&mut h);
+            DesktopWidgetKind::Weather => {
+                if let Ok(b) = serde_json::to_vec(&stats.weather) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::StocksTicker => {
+                if let Ok(b) = serde_json::to_vec(&stats.stocks) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::RssFeed => {
+                if let Ok(b) = serde_json::to_vec(&stats.rss_headlines) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::CalendarEvents => {
+                if let Ok(b) = serde_json::to_vec(&stats.calendar_events) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::CircularRings => {
+                (stats.cpu_usage_pct as i32).hash(&mut h);
+                (stats.ram_pct as i32).hash(&mut h);
+                stats.gpu_usage_pct.map(|g| g as i32).hash(&mut h);
+                (stats.disk_pct as i32).hash(&mut h);
+            }
+            DesktopWidgetKind::LiveSparkline => {
+                for v in stats.cpu_history.iter().chain(stats.ram_history.iter()).chain(stats.net_down_history.iter()) {
+                    (*v as i32).hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::HabitRings => {
+                cfg.habit_values.hash(&mut h);
+            }
+            DesktopWidgetKind::AudioSlider => {
+                stats.volume_pct.hash(&mut h);
+                stats.volume_muted.hash(&mut h);
+            }
+            DesktopWidgetKind::AudioDevices => {
+                if let Ok(b) = serde_json::to_vec(&stats.audio_devices) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::MicSlider => {
+                stats.mic_volume_pct.hash(&mut h);
+                stats.mic_muted.hash(&mut h);
+            }
+            DesktopWidgetKind::KeyboardLayout => {
+                stats.keyboard_layout.hash(&mut h);
+            }
+            DesktopWidgetKind::DynamicIsland => {
+                let now = chrono::Local::now();
+                (((now.year() as u64) << 20)
+                    | ((now.ordinal() as u64) << 12)
+                    | ((now.hour() as u64) << 6)
+                    | (now.minute() as u64))
+                    .hash(&mut h);
+                (stats.cpu_usage_pct as i32).hash(&mut h);
+                (stats.ram_pct as i32).hash(&mut h);
+                stats.battery_pct.map(|b| b as i32).hash(&mut h);
+            }
+            DesktopWidgetKind::BrightnessSlider => {
+                stats.brightness_pct.hash(&mut h);
+            }
+            DesktopWidgetKind::VirtualDesktop => {
+                stats.virtual_desktop_index.hash(&mut h);
+                stats.virtual_desktop_count.hash(&mut h);
+            }
+            DesktopWidgetKind::QuickActions => {
+                stats.volume_muted.hash(&mut h);
+                crate::desktop_icons::are_desktop_icons_hidden().hash(&mut h);
+            }
+            DesktopWidgetKind::EwwDashboard => {
+                let now = Local::now();
+                ((now.day() as u64) << 12 | (now.hour() as u64) << 6 | now.minute() as u64)
+                    .hash(&mut h);
+                (stats.cpu_usage_pct as i32).hash(&mut h);
+                (stats.ram_pct as i32).hash(&mut h);
+                (stats.disk_pct as i32).hash(&mut h);
+                if let Some(w) = &stats.weather {
+                    (w.temp_c as i32).hash(&mut h);
+                    w.city.hash(&mut h);
+                }
+                if let Some(m) = &stats.media {
+                    m.title.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::TokyoSystray => {
+                (stats.ram_pct as i32).hash(&mut h);
+                stats.volume_pct.hash(&mut h);
+                stats.battery_pct.hash(&mut h);
+                stats.brightness_pct.hash(&mut h);
+            }
+            DesktopWidgetKind::AxarvaSliders => {
+                stats.volume_pct.hash(&mut h);
+                stats.brightness_pct.hash(&mut h);
+                (stats.ram_pct as i32).hash(&mut h);
+                stats.battery_pct.hash(&mut h);
+            }
+            DesktopWidgetKind::AdiArinBar => {
+                let now = Local::now();
+                ((now.day() as u64) << 12 | (now.hour() as u64) << 6 | now.minute() as u64)
+                    .hash(&mut h);
+                stats.virtual_desktop_index.hash(&mut h);
+                stats.battery_pct.hash(&mut h);
+                stats.volume_pct.hash(&mut h);
+                (stats.cpu_usage_pct as i32).hash(&mut h);
+            }
+            DesktopWidgetKind::TokyoDashboard
+            | DesktopWidgetKind::AxarvaSidebar
+            | DesktopWidgetKind::AdiNordDashboard
+            | DesktopWidgetKind::DeskGlazeClock
+            | DesktopWidgetKind::DeskGlazeWorkbench => {
+                let now = Local::now();
+                ((now.day() as u64) << 12 | (now.hour() as u64) << 6 | now.minute() as u64)
+                    .hash(&mut h);
+                (stats.cpu_usage_pct as i32).hash(&mut h);
+                (stats.ram_pct as i32).hash(&mut h);
+                (stats.disk_pct as i32).hash(&mut h);
+                stats.volume_pct.hash(&mut h);
+                stats.brightness_pct.hash(&mut h);
+                stats.battery_pct.hash(&mut h);
+                if let Some(m) = &stats.media {
+                    m.title.hash(&mut h);
+                    (m.position_secs / 5).hash(&mut h);
+                }
+                if let Some(w) = &stats.weather {
+                    (w.temp_c as i32).hash(&mut h);
+                }
+                // Hash custom layout file mtime so edits in the CSS/JSON studio redraw immediately.
+                let path = wallpaper_core::eww_layout::custom_widgets_dir()
+                    .join(format!("{}.json", cfg.kind.id()));
+                if let Ok(mtime) = std::fs::metadata(path).and_then(|m| m.modified()) {
+                    mtime.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::CustomApi => {
+                stats.custom_api_label.hash(&mut h);
+                if let Ok(b) = serde_json::to_vec(&stats.custom_api_values) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::ServiceMonitor => {
+                if let Ok(b) = serde_json::to_vec(&stats.service_statuses) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::MediaPlayer => {
+                art_present.hash(&mut h);
+                if let Ok(b) = serde_json::to_vec(&stats.media) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::UptimeBattery => {
+                stats.uptime_secs.hash(&mut h);
+                stats.battery_pct.hash(&mut h);
+                stats.on_battery.hash(&mut h);
+                stats.battery_time_remaining_secs.hash(&mut h);
+                stats.battery_saver.hash(&mut h);
+                stats.battery_charge_rate_mw.hash(&mut h);
+            }
+            DesktopWidgetKind::StorageNetwork => {
+                stats.net_down_kbps.to_bits().hash(&mut h);
+                stats.net_up_kbps.to_bits().hash(&mut h);
+                stats.disk_used_gb.to_bits().hash(&mut h);
+                stats.disk_total_gb.to_bits().hash(&mut h);
+                if let Ok(b) = serde_json::to_vec(&stats.drives) {
+                    b.hash(&mut h);
+                }
+            }
+            DesktopWidgetKind::SystemMonitor => {
+                stats.cpu_usage_pct.to_bits().hash(&mut h);
+                stats.ram_used_gb.to_bits().hash(&mut h);
+                stats.ram_total_gb.to_bits().hash(&mut h);
+                stats.gpu_usage_pct.map(f32::to_bits).hash(&mut h);
+                stats.cpu_temp_c.map(f32::to_bits).hash(&mut h);
+            }
+            // AudioVisualizer and PomodoroTimer animate continuously.
+            DesktopWidgetKind::AudioVisualizer
+            | DesktopWidgetKind::PomodoroTimer
+            | DesktopWidgetKind::QuickSearch => return None,
         }
         Some(h.finish())
     }
@@ -2233,15 +3419,22 @@ pub(crate) mod platform {
                         }
                     }
 
-                    let render_key = static_or_clock_render_key(cfg, settings);
-                    if render_key.is_some() && win.last_render_key == render_key {
-                        continue;
-                    }
                     let art_opt = if cfg.kind == DesktopWidgetKind::MediaPlayer {
                         album_art
                     } else {
                         None
                     };
+                    // Keep the live telemetry slice available to the window procedure so
+                    // data-dependent click targets (device rows, desktop pills) resolve correctly.
+                    if !win.user_data_ptr.is_null() {
+                        unsafe {
+                            (*win.user_data_ptr).last_stats = stats.clone();
+                        }
+                    }
+                    let render_key = widget_render_key(cfg, settings, stats, art_opt.is_some());
+                    if render_key.is_some() && win.last_render_key == render_key {
+                        continue;
+                    }
                     let buf = render_widget_buffer_themed(
                         cfg,
                         stats,
@@ -2387,6 +3580,7 @@ pub(crate) mod platform {
                 moved_queue,
                 resized_queue,
                 interaction_queue,
+                last_stats: SystemStats::default(),
             });
             let user_data_ptr = Box::into_raw(user_data);
 
@@ -2589,6 +3783,65 @@ pub(crate) mod platform {
                         DesktopWidgetKind::QuickSearch => {
                             hit = Some(WidgetInteraction::QuickSearchOpen);
                         }
+                        DesktopWidgetKind::HabitRings if ly >= 32.0 => {
+                            let idx = (((lx - 14.0) / 90.0).floor() as i32).clamp(0, 2) as usize;
+                            hit = Some(WidgetInteraction::HabitIncrement(idx));
+                        }
+                        DesktopWidgetKind::AudioSlider if (42.0..=80.0).contains(&ly) => {
+                            if (12.0..=48.0).contains(&lx) {
+                                hit = Some(WidgetInteraction::AudioToggleMute);
+                            } else if lx >= 56.0 {
+                                let pct = ((lx - 58.0) / 224.0).clamp(0.0, 1.0);
+                                hit = Some(WidgetInteraction::AudioSetVolumePct(pct));
+                            }
+                        }
+                        DesktopWidgetKind::AudioDevices if ly >= 40.0 => {
+                            let row = ((ly - 42.0) / 30.0).floor() as i32;
+                            if row >= 0 {
+                                let devices = &(*ptr).last_stats.audio_devices;
+                                if let Some(dev) = devices.get(row as usize) {
+                                    hit = Some(WidgetInteraction::AudioSelectDevice(dev.id.clone()));
+                                }
+                            }
+                        }
+                        DesktopWidgetKind::MicSlider if (42.0..=80.0).contains(&ly) => {
+                            if (12.0..=48.0).contains(&lx) {
+                                hit = Some(WidgetInteraction::MicToggleMute);
+                            } else if lx >= 56.0 {
+                                let pct = ((lx - 58.0) / 224.0).clamp(0.0, 1.0);
+                                hit = Some(WidgetInteraction::MicSetVolumePct(pct));
+                            }
+                        }
+                        DesktopWidgetKind::BrightnessSlider if ly >= 36.0 => {
+                            let pct = ((lx - 16.0) / ((*ptr).base_w - 32.0)).clamp(0.0, 1.0);
+                            hit = Some(WidgetInteraction::BrightnessSetPct(pct));
+                        }
+                        DesktopWidgetKind::DynamicIsland => {
+                            hit = Some(WidgetInteraction::IslandToggleExpand);
+                        }
+                        DesktopWidgetKind::VirtualDesktop if ly >= 36.0 => {
+                            let count = (*ptr).last_stats.virtual_desktop_count.unwrap_or(1).max(1);
+                            let gap = 10.0;
+                            let pill_w = (((*ptr).base_w - 32.0 - gap * (count.saturating_sub(1) as f32)) / count as f32)
+                                .clamp(28.0, 72.0);
+                            if lx >= 16.0 {
+                                let idx = ((lx - 16.0) / (pill_w + gap)).floor() as i32;
+                                let idx = idx.clamp(0, count as i32 - 1) as u8;
+                                hit = Some(WidgetInteraction::VirtualDesktopSelect(idx));
+                            }
+                        }
+                        DesktopWidgetKind::QuickActions if (36.0..=86.0).contains(&ly) => {
+                            let pad = 16.0;
+                            let gap = 8.0;
+                            let pill_w = ((*ptr).base_w - pad * 2.0 - gap * 3.0) / 4.0;
+                            if lx >= pad && lx <= (*ptr).base_w - pad {
+                                let slot = ((lx - pad) / (pill_w + gap)).floor() as i32;
+                                let local_x = (lx - pad) - slot as f32 * (pill_w + gap);
+                                if (0..4).contains(&slot) && local_x <= pill_w {
+                                    hit = Some(WidgetInteraction::QuickAction(slot as u8));
+                                }
+                            }
+                        }
                         _ => {}
                     }
                     if let Some(act) = hit {
@@ -2778,7 +4031,15 @@ mod tests {
             let cy = (buf.height / 2) as usize;
             let alpha = buf.data[(cy * buf.width as usize + cx) * 4 + 3];
             assert!(
-                alpha > 100 || kind == DesktopWidgetKind::AudioVisualizer,
+                alpha > 100
+                    || matches!(
+                        kind,
+                        DesktopWidgetKind::AudioVisualizer
+                            | DesktopWidgetKind::TokyoSystray
+                            | DesktopWidgetKind::TokyoDashboard
+                            | DesktopWidgetKind::AxarvaSidebar
+                            | DesktopWidgetKind::AdiNordDashboard
+                    ),
                 "expected opaque-ish center alpha for {:?}",
                 kind
             );
@@ -2840,5 +4101,53 @@ mod tests {
         }
 
         mgr.destroy_all();
+    }
+
+    #[test]
+    fn dump_eww_exact_previews_when_requested() {
+        if std::env::var_os("DUMP_EWW_PREVIEWS").is_none() {
+            return;
+        }
+        let fonts = OverlayFonts::load_system();
+        let stats = SystemStats {
+            cpu_usage_pct: 23.0,
+            ram_pct: 48.0,
+            disk_pct: 39.0,
+            volume_pct: Some(72),
+            brightness_pct: Some(80),
+            battery_pct: Some(85),
+            ..Default::default()
+        };
+        let out_dir = std::path::PathBuf::from(
+            r"C:\Users\hakim\.gemini\antigravity\brain\02ba55dc-3345-47fd-8af5-f81c79f25ce4\scratch",
+        );
+        for (kind, name) in [
+            (DesktopWidgetKind::TokyoSystray, "preview_tokyo_systray.png"),
+            (DesktopWidgetKind::AxarvaSliders, "preview_axarva_sliders.png"),
+            (DesktopWidgetKind::AdiArinBar, "preview_adi_arin.png"),
+            (DesktopWidgetKind::TokyoDashboard, "preview_tokyo_dashboard.png"),
+            (DesktopWidgetKind::AxarvaSidebar, "preview_axarva_sidebar.png"),
+            (DesktopWidgetKind::AdiNordDashboard, "preview_adi_nord_dashboard.png"),
+            (DesktopWidgetKind::DeskGlazeClock, "preview_deskglaze_clock.png"),
+            (DesktopWidgetKind::DeskGlazeWorkbench, "preview_deskglaze_workbench.png"),
+        ] {
+            let mut cfg = DesktopWidgetConfig::new(kind);
+            cfg.enabled = true;
+            cfg.locked = true;
+            let buf = render_widget_buffer_themed(
+                &cfg,
+                &stats,
+                &fonts,
+                WidgetThemePreset::FrostedGlass,
+                false,
+                None,
+            );
+            let mut rgba = Vec::with_capacity(buf.data.len());
+            for px in buf.data.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+            let img = image::RgbaImage::from_raw(buf.width, buf.height, rgba).expect("rgba");
+            img.save(out_dir.join(name)).expect("save png");
+        }
     }
 }

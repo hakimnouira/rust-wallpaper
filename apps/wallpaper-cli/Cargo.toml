@@ -9,3 +9,4 @@ serde_json.workspace = true
 tokio.workspace = true
 wallpaper-core = { path = "../../crates/wallpaper-core" }
 wallpaper-protocol = { path = "../../crates/wallpaper-protocol" }
+wallpaper-windows = { path = "../../crates/wallpaper-windows" }

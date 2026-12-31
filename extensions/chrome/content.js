@@ -138,13 +138,18 @@
 
   function removeAllBadges() {
     const badges = document.querySelectorAll(
-      `.${BADGE_CLASS}, #RustWallpaperIconPackBtn, #RustWallpaperSiteActionBtn, #RustWallpaperWallhavenSection`
+      `.${BADGE_CLASS}, #RustWallpaperIconPackBtn, #RustWallpaperSiteActionBtn, #RustWallpaperWallhavenSection, [data-rust-wallpaper-widget-btn]`
     );
     badges.forEach((el) => el.remove());
 
     const attached = document.querySelectorAll("[data-rust-wallpaper-attached]");
     attached.forEach((el) => {
       delete el.dataset.rustWallpaperAttached;
+    });
+
+    const widgetAttached = document.querySelectorAll("[data-rust-wallpaper-widget-attached]");
+    widgetAttached.forEach((el) => {
+      delete el.dataset.rustWallpaperWidgetAttached;
     });
 
     const wrappers = document.querySelectorAll(`.${CONTAINER_CLASS}`);
@@ -1486,6 +1491,255 @@
     document.body.appendChild(btn);
   }
 
+  // --- Widget Pack Import (VisualSkins & GitHub) ---
+
+  const WIDGET_REPO_SIGNAL_RE = /(rainmeter|zebar|rmskin|zpack|desktop[-_ ]?widget)/i;
+  const GITHUB_NON_REPO_PREFIXES = new Set([
+    "about",
+    "collections",
+    "enterprise",
+    "events",
+    "explore",
+    "features",
+    "issues",
+    "join",
+    "login",
+    "marketplace",
+    "new",
+    "notifications",
+    "orgs",
+    "pricing",
+    "pulls",
+    "search",
+    "settings",
+    "signup",
+    "sponsors",
+    "topics",
+    "trending",
+  ]);
+
+  function createWidgetPackButton(labelText, compact = false, titleText = "") {
+    const btn = createActionLinkButton(
+      "button",
+      "",
+      "rust-wp-desktophut-action-btn",
+      labelText
+    );
+    btn.removeAttribute("id");
+    btn.dataset.rustWallpaperWidgetBtn = "true";
+    btn.dataset.defaultLabel = labelText;
+    btn.title = titleText || labelText;
+
+    if (compact) {
+      btn.style.setProperty("width", "auto", "important");
+      btn.style.setProperty("height", "28px", "important");
+      btn.style.setProperty("line-height", "28px", "important");
+      btn.style.setProperty("padding", "0 10px", "important");
+      btn.style.setProperty("margin-top", "0", "important");
+      btn.style.setProperty("margin-left", "8px", "important");
+      btn.style.setProperty("font-size", "12px", "important");
+      btn.style.setProperty("gap", "5px", "important");
+      btn.style.setProperty("vertical-align", "middle", "important");
+    }
+
+    return btn;
+  }
+
+  async function sendWidgetPackImport(btn, url, title, source) {
+    if (!url || !/^https?:\/\//i.test(url)) {
+      showStatus(btn, "No URL", false);
+      return;
+    }
+
+    showStatus(btn, "Importing...", null);
+    try {
+      const response = await chrome.runtime.sendMessage({
+        action: "importWidgetPack",
+        url,
+        title: title || document.title || "Widget Pack",
+        source,
+        fromPage: true,
+      });
+
+      if (response && response.success) {
+        showStatus(btn, "Imported!", true);
+      } else if (response && response.daemonOffline) {
+        showStatus(btn, "App Offline", false);
+        daemonOnline = false;
+      } else {
+        showStatus(btn, failureLabel(response), false);
+      }
+    } catch (_) {
+      showStatus(btn, "Offline", false);
+    }
+  }
+
+  function scanVisualSkins() {
+    const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+    if (!(host === "visualskins.com" || host.endsWith(".visualskins.com"))) return;
+    if (!path.startsWith("/skin/")) return;
+
+    // Never simulate clicking the <a> element: Google AdSense #google_vignette intercepts clicks.
+    const primaryLinks = Array.from(document.querySelectorAll('a.dlb[href$=".rmskin"]'));
+    const targets =
+      primaryLinks.length > 0
+        ? primaryLinks
+        : Array.from(document.querySelectorAll("a.uk-button.uk-button-primary.dlb[href]"));
+
+    const h1 = document.querySelector("h1");
+    const rawTitle =
+      (h1 && h1.textContent && h1.textContent.trim()) ||
+      document.title ||
+      "VisualSkins Widget";
+    const title = rawTitle.replace(/\s*[-|–]\s*VisualSkins.*$/i, "").trim() || "VisualSkins Widget";
+
+    for (const el of targets) {
+      if (el.dataset.rustWallpaperWidgetAttached) continue;
+      const directUrl = el.href;
+      if (!directUrl || !/^https?:\/\//i.test(directUrl)) continue;
+      if (!el.parentElement) continue;
+
+      el.dataset.rustWallpaperWidgetAttached = "true";
+
+      const btn = createWidgetPackButton(
+        "Import Widget",
+        false,
+        "Import this Rainmeter skin directly into RustWallpaper"
+      );
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void sendWidgetPackImport(btn, directUrl, title, "visualskins");
+      });
+
+      el.parentElement.insertBefore(btn, el.nextSibling);
+    }
+  }
+
+  function isGitHubWidgetRepoRoot() {
+    const urlText = window.location.href;
+    if (WIDGET_REPO_SIGNAL_RE.test(urlText)) return true;
+
+    const topicText = Array.from(document.querySelectorAll("a.topic-tag"))
+      .map((el) => el.textContent || "")
+      .join(" ");
+    if (WIDGET_REPO_SIGNAL_RE.test(topicText)) return true;
+
+    if (WIDGET_REPO_SIGNAL_RE.test(document.title || "")) return true;
+
+    const readme = document.querySelector("article.markdown-body, #readme");
+    if (readme && WIDGET_REPO_SIGNAL_RE.test((readme.textContent || "").slice(0, 6000))) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function removeGitHubRootBtn(el) {
+    if (!el) return;
+    const parent = el.parentElement;
+    el.remove();
+    if (parent && parent.tagName === "LI" && parent.dataset.rustWallpaperWidgetBtn) {
+      parent.remove();
+    }
+  }
+
+  function scanGitHubWidgets() {
+    const host = window.location.hostname.toLowerCase();
+    if (!(host === "github.com" || host === "www.github.com")) return;
+
+    const parts = window.location.pathname.split("/").filter(Boolean);
+    const existingRootBtn = document.querySelector("[data-rust-wallpaper-gh-root-btn]");
+
+    if (parts.length < 2 || GITHUB_NON_REPO_PREFIXES.has(parts[0].toLowerCase())) {
+      removeGitHubRootBtn(existingRootBtn);
+      return;
+    }
+
+    const repoTitle = `${parts[0]}/${parts[1]}`;
+
+    // Releases page: compact "Import Widget" button next to .rmskin / .zip release assets
+    if (parts[2] === "releases") {
+      removeGitHubRootBtn(existingRootBtn);
+
+      const assetLinks = document.querySelectorAll('a[href*="/releases/download/"]');
+      for (const a of assetLinks) {
+        if (a.dataset.rustWallpaperWidgetAttached) continue;
+        const href = a.href || "";
+        if (!/^https?:\/\//i.test(href)) continue;
+        const pathOnly = href.split("?")[0].split("#")[0].toLowerCase();
+        if (!pathOnly.endsWith(".rmskin") && !pathOnly.endsWith(".zip")) continue;
+        if (!a.parentElement) continue;
+
+        a.dataset.rustWallpaperWidgetAttached = "true";
+        const fileName = decodeURIComponent(pathOnly.split("/").pop() || "").replace(
+          /\.(rmskin|zip)$/i,
+          ""
+        );
+        const title = fileName ? `${repoTitle} - ${fileName}` : repoTitle;
+
+        const btn = createWidgetPackButton(
+          "Import Widget",
+          true,
+          "Import this widget pack release into RustWallpaper"
+        );
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void sendWidgetPackImport(btn, href, title, "github");
+        });
+
+        a.parentElement.insertBefore(btn, a.nextSibling);
+      }
+      return;
+    }
+
+    // Repo root page: compact "Import Widget Pack" button when repo signals widget/skin pack
+    if (parts.length === 2) {
+      if (existingRootBtn && existingRootBtn.dataset.targetUrl === window.location.href) {
+        return;
+      }
+      removeGitHubRootBtn(existingRootBtn);
+
+      if (!isGitHubWidgetRepoRoot()) return;
+
+      const anchor =
+        document.querySelector("ul.pagehead-actions") ||
+        document.querySelector("#repository-container-header .d-flex") ||
+        document.querySelector("article.markdown-body h1, #readme h1, h1");
+      if (!anchor) return;
+
+      const btn = createWidgetPackButton(
+        "Import Widget Pack",
+        true,
+        "Import this GitHub widget/skin repository into RustWallpaper"
+      );
+      btn.dataset.rustWallpaperGhRootBtn = "true";
+      btn.dataset.targetUrl = window.location.href;
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void sendWidgetPackImport(btn, window.location.href, repoTitle, "github");
+      });
+
+      if (anchor.tagName === "UL") {
+        const li = document.createElement("li");
+        li.dataset.rustWallpaperWidgetBtn = "true";
+        li.appendChild(btn);
+        btn.style.setProperty("margin-left", "0", "important");
+        anchor.prepend(li);
+      } else if (anchor.tagName === "H1" && anchor.parentElement) {
+        anchor.parentElement.insertBefore(btn, anchor.nextSibling);
+      } else {
+        anchor.appendChild(btn);
+      }
+      return;
+    }
+
+    removeGitHubRootBtn(existingRootBtn);
+  }
+
   // --- Main Batched Scan ---
 
   async function scanAll() {
@@ -1506,6 +1760,8 @@
       scanDesktopHut();
       scanWallpaperSites();
       scanIconPackPage();
+      scanVisualSkins();
+      scanGitHubWidgets();
       await scanTikTok();
       await scanInstagram();
       await scanReddit();

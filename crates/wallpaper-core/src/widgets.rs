@@ -8,6 +8,26 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Rendering backend chosen for desktop widgets (mirrors the wallpaper engine selector).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetRenderEngine {
+    /// Zero-browser pure-Rust Win32 layered overlays (`ab_glyph` + `PixelBuffer`).
+    #[default]
+    RustNative,
+    /// Self-contained HTML5/CSS3 widgets opened via the WebPlayer or browser.
+    HtmlCss,
+}
+
+impl WidgetRenderEngine {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RustNative => "Rust Native (Low RAM)",
+            Self::HtmlCss => "HTML / CSS (Web)",
+        }
+    }
+}
+
 /// Visual design preset applied to all floating desktop widgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,16 +36,45 @@ pub enum WidgetThemePreset {
     FrostedGlass,
     EditorialMinimal,
     NeonHud,
+    TokyoNight,
+    AxarvaVelvet,
+    AdiPaper,
+    DeskGlazePaper,
 }
 
 impl WidgetThemePreset {
-    pub const ALL: [Self; 3] = [Self::FrostedGlass, Self::EditorialMinimal, Self::NeonHud];
+    pub const ALL: [Self; 7] = [
+        Self::FrostedGlass,
+        Self::EditorialMinimal,
+        Self::NeonHud,
+        Self::TokyoNight,
+        Self::AxarvaVelvet,
+        Self::AdiPaper,
+        Self::DeskGlazePaper,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::FrostedGlass => "Frosted Glass",
             Self::EditorialMinimal => "Editorial Minimal",
             Self::NeonHud => "Neon HUD",
+            Self::TokyoNight => "Tokyo Night",
+            Self::AxarvaVelvet => "Axarva Velvet",
+            Self::AdiPaper => "Adi Paper",
+            Self::DeskGlazePaper => "DeskGlaze Paper",
+        }
+    }
+
+    /// Signature accent hex inspired by each Eww/DeskGlaze showcase repo.
+    pub fn default_accent_hex(self) -> &'static str {
+        match self {
+            Self::FrostedGlass => "#38BDF8",
+            Self::EditorialMinimal => "#F8FAFC",
+            Self::NeonHud => "#22D3EE",
+            Self::TokyoNight => "#7AA2F7",
+            Self::AxarvaVelvet => "#D35D6E",
+            Self::AdiPaper => "#C04364",
+            Self::DeskGlazePaper => "#B4552D",
         }
     }
 }
@@ -71,10 +120,30 @@ pub enum DesktopWidgetKind {
     ServiceMonitor,
     RssFeed,
     CalendarEvents,
+    CircularRings,
+    LiveSparkline,
+    HabitRings,
+    AudioSlider,
+    AudioDevices,
+    MicSlider,
+    KeyboardLayout,
+    DynamicIsland,
+    BrightnessSlider,
+    VirtualDesktop,
+    QuickActions,
+    EwwDashboard,
+    TokyoSystray,
+    AxarvaSliders,
+    AdiArinBar,
+    TokyoDashboard,
+    AxarvaSidebar,
+    AdiNordDashboard,
+    DeskGlazeClock,
+    DeskGlazeWorkbench,
 }
 
 impl DesktopWidgetKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 37] = [
         Self::Clock,
         Self::SystemMonitor,
         Self::Weather,
@@ -92,6 +161,26 @@ impl DesktopWidgetKind {
         Self::ServiceMonitor,
         Self::RssFeed,
         Self::CalendarEvents,
+        Self::CircularRings,
+        Self::LiveSparkline,
+        Self::HabitRings,
+        Self::AudioSlider,
+        Self::AudioDevices,
+        Self::MicSlider,
+        Self::KeyboardLayout,
+        Self::DynamicIsland,
+        Self::BrightnessSlider,
+        Self::VirtualDesktop,
+        Self::QuickActions,
+        Self::EwwDashboard,
+        Self::TokyoSystray,
+        Self::AxarvaSliders,
+        Self::AdiArinBar,
+        Self::TokyoDashboard,
+        Self::AxarvaSidebar,
+        Self::AdiNordDashboard,
+        Self::DeskGlazeClock,
+        Self::DeskGlazeWorkbench,
     ];
 
     pub fn id(self) -> &'static str {
@@ -113,6 +202,26 @@ impl DesktopWidgetKind {
             Self::ServiceMonitor => "service_monitor",
             Self::RssFeed => "rss_feed",
             Self::CalendarEvents => "calendar_events",
+            Self::CircularRings => "circular_rings",
+            Self::LiveSparkline => "live_sparkline",
+            Self::HabitRings => "habit_rings",
+            Self::AudioSlider => "audio_slider",
+            Self::AudioDevices => "audio_devices",
+            Self::MicSlider => "mic_slider",
+            Self::KeyboardLayout => "keyboard_layout",
+            Self::DynamicIsland => "dynamic_island",
+            Self::BrightnessSlider => "brightness_slider",
+            Self::VirtualDesktop => "virtual_desktop",
+            Self::QuickActions => "quick_actions",
+            Self::EwwDashboard => "eww_dashboard",
+            Self::TokyoSystray => "tokyo_systray",
+            Self::AxarvaSliders => "axarva_sliders",
+            Self::AdiArinBar => "adi_arin_bar",
+            Self::TokyoDashboard => "tokyo_dashboard",
+            Self::AxarvaSidebar => "axarva_sidebar",
+            Self::AdiNordDashboard => "adi_nord_dashboard",
+            Self::DeskGlazeClock => "deskglaze_clock",
+            Self::DeskGlazeWorkbench => "deskglaze_workbench",
         }
     }
 
@@ -135,6 +244,26 @@ impl DesktopWidgetKind {
             Self::ServiceMonitor => "Service Monitor",
             Self::RssFeed => "RSS / News Feed",
             Self::CalendarEvents => "Calendar Events (iCal)",
+            Self::CircularRings => "Circular Rings (Eww)",
+            Self::LiveSparkline => "Live Graph (Eww)",
+            Self::HabitRings => "Habit Gauges (DeskGlaze)",
+            Self::AudioSlider => "Volume Slider (Way-Edges)",
+            Self::AudioDevices => "Audio Devices (Zebar)",
+            Self::MicSlider => "Mic Volume Slider (Way-Edges)",
+            Self::KeyboardLayout => "Keyboard Layout (Zebar)",
+            Self::DynamicIsland => "Dynamic Island (DeskGlaze)",
+            Self::BrightnessSlider => "Brightness Slider (Way-Edges)",
+            Self::VirtualDesktop => "Virtual Desktops (Zebar)",
+            Self::QuickActions => "Quick Actions (Way-Edges)",
+            Self::EwwDashboard => "Bento Dashboard (Eww)",
+            Self::TokyoSystray => "Tokyo 2×2 Radial (raexera/tokyo)",
+            Self::AxarvaSliders => "Axarva Sliders (Axarva/dotfiles-2.0)",
+            Self::AdiArinBar => "Arin Dock Bar (adi1090x/widgets)",
+            Self::TokyoDashboard => "Full Tokyo Dashboard (raexera/tokyo)",
+            Self::AxarvaSidebar => "Full Axarva Sidebar (Axarva/dotfiles-2.0)",
+            Self::AdiNordDashboard => "Full Nord Dashboard (adi1090x/widgets)",
+            Self::DeskGlazeClock => "DeskGlaze Glass Clock (deskglaze)",
+            Self::DeskGlazeWorkbench => "DeskGlaze Workbench (deskglaze)",
         }
     }
 
@@ -157,8 +286,38 @@ impl DesktopWidgetKind {
             Self::ServiceMonitor => (1080, 40),
             Self::RssFeed => (1080, 236),
             Self::CalendarEvents => (1080, 432),
+            Self::CircularRings => (1080, 628),
+            Self::LiveSparkline => (1080, 772),
+            Self::HabitRings => (740, 868),
+            Self::AudioSlider => (380, 868),
+            Self::AudioDevices => (48, 940),
+            Self::MicSlider => (380, 980),
+            Self::KeyboardLayout => (700, 1020),
+            Self::DynamicIsland => (860, 1020),
+            Self::BrightnessSlider => (40, 1050),
+            Self::VirtualDesktop => (1080, 920),
+            Self::QuickActions => (700, 1140),
+            Self::EwwDashboard => (40, 1170),
+            Self::TokyoSystray => (420, 1170),
+            Self::AxarvaSliders => (690, 1260),
+            Self::AdiArinBar => (990, 1170),
+            Self::TokyoDashboard => (80, 120),
+            Self::AxarvaSidebar => (24, 60),
+            Self::AdiNordDashboard => (120, 140),
+            Self::DeskGlazeClock => (60, 90),
+            Self::DeskGlazeWorkbench => (300, 90),
         }
     }
+}
+
+fn default_habit_values() -> [u8; 3] {
+    [40, 65, 20]
+}
+fn default_habit_labels() -> [String; 3] {
+    ["Water".to_string(), "Moves".to_string(), "Focus".to_string()]
+}
+fn default_graph_metric() -> String {
+    "cpu".to_string()
 }
 
 fn default_search_engine() -> String {
@@ -219,10 +378,14 @@ pub fn build_search_url(engine: &str, query: &str) -> String {
     }
 }
 
-/// Extracts a scalar value from JSON using a simple dot/bracket path (e.g. `data.items[0].price`).
+/// Extracts a scalar value from JSON using a dot/bracket path with optional Eww/`jaq`-style
+/// format pipes (`| round`, `| round(n)`, `| upper`, `| lower`, `| abs`, `| pct`, `| trim`),
+/// e.g. `data.items[0].price | round` or `data.ratio | pct`.
 pub fn extract_json_path(value: &serde_json::Value, path: &str) -> Option<String> {
+    let mut stages = path.split('|');
+    let raw_path = stages.next()?.trim();
     let mut cur = value;
-    for raw_part in path.trim().split('.') {
+    for raw_part in raw_path.split('.') {
         if raw_part.is_empty() {
             continue;
         }
@@ -248,22 +411,148 @@ pub fn extract_json_path(value: &serde_json::Value, path: &str) -> Option<String
             cur = cur.get(rest)?;
         }
     }
-    match cur {
-        serde_json::Value::String(s) => Some(s.clone()),
+    let mut formatted = match cur {
+        serde_json::Value::String(s) => s.clone(),
         serde_json::Value::Number(n) => {
             if let Some(f) = n.as_f64() {
                 if f.fract() == 0.0 && f.abs() < 1e12 {
-                    Some(format!("{f:.0}"))
+                    format!("{f:.0}")
                 } else {
-                    Some(format!("{f:.2}"))
+                    format!("{f:.2}")
                 }
             } else {
-                Some(n.to_string())
+                n.to_string()
             }
         }
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        serde_json::Value::Null => Some("—".to_string()),
-        other => Some(other.to_string()),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Null => "—".to_string(),
+        other => other.to_string(),
+    };
+    for pipe in stages {
+        formatted = apply_json_pipe(&formatted, pipe.trim());
+    }
+    Some(formatted)
+}
+
+fn apply_json_pipe(input: &str, pipe: &str) -> String {
+    if pipe.is_empty() {
+        return input.to_string();
+    }
+    if pipe == "upper" {
+        return input.to_uppercase();
+    }
+    if pipe == "lower" {
+        return input.to_lowercase();
+    }
+    if pipe == "trim" {
+        return input.trim().to_string();
+    }
+    if pipe == "abs" {
+        if let Ok(v) = input.trim().parse::<f64>() {
+            let a = v.abs();
+            return if a.fract() == 0.0 && a < 1e12 {
+                format!("{a:.0}")
+            } else {
+                format!("{a:.2}")
+            };
+        }
+        return input.to_string();
+    }
+    if pipe == "round" {
+        if let Ok(v) = input.trim().parse::<f64>() {
+            return format!("{:.0}", v.round());
+        }
+        return input.to_string();
+    }
+    if let Some(inner) = pipe
+        .strip_prefix("round(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if let (Ok(v), Ok(places)) = (input.trim().parse::<f64>(), inner.trim().parse::<usize>()) {
+            let p = places.min(6);
+            return format!("{v:.p$}");
+        }
+        return input.to_string();
+    }
+    if pipe == "pct" {
+        if let Ok(v) = input.trim().parse::<f64>() {
+            return format!("{:.0}%", (v * 100.0).round());
+        }
+        return input.to_string();
+    }
+    input.to_string()
+}
+
+/// Time-windowed auto-scaling sparkline history (inspired by Eww's `graph.rs`).
+#[derive(Debug, Clone)]
+pub struct SparklineHistory {
+    samples: std::collections::VecDeque<(std::time::Instant, f64)>,
+    window: std::time::Duration,
+    max_samples: usize,
+}
+
+impl SparklineHistory {
+    pub fn new(window: std::time::Duration, max_samples: usize) -> Self {
+        Self {
+            samples: std::collections::VecDeque::new(),
+            window,
+            max_samples: max_samples.max(2),
+        }
+    }
+
+    pub fn push(&mut self, value: f64, now: std::time::Instant) {
+        if !value.is_finite() {
+            return;
+        }
+        self.samples.push_back((now, value));
+        while let Some((ts, _)) = self.samples.front() {
+            if now.saturating_duration_since(*ts) > self.window
+                || self.samples.len() > self.max_samples
+            {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    /// Returns `(min, max)` across the retained window, expanding slightly if flat.
+    pub fn bounds(&self) -> (f64, f64) {
+        let Some(&(_, first)) = self.samples.front() else {
+            return (0.0, 1.0);
+        };
+        let (mut lo, mut hi) = (first, first);
+        for &(_, v) in &self.samples {
+            if v < lo {
+                lo = v;
+            }
+            if v > hi {
+                hi = v;
+            }
+        }
+        if (hi - lo).abs() < 1e-6 {
+            (lo, lo + 1.0)
+        } else {
+            (lo, hi)
+        }
+    }
+
+    /// Returns values normalized into `0.0..=1.0` across the active dynamic window.
+    pub fn normalized(&self) -> Vec<f32> {
+        let (lo, hi) = self.bounds();
+        let span = hi - lo;
+        self.samples
+            .iter()
+            .map(|&(_, v)| ((v - lo) / span).clamp(0.0, 1.0) as f32)
+            .collect()
     }
 }
 
@@ -445,6 +734,30 @@ pub struct DesktopWidgetConfig {
     pub rss_feed_url: String,
     #[serde(default)]
     pub ical_url: String,
+    #[serde(default = "default_habit_values")]
+    pub habit_values: [u8; 3],
+    #[serde(default = "default_habit_labels")]
+    pub habit_labels: [String; 3],
+    #[serde(default = "default_graph_metric")]
+    pub graph_metric: String,
+    /// Dynamic Island widget: expanded shows clock + date + media + CPU/RAM, compact shows time only.
+    #[serde(default = "default_true")]
+    pub island_expanded: bool,
+    /// Drives & Network widget: display capacities in SI units (GB = 1e9) instead of IEC (GiB).
+    #[serde(default)]
+    pub disk_si_units: bool,
+    /// Optional Eww-style corner radius override in pixels (0..=32).
+    #[serde(default)]
+    pub corner_radius: Option<f32>,
+    /// Optional Eww-style border thickness override in pixels (0..=4).
+    #[serde(default)]
+    pub border_width: Option<f32>,
+    /// Optional custom card background hex color (e.g. `"#1A1B26"`).
+    #[serde(default)]
+    pub bg_hex: Option<String>,
+    /// Optional custom title override for the card header.
+    #[serde(default)]
+    pub custom_title: String,
 }
 
 impl Default for DesktopWidgetConfig {
@@ -507,6 +820,15 @@ impl DesktopWidgetConfig {
             rss_feed_title: "RSS Feed".to_string(),
             rss_feed_url: String::new(),
             ical_url: String::new(),
+            habit_values: default_habit_values(),
+            habit_labels: default_habit_labels(),
+            graph_metric: default_graph_metric(),
+            island_expanded: true,
+            disk_si_units: false,
+            corner_radius: None,
+            border_width: None,
+            bg_hex: None,
+            custom_title: String::new(),
         }
     }
 }
@@ -672,6 +994,9 @@ pub struct MacTopBarConfig {
     pub show_clock: bool,
     #[serde(default = "default_true")]
     pub show_battery: bool,
+    /// Reserve the top screen strip via `SHAppBarMessage` so maximized windows do not overlap the bar.
+    #[serde(default = "default_true")]
+    pub reserve_work_area: bool,
 }
 
 impl Default for MacTopBarConfig {
@@ -683,6 +1008,7 @@ impl Default for MacTopBarConfig {
             show_cpu_ram: true,
             show_clock: true,
             show_battery: true,
+            reserve_work_area: true,
         }
     }
 }
@@ -707,6 +1033,9 @@ pub struct WidgetOverlaySettings {
     pub mac_dock: MacDockConfig,
     #[serde(default)]
     pub mac_top_bar: MacTopBarConfig,
+    /// Widget rendering backend (`RustNative` = ultra-low RAM, `HtmlCss` = real HTML5/CSS3).
+    #[serde(default)]
+    pub render_engine: WidgetRenderEngine,
 }
 
 impl Default for WidgetOverlaySettings {
@@ -724,6 +1053,7 @@ impl Default for WidgetOverlaySettings {
             app_groups: Vec::new(),
             mac_dock: MacDockConfig::default(),
             mac_top_bar: MacTopBarConfig::default(),
+            render_engine: WidgetRenderEngine::RustNative,
         }
     }
 }
@@ -1526,6 +1856,51 @@ mod tests {
     }
 
     #[test]
+    fn new_reference_widgets_are_backfilled_with_defaults() {
+        let mut settings = WidgetOverlaySettings::default();
+        settings.widgets.clear();
+        // Simulate a legacy config that only knew about the original clock widget.
+        settings.widgets.push(DesktopWidgetConfig::new(DesktopWidgetKind::Clock));
+        settings.ensure_all_kinds();
+        assert_eq!(settings.widgets.len(), DesktopWidgetKind::ALL.len());
+
+        // Every kind id must be unique so config lookup and previews stay unambiguous.
+        let mut ids: Vec<&str> = DesktopWidgetKind::ALL.iter().map(|k| k.id()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), DesktopWidgetKind::ALL.len());
+
+        for kind in [
+            DesktopWidgetKind::AudioDevices,
+            DesktopWidgetKind::MicSlider,
+            DesktopWidgetKind::KeyboardLayout,
+            DesktopWidgetKind::DynamicIsland,
+            DesktopWidgetKind::BrightnessSlider,
+            DesktopWidgetKind::VirtualDesktop,
+        ] {
+            let w = settings.get(kind).expect("backfilled widget");
+            assert!(!w.enabled, "{kind:?} should be opt-in");
+            assert_eq!(w.id, kind.id());
+        }
+
+        let island = settings
+            .get(DesktopWidgetKind::DynamicIsland)
+            .expect("island");
+        assert!(island.island_expanded);
+        let drives = settings
+            .get(DesktopWidgetKind::StorageNetwork)
+            .expect("drives");
+        assert!(!drives.disk_si_units);
+        assert!(settings.mac_top_bar.reserve_work_area);
+
+        // Legacy JSON without the new fields still loads with safe defaults.
+        let legacy = r#"{"mac_top_bar":{"enabled":true,"height":30}}"#;
+        let parsed: WidgetOverlaySettings = serde_json::from_str(legacy).expect("legacy json");
+        assert!(parsed.mac_top_bar.reserve_work_area);
+        assert_eq!(parsed.mac_top_bar.height, 30);
+    }
+
+    #[test]
     fn builtin_widgets_includes_pc_performance_hud() {
         let list = get_builtin_widgets();
         let hud = list.iter().find(|w| w.id == "widget-pc-hud");
@@ -1571,6 +1946,27 @@ mod tests {
             Some("true")
         );
         assert_eq!(extract_json_path(&val, "data.missing"), None);
+        assert_eq!(
+            extract_json_path(&val, "data.items[0].price | round").as_deref(),
+            Some("123")
+        );
+        assert_eq!(
+            extract_json_path(&val, "data.items[0].price | round(1)").as_deref(),
+            Some("123.5")
+        );
+        let piped = serde_json::json!({"name": "  ok ", "ratio": 0.42, "neg": -7.25});
+        assert_eq!(
+            extract_json_path(&piped, "name | trim | upper").as_deref(),
+            Some("OK")
+        );
+        assert_eq!(
+            extract_json_path(&piped, "ratio | pct").as_deref(),
+            Some("42%")
+        );
+        assert_eq!(
+            extract_json_path(&piped, "neg | abs | round").as_deref(),
+            Some("7")
+        );
 
         let rss = r#"<rss><channel><title>Feed</title><item><title><![CDATA[Hello &amp; World]]></title></item><item><title>Second Post</title></item></channel></rss>"#;
         assert_eq!(
@@ -1586,5 +1982,24 @@ mod tests {
                 ("01/01".to_string(), "Holiday".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn sparkline_history_windows_and_normalizes_dynamically() {
+        let t0 = std::time::Instant::now();
+        let mut s = SparklineHistory::new(std::time::Duration::from_secs(10), 4);
+        s.push(10.0, t0);
+        s.push(20.0, t0 + std::time::Duration::from_secs(2));
+        s.push(30.0, t0 + std::time::Duration::from_secs(4));
+        s.push(f64::NAN, t0 + std::time::Duration::from_secs(5));
+        assert_eq!(s.len(), 3);
+        let norm = s.normalized();
+        assert!((norm[0] - 0.0).abs() < 1e-4);
+        assert!((norm[1] - 0.5).abs() < 1e-4);
+        assert!((norm[2] - 1.0).abs() < 1e-4);
+        // Pushing past the 10s window evicts t0.
+        s.push(40.0, t0 + std::time::Duration::from_secs(12));
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.bounds(), (20.0, 40.0));
     }
 }
