@@ -9,7 +9,8 @@ use chrono::{Datelike, Local, NaiveDate};
 use std::collections::HashMap;
 use wallpaper_core::telemetry::SystemStats;
 use wallpaper_core::widgets::{
-    DesktopWidgetConfig, DesktopWidgetKind, WidgetOverlaySettings, WidgetThemePreset,
+    DesktopWidgetConfig, DesktopWidgetKind, WidgetBackdrop, WidgetOverlaySettings,
+    WidgetThemePreset,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +34,8 @@ pub enum WidgetInteraction {
     IslandToggleExpand,
     VirtualDesktopSelect(u8),
     QuickAction(u8),
+    /// Declarative scene action string from an `EwwStyle.action` (see `eww_layout` docs).
+    SceneAction(String),
 }
 
 /// Premultiplied BGRA pixel buffer (matches Win32 32-bit DIB layout).
@@ -206,12 +209,16 @@ impl PixelBuffer {
         alpha_mul: f32,
     ) {
         let track_a = (46.0 * alpha_mul).round().clamp(0.0, 255.0) as u8;
-        self.fill_rounded_rect(x, y, w, h, h * 0.5, [148, 163, 184, track_a]);
-        let clamped = (pct / 100.0).clamp(0.0, 1.0);
-        let fill_w = (w * clamped).max(if clamped > 0.01 { h } else { 0.0 });
-        if fill_w > 0.5 {
-            self.fill_rounded_rect(x, y, fill_w, h, h * 0.5, accent);
-        }
+        crate::studio_gfx::draw_progress_bar_skia(
+            self,
+            x,
+            y,
+            w,
+            h,
+            pct,
+            [148, 163, 184, track_a],
+            accent,
+        );
     }
 }
 
@@ -232,12 +239,104 @@ fn rounded_rect_sdf(px: f32, py: f32, w: f32, h: f32, r: f32) -> f32 {
 pub struct OverlayFonts {
     pub regular: Option<FontArc>,
     pub bold: Option<FontArc>,
+    /// Bundled OFL families (Inter, Inter Display, JetBrains Mono) used by the
+    /// declarative scene renderer for real typography with weights & tracking.
+    pub styled: Option<StyledFonts>,
 }
 
 impl Default for OverlayFonts {
     fn default() -> Self {
         Self::load_system()
     }
+}
+
+/// Bundled multi-weight font families (compiled into the binary, ~4 MB total).
+#[derive(Debug, Clone)]
+pub struct StyledFonts {
+    /// `(weight, font)` pairs sorted by weight.
+    pub inter: Vec<(u16, FontArc)>,
+    pub display: Vec<(u16, FontArc)>,
+    pub mono: Vec<(u16, FontArc)>,
+}
+
+macro_rules! bundle_font {
+    ($bytes:expr) => {
+        FontArc::try_from_slice(include_bytes!($bytes)).ok()
+    };
+}
+
+impl StyledFonts {
+    fn bundled() -> Self {
+        Self {
+            inter: [
+                (300u16, bundle_font!("../assets/fonts/Inter-Light.ttf")),
+                (400, bundle_font!("../assets/fonts/Inter-Regular.ttf")),
+                (500, bundle_font!("../assets/fonts/Inter-Medium.ttf")),
+                (600, bundle_font!("../assets/fonts/Inter-SemiBold.ttf")),
+                (700, bundle_font!("../assets/fonts/Inter-Bold.ttf")),
+            ]
+            .into_iter()
+            .filter_map(|(w, f)| f.map(|f| (w, f)))
+            .collect(),
+            display: [
+                (
+                    300u16,
+                    bundle_font!("../assets/fonts/InterDisplay-Light.ttf"),
+                ),
+                (
+                    600,
+                    bundle_font!("../assets/fonts/InterDisplay-SemiBold.ttf"),
+                ),
+                (700, bundle_font!("../assets/fonts/InterDisplay-Bold.ttf")),
+            ]
+            .into_iter()
+            .filter_map(|(w, f)| f.map(|f| (w, f)))
+            .collect(),
+            mono: [
+                (
+                    400u16,
+                    bundle_font!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+                ),
+                (
+                    500,
+                    bundle_font!("../assets/fonts/JetBrainsMono-Medium.ttf"),
+                ),
+                (700, bundle_font!("../assets/fonts/JetBrainsMono-Bold.ttf")),
+            ]
+            .into_iter()
+            .filter_map(|(w, f)| f.map(|f| (w, f)))
+            .collect(),
+        }
+    }
+
+    /// Picks the closest available weight from a family (ties prefer the heavier cut).
+    fn pick(family: &[(u16, FontArc)], weight: u16) -> Option<&FontArc> {
+        family
+            .iter()
+            .min_by_key(|(w, _)| {
+                let d = (*w as i32 - weight as i32).unsigned_abs();
+                (d, std::cmp::Reverse(*w))
+            })
+            .map(|(_, f)| f)
+    }
+
+    /// Resolves a `font_family` string (`"inter"`, `"inter-display"`, `"mono"`) + weight.
+    pub fn resolve(&self, family: Option<&str>, weight: u16) -> Option<&FontArc> {
+        let fam = wallpaper_core::typography::FontFamily::parse(family.unwrap_or("inter"))?;
+        match fam {
+            wallpaper_core::typography::FontFamily::Inter => Self::pick(&self.inter, weight),
+            wallpaper_core::typography::FontFamily::InterDisplay => {
+                Self::pick(&self.display, weight).or_else(|| Self::pick(&self.inter, weight))
+            }
+            wallpaper_core::typography::FontFamily::JetBrainsMono => Self::pick(&self.mono, weight),
+        }
+    }
+}
+
+/// Process-wide bundled font set (parsed once; `FontArc` clones are ref-counted).
+fn bundled_fonts() -> Option<StyledFonts> {
+    static FONTS: std::sync::OnceLock<Option<StyledFonts>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| Some(StyledFonts::bundled())).clone()
 }
 
 impl OverlayFonts {
@@ -249,7 +348,159 @@ impl OverlayFonts {
             .ok()
             .and_then(|b| FontArc::try_from_vec(b).ok())
             .or_else(|| regular.clone());
-        Self { regular, bold }
+        Self {
+            regular,
+            bold,
+            styled: bundled_fonts(),
+        }
+    }
+
+    /// Font set without any fonts (tests / headless fallback text).
+    pub fn none() -> Self {
+        Self {
+            regular: None,
+            bold: None,
+            styled: None,
+        }
+    }
+
+    /// Resolves the font for a scene label: bundled family + weight first, then
+    /// the system regular/bold faces.
+    pub fn styled_font(&self, family: Option<&str>, weight: Option<u16>) -> Option<&FontArc> {
+        let w = weight.unwrap_or(400).clamp(100, 900);
+        self.styled
+            .as_ref()
+            .and_then(|s| s.resolve(family, w))
+            .or({
+                if w >= 600 {
+                    self.bold.as_ref()
+                } else {
+                    self.regular.as_ref()
+                }
+            })
+            .or(self.regular.as_ref())
+    }
+}
+
+pub(crate) fn measure_text_w(font: Option<&FontArc>, text: &str, size_px: f32) -> f32 {
+    let Some(font) = font else {
+        return text.chars().count() as f32 * size_px * 0.56;
+    };
+    measure_text_tracked(Some(font), text, size_px, 0.0)
+}
+
+/// Cap-height ratio used to optically center uppercase digits/text.
+pub(crate) const CAP_RATIO: f32 = 0.72;
+
+/// Text advance width including letter-spacing (`tracking_em` × font size per glyph).
+pub(crate) fn measure_text_tracked(
+    font: Option<&FontArc>,
+    text: &str,
+    size_px: f32,
+    tracking_em: f32,
+) -> f32 {
+    let Some(font) = font else {
+        return text.chars().count() as f32 * size_px * 0.56;
+    };
+    let scaled = font.as_scaled(PxScale::from(size_px));
+    let mut w = 0.0f32;
+    let mut prev = None;
+    let extra = tracking_em * size_px;
+    for ch in text.chars() {
+        let gid = scaled.glyph_id(ch);
+        if let Some(p) = prev {
+            w += scaled.kern(p, gid);
+        }
+        w += scaled.h_advance(gid);
+        w += extra;
+        prev = Some(gid);
+    }
+    (w - extra).max(0.0)
+}
+
+/// Draws text with letter-spacing, baseline placed so the cap height is
+/// vertically centered on `center_y`, and an optional 1px drop shadow.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_text_styled(
+    buf: &mut PixelBuffer,
+    font: Option<&FontArc>,
+    text: &str,
+    x: f32,
+    center_y: f32,
+    size_px: f32,
+    tracking_em: f32,
+    rgba: [u8; 4],
+    shadow: bool,
+) {
+    let baseline = center_y + size_px * CAP_RATIO * 0.5;
+    draw_text_baseline(
+        buf,
+        font,
+        text,
+        x,
+        baseline,
+        size_px,
+        tracking_em,
+        rgba,
+        shadow,
+    );
+}
+
+/// Draws text with a known baseline y and optional letter-spacing/shadow.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_text_baseline(
+    buf: &mut PixelBuffer,
+    font: Option<&FontArc>,
+    text: &str,
+    x: f32,
+    baseline_y: f32,
+    size_px: f32,
+    tracking_em: f32,
+    rgba: [u8; 4],
+    shadow: bool,
+) {
+    let Some(font) = font else {
+        draw_fallback_text(buf, text, x, baseline_y - size_px * 0.8, size_px, rgba);
+        return;
+    };
+    if shadow && rgba[3] > 0 {
+        let sa = ((rgba[3] as f32) * 0.35).round() as u8;
+        if sa > 0 {
+            draw_text_baseline(
+                buf,
+                Some(font),
+                text,
+                x,
+                baseline_y + 1.0,
+                size_px,
+                tracking_em,
+                [0, 0, 0, sa],
+                false,
+            );
+        }
+    }
+    let scale = PxScale::from(size_px);
+    let scaled = font.as_scaled(scale);
+    let extra = tracking_em * size_px;
+    let mut cursor_x = x;
+    let mut prev_glyph = None;
+    for ch in text.chars() {
+        let gid = scaled.glyph_id(ch);
+        if let Some(prev) = prev_glyph {
+            cursor_x += scaled.kern(prev, gid);
+        }
+        let glyph = gid.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|gx, gy, cov| {
+                let px = bounds.min.x as i32 + gx as i32;
+                let py = bounds.min.y as i32 + gy as i32;
+                let a = ((rgba[3] as f32) * cov).round().clamp(0.0, 255.0) as u8;
+                buf.blend_pixel(px, py, rgba[0], rgba[1], rgba[2], a);
+            });
+        }
+        cursor_x += scaled.h_advance(gid) + extra;
+        prev_glyph = Some(gid);
     }
 }
 
@@ -382,21 +633,9 @@ fn draw_ring_arc(
     track_rgba: [u8; 4],
     fill_rgba: [u8; 4],
 ) {
-    buf.draw_circle_outline(cx, cy, radius, thickness, track_rgba);
-    let steps = (progress.clamp(0.0, 1.0) * 90.0).round() as usize;
-    if steps < 2 {
-        return;
-    }
-    let mut prev_x = cx;
-    let mut prev_y = cy - radius;
-    for i in 1..=steps {
-        let t = (i as f32 / 90.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let nx = cx + t.cos() * radius;
-        let ny = cy + t.sin() * radius;
-        buf.draw_line(prev_x, prev_y, nx, ny, thickness, fill_rgba);
-        prev_x = nx;
-        prev_y = ny;
-    }
+    crate::studio_gfx::draw_ring_arc_skia(
+        buf, cx, cy, radius, thickness, progress, track_rgba, fill_rgba,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,6 +710,100 @@ pub(crate) fn blit_rgba_rounded(
     }
 }
 
+/// Which frosted style the daemon should pre-blur the wallpaper into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackdropStyle {
+    /// Tokyo Night / Axarva / Nord: darkening-only blur (`BackdropSettings::DARK`).
+    Dark,
+    /// Studio Glass / Windows 11 acrylic (`BackdropSettings::ACRYLIC`).
+    Acrylic,
+}
+
+/// Style requested by a pack kind; `None` for packs that never draw cards.
+pub fn backdrop_style_for(
+    kind: wallpaper_core::widgets::DesktopWidgetKind,
+) -> Option<BackdropStyle> {
+    use wallpaper_core::widgets::DesktopWidgetKind as K;
+    match kind {
+        K::StudioGlass | K::AtriumGlass => Some(BackdropStyle::Acrylic),
+        K::TokyoRail
+        | K::TokyoTopBox
+        | K::TokyoDashboard
+        | K::AxarvaTopBar
+        | K::AxarvaCenter
+        | K::AxarvaDock
+        | K::AxarvaSidebar
+        | K::AdiNordDashboard
+        | K::NoctaliaBar
+        | K::MaterialDash
+        | K::YasbIslands => Some(BackdropStyle::Dark),
+        _ => None,
+    }
+}
+
+type BackdropSlot = Option<(
+    u64,
+    std::sync::Arc<wallpaper_core::backdrop::BackdropTexture>,
+)>;
+static WIDGET_BACKDROP_DARK: std::sync::Mutex<BackdropSlot> = std::sync::Mutex::new(None);
+static WIDGET_BACKDROP_ACRYLIC: std::sync::Mutex<BackdropSlot> = std::sync::Mutex::new(None);
+
+fn backdrop_slot(style: BackdropStyle) -> &'static std::sync::Mutex<BackdropSlot> {
+    match style {
+        BackdropStyle::Dark => &WIDGET_BACKDROP_DARK,
+        BackdropStyle::Acrylic => &WIDGET_BACKDROP_ACRYLIC,
+    }
+}
+
+/// Publishes (or clears) the pre-blurred wallpaper backdrop used by scene cards.
+/// `key` must change whenever the wallpaper/geometry changes so widgets re-render.
+/// The texture is shared (`Arc`), computed once by the daemon, and only
+/// re-sampled lazily while painting cards - never on a per-frame timer.
+pub fn set_widget_backdrop(
+    style: BackdropStyle,
+    key: u64,
+    tex: Option<wallpaper_core::backdrop::BackdropTexture>,
+) {
+    let mut guard = backdrop_slot(style)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match tex {
+        Some(_) if guard.as_ref().map(|(k, _)| *k) == Some(key) => {}
+        Some(t) => *guard = Some((key, std::sync::Arc::new(t))),
+        None => *guard = None,
+    }
+}
+
+/// Current backdrop for a style, or `None` while the daemon has not published one.
+pub fn current_widget_backdrop(
+    style: BackdropStyle,
+) -> Option<std::sync::Arc<wallpaper_core::backdrop::BackdropTexture>> {
+    backdrop_slot(style)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|(_, t)| t.clone())
+}
+
+fn current_backdrop_for(
+    kind: wallpaper_core::widgets::DesktopWidgetKind,
+) -> Option<std::sync::Arc<wallpaper_core::backdrop::BackdropTexture>> {
+    backdrop_style_for(kind).and_then(current_widget_backdrop)
+}
+
+fn backdrop_key() -> u64 {
+    [BackdropStyle::Dark, BackdropStyle::Acrylic]
+        .iter()
+        .filter_map(|st| {
+            backdrop_slot(*st)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|(k, _)| *k)
+        })
+        .fold(0u64, |acc, k| acc.rotate_left(17) ^ k)
+}
+
 fn days_in_month(year: i32, month: u32) -> u32 {
     let (ny, nm) = if month == 12 {
         (year + 1, 1)
@@ -482,143 +815,61 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     (next - start).num_days().max(28) as u32
 }
 
-fn fill_triangle(
-    buf: &mut PixelBuffer,
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    rgba: [u8; 4],
-) {
-    let min_x = p0.0.min(p1.0).min(p2.0).floor().max(0.0) as i32;
-    let max_x = p0.0.max(p1.0).max(p2.0).ceil().min(buf.width as f32) as i32;
-    let min_y = p0.1.min(p1.1).min(p2.1).floor().max(0.0) as i32;
-    let max_y = p0.1.max(p1.1).max(p2.1).ceil().min(buf.height as f32) as i32;
-    let edge = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| -> f32 {
-        (c.0 - a.0) * (b.1 - a.1) - (c.1 - a.1) * (b.0 - a.0)
-    };
-    let area = edge(p0, p1, p2);
-    if area.abs() < 0.001 {
-        return;
-    }
-    let sign = area.signum();
-    let len0 = (p2.0 - p1.0).hypot(p2.1 - p1.1).max(0.001);
-    let len1 = (p0.0 - p2.0).hypot(p0.1 - p2.1).max(0.001);
-    let len2 = (p1.0 - p0.0).hypot(p1.1 - p0.1).max(0.001);
-    for py in min_y..max_y {
-        for px in min_x..max_x {
-            let pt = (px as f32 + 0.5, py as f32 + 0.5);
-            let d0 = edge(p1, p2, pt) * sign / len0;
-            let d1 = edge(p2, p0, pt) * sign / len1;
-            let d2 = edge(p0, p1, pt) * sign / len2;
-            if d0 >= -0.5 && d1 >= -0.5 && d2 >= -0.5 {
-                let min_d = d0.min(d1).min(d2);
-                let cov = (min_d + 0.5).clamp(0.0, 1.0);
-                let a = ((rgba[3] as f32) * cov).round() as u8;
-                buf.blend_pixel(px, py, rgba[0], rgba[1], rgba[2], a);
-            }
-        }
-    }
+fn draw_icon_play(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    crate::studio_gfx::draw_svg_icon(buf, crate::studio_gfx::StudioIcon::Play, cx, cy, size, rgba);
 }
 
-fn draw_icon_play(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
-    let r = size * 0.45;
-    fill_triangle(
+fn draw_icon_pause(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
+    crate::studio_gfx::draw_svg_icon(
         buf,
-        (cx - r * 0.55, cy - r * 0.88),
-        (cx - r * 0.55, cy + r * 0.88),
-        (cx + r * 0.95, cy),
+        crate::studio_gfx::StudioIcon::Pause,
+        cx,
+        cy,
+        size,
         rgba,
     );
 }
 
-fn draw_icon_pause(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
-    let bw = (size * 0.24).max(2.0);
-    let bh = size * 0.78;
-    let gap = size * 0.16;
-    buf.fill_rounded_rect(cx - gap - bw, cy - bh * 0.5, bw, bh, 1.2, rgba);
-    buf.fill_rounded_rect(cx + gap, cy - bh * 0.5, bw, bh, 1.2, rgba);
-}
-
 fn draw_icon_prev(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
-    let r = size * 0.42;
-    let bar_w = (size * 0.15).max(1.8);
-    buf.fill_rounded_rect(cx - r * 0.92, cy - r * 0.82, bar_w, r * 1.64, 1.0, rgba);
-    fill_triangle(
+    crate::studio_gfx::draw_svg_icon(
         buf,
-        (cx - r * 0.60, cy),
-        (cx + r * 0.75, cy - r * 0.82),
-        (cx + r * 0.75, cy + r * 0.82),
+        crate::studio_gfx::StudioIcon::SkipBack,
+        cx,
+        cy,
+        size,
         rgba,
     );
 }
 
 fn draw_icon_next(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
-    let r = size * 0.42;
-    let bar_w = (size * 0.15).max(1.8);
-    fill_triangle(
+    crate::studio_gfx::draw_svg_icon(
         buf,
-        (cx - r * 0.75, cy - r * 0.82),
-        (cx - r * 0.75, cy + r * 0.82),
-        (cx + r * 0.60, cy),
-        rgba,
-    );
-    buf.fill_rounded_rect(
-        cx + r * 0.92 - bar_w,
-        cy - r * 0.82,
-        bar_w,
-        r * 1.64,
-        1.0,
+        crate::studio_gfx::StudioIcon::SkipForward,
+        cx,
+        cy,
+        size,
         rgba,
     );
 }
 
 fn draw_icon_music_note(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
-    let r = size * 0.16;
-    fill_circle_px(buf, cx - size * 0.18, cy + size * 0.22, r, rgba);
-    fill_circle_px(buf, cx + size * 0.20, cy + size * 0.14, r, rgba);
-    let stem = (size * 0.08).max(2.0);
-    buf.fill_rounded_rect(
-        cx - size * 0.07,
-        cy - size * 0.28,
-        stem,
-        size * 0.50,
-        1.0,
-        rgba,
-    );
-    buf.fill_rounded_rect(
-        cx + size * 0.31,
-        cy - size * 0.36,
-        stem,
-        size * 0.50,
-        1.0,
-        rgba,
-    );
-    buf.draw_line(
-        cx - size * 0.05,
-        cy - size * 0.28,
-        cx + size * 0.36,
-        cy - size * 0.36,
-        (size * 0.13).max(2.5),
+    crate::studio_gfx::draw_svg_icon(
+        buf,
+        crate::studio_gfx::StudioIcon::Music,
+        cx,
+        cy,
+        size,
         rgba,
     );
 }
 
 fn draw_icon_check(buf: &mut PixelBuffer, cx: f32, cy: f32, size: f32, rgba: [u8; 4]) {
-    let th = (size * 0.17).max(1.6);
-    buf.draw_line(
-        cx - size * 0.32,
-        cy + size * 0.02,
-        cx - size * 0.06,
-        cy + size * 0.28,
-        th,
-        rgba,
-    );
-    buf.draw_line(
-        cx - size * 0.06,
-        cy + size * 0.28,
-        cx + size * 0.34,
-        cy - size * 0.26,
-        th,
+    crate::studio_gfx::draw_svg_icon(
+        buf,
+        crate::studio_gfx::StudioIcon::Check,
+        cx,
+        cy,
+        size,
         rgba,
     );
 }
@@ -627,7 +878,38 @@ fn format_mm_ss(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+/// Whether this widget kind renders a declarative pack with clickable actions.
+/// True when a widget handles direct clicks even while locked (declarative packs
+/// with `action` regions plus interactive native controls/sliders/buttons).
+pub fn kind_is_interactive(kind: DesktopWidgetKind) -> bool {
+    kind.eww_pack_id().is_some()
+        || matches!(
+            kind,
+            DesktopWidgetKind::MediaPlayer
+                | DesktopWidgetKind::PomodoroTimer
+                | DesktopWidgetKind::QuickNotes
+                | DesktopWidgetKind::StocksTicker
+                | DesktopWidgetKind::QuickSearch
+                | DesktopWidgetKind::HabitRings
+                | DesktopWidgetKind::AudioSlider
+                | DesktopWidgetKind::AudioDevices
+                | DesktopWidgetKind::MicSlider
+                | DesktopWidgetKind::BrightnessSlider
+                | DesktopWidgetKind::DynamicIsland
+                | DesktopWidgetKind::VirtualDesktop
+                | DesktopWidgetKind::QuickActions
+        )
+}
+
 pub fn widget_base_dimensions(cfg: &DesktopWidgetConfig) -> (f32, f32) {
+    // Declarative packs define their own canvas size.
+    if let Some(pack) = cfg
+        .kind
+        .eww_pack_id()
+        .and_then(wallpaper_core::eww_layout::load_eww_pack)
+    {
+        return (pack.width as f32, pack.height as f32);
+    }
     match cfg.kind {
         DesktopWidgetKind::Clock => {
             if cfg.analog_clock {
@@ -685,11 +967,22 @@ pub fn widget_base_dimensions(cfg: &DesktopWidgetConfig) -> (f32, f32) {
         DesktopWidgetKind::TokyoSystray => (248.0, 248.0),
         DesktopWidgetKind::AxarvaSliders => (280.0, 152.0),
         DesktopWidgetKind::AdiArinBar => (396.0, 146.0),
-        DesktopWidgetKind::TokyoDashboard => (700.0, 392.0),
-        DesktopWidgetKind::AxarvaSidebar => (280.0, 486.0),
-        DesktopWidgetKind::AdiNordDashboard => (700.0, 368.0),
+        DesktopWidgetKind::TokyoDashboard => (756.0, 404.0),
+        DesktopWidgetKind::AxarvaSidebar => (292.0, 546.0),
+        DesktopWidgetKind::AdiNordDashboard => (768.0, 396.0),
         DesktopWidgetKind::DeskGlazeClock => (220.0, 116.0),
         DesktopWidgetKind::DeskGlazeWorkbench => (264.0, 152.0),
+        // Every remaining pack kind returns its canvas size in the early branch above.
+        DesktopWidgetKind::TokyoRail
+        | DesktopWidgetKind::TokyoTopBox
+        | DesktopWidgetKind::AxarvaTopBar
+        | DesktopWidgetKind::AxarvaCenter
+        | DesktopWidgetKind::AxarvaDock
+        | DesktopWidgetKind::StudioGlass
+        | DesktopWidgetKind::NoctaliaBar
+        | DesktopWidgetKind::MaterialDash
+        | DesktopWidgetKind::AtriumGlass
+        | DesktopWidgetKind::YasbIslands => (300.0, 160.0),
     }
 }
 
@@ -701,21 +994,254 @@ pub fn render_widget_buffer_themed(
     light_mode: bool,
     album_art: Option<&(u32, u32, Vec<u8>)>,
 ) -> PixelBuffer {
-    let s = cfg.scale.clamp(0.5, 2.5);
-    let op = cfg.opacity.clamp(0.2, 1.0);
-    if matches!(
-        cfg.kind,
-        DesktopWidgetKind::TokyoDashboard
-            | DesktopWidgetKind::AxarvaSidebar
-            | DesktopWidgetKind::AdiNordDashboard
-            | DesktopWidgetKind::DeskGlazeClock
-            | DesktopWidgetKind::DeskGlazeWorkbench
-    ) {
-        if let Some(pack) = wallpaper_core::eww_layout::load_eww_pack(cfg.kind.id()) {
-            return crate::eww_renderer::render_eww_pack(&pack, stats, fonts, s, op);
+    render_widget_buffer_studio(
+        cfg,
+        stats,
+        fonts,
+        preset,
+        light_mode,
+        WidgetBackdrop::Acrylic,
+        None,
+        false,
+        album_art,
+    )
+}
+
+/// Static memory a scene keeps while it is on screen: every widget's layered
+/// bitmap at its real scale plus the shared blurred wallpaper backdrops. This is
+/// what the gallery shows next to each scene ("~X MB"), so users can pick a
+/// lightweight scene on low-RAM machines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SceneRenderStats {
+    pub widgets: u32,
+    /// Sum of all widget layer bitmaps (BGRA, physical px at scene scale).
+    pub widget_bytes: u64,
+    /// One DARK + one ACRYLIC blurred backdrop texture.
+    pub backdrop_bytes: u64,
+}
+
+impl SceneRenderStats {
+    pub fn total_bytes(&self) -> u64 {
+        self.widget_bytes + self.backdrop_bytes
+    }
+}
+
+/// Renders a complete desktop scene (wallpaper + every widget of the scene at
+/// its resolved position) downsampled to `out_w` px, for the UI "Full Scenes"
+/// gallery. Pure CPU, called only when the preview cache key changes.
+fn scene_needs_style(scene: &wallpaper_core::scenes::ScenePreset, style: BackdropStyle) -> bool {
+    scene
+        .placements
+        .iter()
+        .filter_map(|p| backdrop_style_for(p.kind))
+        .any(|s| s == style)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_scene_preview(
+    scene: &wallpaper_core::scenes::ScenePreset,
+    monitor: (u32, u32),
+    stats: &SystemStats,
+    fonts: &OverlayFonts,
+    wallpaper: Option<&image::DynamicImage>,
+    album_art: Option<&(u32, u32, Vec<u8>)>,
+    out_w: u32,
+) -> (PixelBuffer, SceneRenderStats) {
+    use wallpaper_core::backdrop::{BackdropSettings, BackdropTexture};
+    let mut mem = SceneRenderStats::default();
+    let (w, h) = (monitor.0.max(320), monitor.1.max(200));
+    let mut canvas = PixelBuffer::new(w, h);
+    match wallpaper {
+        Some(img) => {
+            let scale =
+                (w as f32 / img.width().max(1) as f32).max(h as f32 / img.height().max(1) as f32);
+            let cw = (img.width() as f32 * scale).ceil() as u32;
+            let ch = (img.height() as f32 * scale).ceil() as u32;
+            let fitted = img.resize_exact(cw, ch, image::imageops::FilterType::Triangle);
+            let rgba = fitted.to_rgba8();
+            let ox = (cw - w) / 2;
+            let oy = (ch - h) / 2;
+            for y in 0..h {
+                for x in 0..w {
+                    let px = rgba.get_pixel((x + ox).min(cw - 1), (y + oy).min(ch - 1));
+                    // Same dimming the desktop shows behind wallpapered scenes.
+                    let k = 0.62;
+                    canvas.blend_pixel(
+                        x as i32,
+                        y as i32,
+                        (px[0] as f32 * k) as u8,
+                        (px[1] as f32 * k) as u8,
+                        (px[2] as f32 * k) as u8,
+                        255,
+                    );
+                }
+            }
+            for (style, settings) in [
+                (BackdropStyle::Dark, BackdropSettings::DARK),
+                (BackdropStyle::Acrylic, BackdropSettings::ACRYLIC),
+            ] {
+                // Only the style(s) a scene actually uses are kept alive by the
+                // daemon, so only those count toward the scene's RAM.
+                if !scene_needs_style(scene, style) {
+                    continue;
+                }
+                let tex = BackdropTexture::from_image(&fitted, settings);
+                mem.backdrop_bytes += tex.image.as_raw().len() as u64;
+                set_widget_backdrop(
+                    style,
+                    0x51ce_0000 ^ u64::from(w) << 16 ^ u64::from(h),
+                    Some(tex),
+                );
+            }
+        }
+        None => {
+            crate::gfx_assets::fill_tile_gradient(
+                &mut canvas,
+                0.0,
+                0.0,
+                w as f32,
+                h as f32,
+                0.0,
+                [26, 27, 46, 255],
+                Some([37, 41, 70, 255]),
+            );
         }
     }
-    let [ar, ag, ab] = parse_hex_rgb(&cfg.accent_hex);
+    for p in wallpaper_core::scenes::resolve_scene(scene, w, h) {
+        let mut cfg = DesktopWidgetConfig::new(p.kind);
+        cfg.enabled = true;
+        cfg.locked = true;
+        cfg.x = p.x;
+        cfg.y = p.y;
+        cfg.scale = p.scale;
+        let buf = if p.kind.eww_pack_id().is_some() {
+            render_widget_pack_assets(&cfg, stats, fonts, album_art).0
+        } else {
+            render_widget_buffer_studio(
+                &cfg,
+                stats,
+                fonts,
+                scene.preset,
+                scene.light_mode,
+                scene.backdrop,
+                None,
+                false,
+                album_art,
+            )
+        };
+        mem.widgets += 1;
+        mem.widget_bytes += buf.data.len() as u64;
+        for sy in 0..buf.height as i32 {
+            for sx in 0..buf.width as i32 {
+                let s_idx = ((sy as usize) * buf.width as usize + sx as usize) * 4;
+                let a = buf.data[s_idx + 3];
+                if a == 0 {
+                    continue;
+                }
+                canvas.blend_pixel(
+                    p.x + sx,
+                    p.y + sy,
+                    buf.data[s_idx + 2],
+                    buf.data[s_idx + 1],
+                    buf.data[s_idx],
+                    a,
+                );
+            }
+        }
+    }
+    // Box-filter downsample to the requested gallery width.
+    let out_w = out_w.clamp(160, w);
+    let out_h = ((out_w as f32 * h as f32 / w as f32).round() as u32).max(90);
+    let mut out = PixelBuffer::new(out_w, out_h);
+    let fx = w as f32 / out_w as f32;
+    let fy = h as f32 / out_h as f32;
+    for oy in 0..out_h {
+        let y0 = (oy as f32 * fy) as u32;
+        let y1 = (((oy + 1) as f32 * fy) as u32).clamp(y0 + 1, h);
+        for ox in 0..out_w {
+            let x0 = (ox as f32 * fx) as u32;
+            let x1 = (((ox + 1) as f32 * fx) as u32).clamp(x0 + 1, w);
+            let (mut b, mut g, mut r, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for y in y0..y1 {
+                let row = y as usize * w as usize * 4;
+                for x in x0..x1 {
+                    let i = row + x as usize * 4;
+                    b += u32::from(canvas.data[i]);
+                    g += u32::from(canvas.data[i + 1]);
+                    r += u32::from(canvas.data[i + 2]);
+                    a += u32::from(canvas.data[i + 3]);
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            let o = ((oy as usize) * out_w as usize + ox as usize) * 4;
+            out.data[o] = (b / n) as u8;
+            out.data[o + 1] = (g / n) as u8;
+            out.data[o + 2] = (r / n) as u8;
+            out.data[o + 3] = (a / n) as u8;
+        }
+    }
+    (out, mem)
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Renders a declarative pack widget with live assets (avatar, album art,
+/// blurred wallpaper backdrop) and returns clickable regions in logical px.
+pub fn render_widget_pack_assets(
+    cfg: &DesktopWidgetConfig,
+    stats: &SystemStats,
+    fonts: &OverlayFonts,
+    album_art: Option<&(u32, u32, Vec<u8>)>,
+) -> (PixelBuffer, Vec<crate::eww_renderer::HitRegion>) {
+    let Some(id) = cfg.kind.eww_pack_id() else {
+        return (PixelBuffer::new(64, 64), Vec::new());
+    };
+    let Some(pack) = wallpaper_core::eww_layout::load_eww_pack(id) else {
+        return (PixelBuffer::new(64, 64), Vec::new());
+    };
+    let assets = crate::eww_renderer::EwwAssets {
+        avatar: wallpaper_core::user_assets::load_avatar_rgba(),
+        album_art: album_art.cloned(),
+        backdrop: current_backdrop_for(cfg.kind).map(|t| (*t).clone()),
+        origin: (cfg.x as f32, cfg.y as f32),
+    };
+    let out = crate::eww_renderer::render_eww_pack_assets(
+        &pack,
+        stats,
+        fonts,
+        cfg.scale.clamp(0.5, 2.5),
+        cfg.opacity.clamp(0.2, 1.0),
+        &assets,
+    );
+    (out.buf, out.hits)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_widget_buffer_studio(
+    cfg: &DesktopWidgetConfig,
+    stats: &SystemStats,
+    fonts: &OverlayFonts,
+    preset: WidgetThemePreset,
+    light_mode: bool,
+    backdrop: WidgetBackdrop,
+    wallpaper_accent: Option<[u8; 3]>,
+    auto_theme_from_wallpaper: bool,
+    album_art: Option<&(u32, u32, Vec<u8>)>,
+) -> PixelBuffer {
+    let s = cfg.scale.clamp(0.5, 2.5);
+    let op = cfg.opacity.clamp(0.2, 1.0);
+    if cfg.kind.eww_pack_id().is_some() {
+        return render_widget_pack_assets(cfg, stats, fonts, album_art).0;
+    }
+    let [ar, ag, ab] = if auto_theme_from_wallpaper {
+        if let Some(wp_rgb) = wallpaper_accent {
+            crate::studio_gfx::derive_auto_accent_rgb(wp_rgb, !light_mode)
+        } else {
+            parse_hex_rgb(&cfg.accent_hex)
+        }
+    } else {
+        parse_hex_rgb(&cfg.accent_hex)
+    };
 
     let (base_w, base_h) = widget_base_dimensions(cfg);
 
@@ -827,13 +1353,13 @@ pub fn render_widget_buffer_themed(
     };
     let accent = [ar, ag, ab, scale_alpha(240, op)];
 
-    let pad = 16.0 * s;
+    let pad = crate::studio_gfx::snap_4(16.0 * s).max(8.0);
     let default_radius = match eff_preset {
-        WidgetThemePreset::NeonHud | WidgetThemePreset::TokyoNight | WidgetThemePreset::AdiPaper => {
-            12.0 * s
-        }
-        WidgetThemePreset::AxarvaVelvet => 10.0 * s,
-        _ => 16.0 * s,
+        WidgetThemePreset::NeonHud
+        | WidgetThemePreset::TokyoNight
+        | WidgetThemePreset::AdiPaper => crate::studio_gfx::snap_4(12.0 * s),
+        WidgetThemePreset::AxarvaVelvet => crate::studio_gfx::snap_4(12.0 * s),
+        _ => crate::studio_gfx::snap_4(16.0 * s),
     };
     let radius = cfg
         .corner_radius
@@ -843,7 +1369,7 @@ pub fn render_widget_buffer_themed(
         WidgetThemePreset::AdiPaper => (1.8 * s).max(1.2),
         WidgetThemePreset::NeonHud => (1.8 * s).max(1.2),
         WidgetThemePreset::EditorialMinimal | WidgetThemePreset::AxarvaVelvet => 0.0,
-        _ => (1.2 * s).max(1.0),
+        _ => (1.1 * s).max(1.0),
     };
     let border_w = cfg
         .border_width
@@ -851,42 +1377,89 @@ pub fn render_widget_buffer_themed(
         .unwrap_or(default_border_w);
     // TokyoSystray draws 4 individual floating leaf-shaped cards (no outer wrapper box).
     if cfg.kind != DesktopWidgetKind::TokyoSystray {
-        if cfg.kind == DesktopWidgetKind::AdiArinBar {
-            // Subtle offset drop shadow matching adi1090x/widgets arin.png
-            buf.fill_rounded_rect(
-                4.0 * s,
-                5.0 * s,
-                width as f32 - 6.0 * s,
-                height as f32 - 6.0 * s,
+        let shadow_inset = if cfg.kind == DesktopWidgetKind::AdiArinBar {
+            5.0 * s
+        } else {
+            4.0 * s
+        };
+        let card_x = 2.0 * s;
+        let card_y = 1.5 * s;
+        let cw = (width as f32 - shadow_inset - 1.0 * s).max(16.0);
+        let ch = (height as f32 - shadow_inset - 2.0 * s).max(16.0);
+        // Multi-pass soft Gaussian-approximated drop shadow via tiny-skia
+        crate::studio_gfx::fill_soft_shadow(
+            &mut buf,
+            card_x,
+            card_y,
+            cw,
+            ch,
+            radius,
+            (if cfg.kind == DesktopWidgetKind::AdiArinBar {
+                5.5
+            } else {
+                7.0
+            }) * s,
+            2.5 * s,
+            scale_alpha(
+                if cfg.kind == DesktopWidgetKind::AdiArinBar {
+                    52
+                } else {
+                    68
+                },
+                op,
+            ),
+        );
+        // Anti-aliased glass card surface with Acrylic grain or Mica wallpaper tint wash
+        let eff_backdrop = if cfg.kind == DesktopWidgetKind::AdiArinBar {
+            WidgetBackdrop::Off
+        } else {
+            backdrop
+        };
+        let tint_rgb = wallpaper_accent.or(Some([ar, ag, ab]));
+        crate::studio_gfx::fill_rounded_card(
+            &mut buf,
+            card_x,
+            card_y,
+            cw,
+            ch,
+            radius,
+            bg,
+            eff_backdrop,
+            tint_rgb,
+            light_mode,
+        );
+        // Top-weighted 1px specular glass rim highlight (skips matte paper AdiArinBar)
+        if cfg.kind != DesktopWidgetKind::AdiArinBar
+            && eff_preset != WidgetThemePreset::EditorialMinimal
+        {
+            crate::studio_gfx::stroke_specular_rim(
+                &mut buf,
+                card_x,
+                card_y,
+                cw,
+                ch,
                 radius,
-                [0, 0, 0, scale_alpha(28, op)],
+                (1.0 * s).max(0.85),
+                light_mode,
+                op,
             );
         }
-        let cw = if cfg.kind == DesktopWidgetKind::AdiArinBar {
-            width as f32 - 5.0 * s
-        } else {
-            width as f32 - 2.0
-        };
-        let ch = if cfg.kind == DesktopWidgetKind::AdiArinBar {
-            height as f32 - 5.0 * s
-        } else {
-            height as f32 - 2.0
-        };
-        buf.fill_rounded_rect(1.0, 1.0, cw, ch, radius, bg);
         if border_w > 0.05 && (border[3] > 0 || cfg.border_width.is_some()) {
             let eff_border = if border[3] == 0 {
                 [ar, ag, ab, scale_alpha(200, op)]
             } else {
                 border
             };
-            buf.stroke_rounded_rect(1.0, 1.0, cw, ch, radius, border_w, eff_border);
+            crate::studio_gfx::stroke_rounded_border(
+                &mut buf, card_x, card_y, cw, ch, radius, border_w, eff_border,
+            );
         } else if eff_preset == WidgetThemePreset::EditorialMinimal {
             // Editorial Minimal: thin crisp left accent bar
             buf.fill_rounded_rect(
-                4.0 * s,
-                14.0 * s,
+                card_x + 3.0 * s,
+                card_y + 12.0 * s,
                 3.0 * s,
-                height as f32 - 28.0 * s,
+                (ch - 24.0 * s).max(8.0),
                 1.5 * s,
                 accent,
             );
@@ -897,6 +1470,22 @@ pub fn render_widget_buffer_themed(
     let bold = fonts.bold.as_ref().or(regular);
 
     match cfg.kind {
+        // Declarative packs are rendered by the Eww pack engine above.
+        DesktopWidgetKind::TokyoDashboard
+        | DesktopWidgetKind::TokyoRail
+        | DesktopWidgetKind::TokyoTopBox
+        | DesktopWidgetKind::AxarvaSidebar
+        | DesktopWidgetKind::AxarvaTopBar
+        | DesktopWidgetKind::AxarvaCenter
+        | DesktopWidgetKind::AxarvaDock
+        | DesktopWidgetKind::AdiNordDashboard
+        | DesktopWidgetKind::DeskGlazeClock
+        | DesktopWidgetKind::DeskGlazeWorkbench
+        | DesktopWidgetKind::StudioGlass
+        | DesktopWidgetKind::NoctaliaBar
+        | DesktopWidgetKind::MaterialDash
+        | DesktopWidgetKind::AtriumGlass
+        | DesktopWidgetKind::YasbIslands => {}
         DesktopWidgetKind::Clock => {
             let now = chrono::Local::now();
             if cfg.analog_clock {
@@ -1250,9 +1839,20 @@ pub fn render_widget_buffer_themed(
                 )
             };
 
-            // Subtle ambient glow from album dominant color on the left half
-            let glow_col = [mr, mg, mb, scale_alpha(30, op)];
-            fill_circle_px(&mut buf, 58.0 * s, height as f32 * 0.5, 68.0 * s, glow_col);
+            // Soft feathered ambient glow from album dominant color, clipped inside the card
+            let glow_col = [mr, mg, mb, scale_alpha(52, op)];
+            crate::studio_gfx::fill_radial_glow_clipped(
+                &mut buf,
+                2.0 * s,
+                1.5 * s,
+                (width as f32 - 5.0 * s).max(16.0),
+                (height as f32 - 6.0 * s).max(16.0),
+                radius,
+                64.0 * s,
+                height as f32 * 0.45,
+                118.0 * s,
+                glow_col,
+            );
 
             if cfg.media_compact {
                 // Compact Dynamic-Island / Pill Layout (336x74)
@@ -2141,14 +2741,22 @@ pub fn render_widget_buffer_themed(
                 title_col,
             );
             let gauges: [(&str, f32, [u8; 4]); 4] = [
-                ("CPU", stats.cpu_usage_pct.clamp(0.0, 100.0), [ar, ag, ab, 255]),
+                (
+                    "CPU",
+                    stats.cpu_usage_pct.clamp(0.0, 100.0),
+                    [ar, ag, ab, 255],
+                ),
                 ("RAM", stats.ram_pct.clamp(0.0, 100.0), [168, 85, 247, 255]),
                 (
                     "GPU",
                     stats.gpu_usage_pct.unwrap_or(0.0).clamp(0.0, 100.0),
                     [34, 197, 94, 255],
                 ),
-                ("DISK", stats.disk_pct.clamp(0.0, 100.0), [249, 115, 22, 255]),
+                (
+                    "DISK",
+                    stats.disk_pct.clamp(0.0, 100.0),
+                    [249, 115, 22, 255],
+                ),
             ];
             let slot_w = (width as f32 - pad * 2.0) / 4.0;
             let cy = 66.0 * s;
@@ -2181,26 +2789,27 @@ pub fn render_widget_buffer_themed(
         }
         DesktopWidgetKind::LiveSparkline => {
             let metric = cfg.graph_metric.trim().to_ascii_lowercase();
-            let (title, series, latest_txt, col): (&str, &[f32], String, [u8; 4]) = match metric.as_str() {
-                "ram" => (
-                    "MEMORY GRAPH",
-                    &stats.ram_history,
-                    format!("{:.0}%", stats.ram_pct),
-                    [168, 85, 247, 255],
-                ),
-                "net" => (
-                    "NETWORK DOWN",
-                    &stats.net_down_history,
-                    format!("{:.0} KB/s", stats.net_down_kbps),
-                    [34, 197, 94, 255],
-                ),
-                _ => (
-                    "CPU GRAPH",
-                    &stats.cpu_history,
-                    format!("{:.0}%", stats.cpu_usage_pct),
-                    [ar, ag, ab, 255],
-                ),
-            };
+            let (title, series, latest_txt, col): (&str, &[f32], String, [u8; 4]) =
+                match metric.as_str() {
+                    "ram" => (
+                        "MEMORY GRAPH",
+                        &stats.ram_history,
+                        format!("{:.0}%", stats.ram_pct),
+                        [168, 85, 247, 255],
+                    ),
+                    "net" => (
+                        "NETWORK DOWN",
+                        &stats.net_down_history,
+                        format!("{:.0} KB/s", stats.net_down_kbps),
+                        [34, 197, 94, 255],
+                    ),
+                    _ => (
+                        "CPU GRAPH",
+                        &stats.cpu_history,
+                        format!("{:.0}%", stats.cpu_usage_pct),
+                        [ar, ag, ab, 255],
+                    ),
+                };
             draw_text(&mut buf, bold, title, pad, pad, 11.0 * s, title_col);
             let lw = latest_txt.len() as f32 * 8.2 * s;
             draw_text(
@@ -2216,15 +2825,56 @@ pub fn render_widget_buffer_themed(
             let gy = 40.0 * s;
             let gw = width as f32 - pad * 2.0;
             let gh = height as f32 - gy - pad - 4.0 * s;
-            buf.fill_rounded_rect(gx, gy, gw, gh, 6.0 * s, [track_col[0], track_col[1], track_col[2], scale_alpha(64, op)]);
+            buf.fill_rounded_rect(
+                gx,
+                gy,
+                gw,
+                gh,
+                6.0 * s,
+                [
+                    track_col[0],
+                    track_col[1],
+                    track_col[2],
+                    scale_alpha(64, op),
+                ],
+            );
             for line_i in 1..3 {
                 let ly = gy + (gh * line_i as f32 / 3.0);
-                buf.draw_line(gx + 4.0 * s, ly, gx + gw - 4.0 * s, ly, 1.0 * s, [track_col[0], track_col[1], track_col[2], scale_alpha(120, op)]);
+                buf.draw_line(
+                    gx + 4.0 * s,
+                    ly,
+                    gx + gw - 4.0 * s,
+                    ly,
+                    1.0 * s,
+                    [
+                        track_col[0],
+                        track_col[1],
+                        track_col[2],
+                        scale_alpha(120, op),
+                    ],
+                );
             }
             if series.len() >= 2 {
-                draw_sparkline(&mut buf, gx + 4.0 * s, gy + 6.0 * s, gw - 8.0 * s, gh - 12.0 * s, series, col, 2.2 * s);
+                draw_sparkline(
+                    &mut buf,
+                    gx + 4.0 * s,
+                    gy + 6.0 * s,
+                    gw - 8.0 * s,
+                    gh - 12.0 * s,
+                    series,
+                    col,
+                    2.2 * s,
+                );
             } else {
-                draw_text(&mut buf, regular, "Collecting samples…", gx + 10.0 * s, gy + gh * 0.42, 11.0 * s, muted_col);
+                draw_text(
+                    &mut buf,
+                    regular,
+                    "Collecting samples…",
+                    gx + 10.0 * s,
+                    gy + gh * 0.42,
+                    11.0 * s,
+                    muted_col,
+                );
             }
         }
         DesktopWidgetKind::HabitRings => {
@@ -2254,17 +2904,42 @@ pub fn render_widget_buffer_themed(
             let slot_w = (width as f32 - pad * 2.0) / 3.0;
             let cy = 66.0 * s;
             let r = 25.0 * s;
-            for i in 0..3 {
+            for (i, color) in colors.iter().enumerate() {
                 let cx = pad + slot_w * (i as f32 + 0.5);
                 let pct = cfg.habit_values[i].min(100);
-                draw_ring_arc(&mut buf, cx, cy, r, 5.5 * s, pct as f32 / 100.0, track_col, colors[i]);
+                draw_ring_arc(
+                    &mut buf,
+                    cx,
+                    cy,
+                    r,
+                    5.5 * s,
+                    pct as f32 / 100.0,
+                    track_col,
+                    *color,
+                );
                 let ptxt = format!("{pct}%");
-                let tw = ptxt.len() as f32 * 6.0 * s;
-                draw_text(&mut buf, bold, &ptxt, cx - tw * 0.5, cy - 7.0 * s, 11.5 * s, text_col);
+                let tw = measure_text_w(bold, &ptxt, 11.5 * s);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &ptxt,
+                    cx - tw * 0.5,
+                    cy - 7.0 * s,
+                    11.5 * s,
+                    text_col,
+                );
                 let lbl = cfg.habit_labels[i].trim();
                 let lbl = if lbl.is_empty() { "Goal" } else { lbl };
-                let lw = lbl.len() as f32 * 5.8 * s;
-                draw_text(&mut buf, regular, lbl, cx - lw * 0.5, cy + r + 8.0 * s, 10.5 * s, muted_col);
+                let lw = measure_text_w(regular, lbl, 10.5 * s);
+                draw_text(
+                    &mut buf,
+                    regular,
+                    lbl,
+                    cx - lw * 0.5,
+                    cy + r + 8.0 * s,
+                    10.5 * s,
+                    muted_col,
+                );
             }
         }
         DesktopWidgetKind::AudioDevices => {
@@ -2313,8 +2988,15 @@ pub fn render_widget_buffer_themed(
                     } else {
                         [148, 163, 184, 120]
                     };
-                    fill_circle_px(&mut buf, pad + 6.0 * s, ry + row_h * 0.5 - 2.0 * s, 3.5 * s, dot_col);
-                    let max_chars = (((width as f32 - pad * 2.0) / (6.3 * s)).floor() as usize).saturating_sub(10);
+                    fill_circle_px(
+                        &mut buf,
+                        pad + 6.0 * s,
+                        ry + row_h * 0.5 - 2.0 * s,
+                        3.5 * s,
+                        dot_col,
+                    );
+                    let max_chars = (((width as f32 - pad * 2.0) / (6.3 * s)).floor() as usize)
+                        .saturating_sub(10);
                     let mut name: String = dev.name.chars().take(max_chars).collect();
                     if dev.name.chars().count() > max_chars {
                         name.push('…');
@@ -2342,7 +3024,11 @@ pub fn render_widget_buffer_themed(
                             width as f32 - pad - tw,
                             ry + 5.5 * s,
                             10.5 * s,
-                            if dev.is_muted { [248, 113, 113, 255] } else { accent },
+                            if dev.is_muted {
+                                [248, 113, 113, 255]
+                            } else {
+                                accent
+                            },
                         );
                     }
                 }
@@ -2355,13 +3041,21 @@ pub fn render_widget_buffer_themed(
             draw_text(
                 &mut buf,
                 bold,
-                if muted { "MICROPHONE · MUTED" } else { "MICROPHONE" },
+                if muted {
+                    "MICROPHONE · MUTED"
+                } else {
+                    "MICROPHONE"
+                },
                 pad,
                 pad,
                 11.0 * s,
                 if muted { muted_col } else { title_col },
             );
-            let pct_txt = if muted { "MUTE".to_string() } else { format!("{vol}%") };
+            let pct_txt = if muted {
+                "MUTE".to_string()
+            } else {
+                format!("{vol}%")
+            };
             let pw = pct_txt.len() as f32 * 7.6 * s;
             draw_text(
                 &mut buf,
@@ -2390,7 +3084,11 @@ pub fn render_widget_buffer_themed(
                 btn_x + 10.0 * s,
                 btn_y + 7.5 * s,
                 13.0 * s,
-                if muted { [255, 255, 255, 255] } else { text_col },
+                if muted {
+                    [255, 255, 255, 255]
+                } else {
+                    text_col
+                },
             );
             let sx = btn_x + btn_sz + 12.0 * s;
             let sy = btn_y + 9.0 * s;
@@ -2412,7 +3110,15 @@ pub fn render_widget_buffer_themed(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("EN")
                 .to_string();
-            draw_text(&mut buf, bold, "KEYBOARD LAYOUT", pad, pad, 10.5 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                "KEYBOARD LAYOUT",
+                pad,
+                pad,
+                10.5 * s,
+                title_col,
+            );
             let chip_w = (width as f32 - pad * 2.0).max(60.0 * s);
             let chip_h = 42.0 * s;
             let chip_y = pad + 22.0 * s;
@@ -2437,9 +3143,20 @@ pub fn render_widget_buffer_themed(
             let ram = stats.ram_pct.clamp(0.0, 100.0);
             let battery = stats.battery_pct.map(|b| b.min(100) as f32);
             let pill_y = 4.0 * s;
-            let pill_h = if expanded { height as f32 - 12.0 * s } else { 46.0 * s };
+            let pill_h = if expanded {
+                height as f32 - 12.0 * s
+            } else {
+                46.0 * s
+            };
             let pill_w = width as f32 - 8.0 * s;
-            buf.fill_rounded_rect(4.0 * s, pill_y, pill_w, pill_h, pill_h * 0.5, [0, 0, 0, 240]);
+            buf.fill_rounded_rect(
+                4.0 * s,
+                pill_y,
+                pill_w,
+                pill_h,
+                pill_h * 0.5,
+                [0, 0, 0, 240],
+            );
             buf.stroke_rounded_rect(
                 4.0 * s,
                 pill_y,
@@ -2452,7 +3169,15 @@ pub fn render_widget_buffer_themed(
             let cy = pill_y + pill_h * 0.5;
             let white = [245, 247, 250, 250];
             let dim = [160, 172, 190, 235];
-            draw_text(&mut buf, bold, &time_str, 22.0 * s, cy - 9.0 * s, 16.0 * s, white);
+            draw_text(
+                &mut buf,
+                bold,
+                &time_str,
+                22.0 * s,
+                cy - 9.0 * s,
+                16.0 * s,
+                white,
+            );
             fill_circle_px(&mut buf, width as f32 * 0.5, cy, 4.0 * s, [18, 20, 26, 255]);
             fill_circle_px(&mut buf, width as f32 * 0.5, cy, 2.0 * s, [36, 60, 92, 255]);
             let status = battery
@@ -2506,12 +3231,28 @@ pub fn render_widget_buffer_themed(
                         buf.fill_rounded_rect(mx, bar_y, fw, 4.0 * s, 2.0 * s, *col);
                     }
                 }
-                draw_text(&mut buf, regular, &date_str, 22.0 * s, height as f32 - 22.0 * s, 10.0 * s, dim);
+                draw_text(
+                    &mut buf,
+                    regular,
+                    &date_str,
+                    22.0 * s,
+                    height as f32 - 22.0 * s,
+                    10.0 * s,
+                    dim,
+                );
             }
         }
         DesktopWidgetKind::BrightnessSlider => {
             let level = stats.brightness_pct.unwrap_or(50).min(100);
-            draw_text(&mut buf, bold, "DISPLAY BRIGHTNESS", pad, pad, 11.0 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                "DISPLAY BRIGHTNESS",
+                pad,
+                pad,
+                11.0 * s,
+                title_col,
+            );
             let pct_txt = format!("{level}%");
             let pw = pct_txt.len() as f32 * 7.6 * s;
             draw_text(
@@ -2537,12 +3278,28 @@ pub fn render_widget_buffer_themed(
             let low = [148, 163, 184, 180];
             draw_text(&mut buf, regular, "LOW", pad, 78.0 * s, 9.0 * s, low);
             let high_w = 28.0 * s;
-            draw_text(&mut buf, regular, "HIGH", width as f32 - pad - high_w, 78.0 * s, 9.0 * s, low);
+            draw_text(
+                &mut buf,
+                regular,
+                "HIGH",
+                width as f32 - pad - high_w,
+                78.0 * s,
+                9.0 * s,
+                low,
+            );
         }
         DesktopWidgetKind::VirtualDesktop => {
             let count = stats.virtual_desktop_count.unwrap_or(1).max(1);
             let current = stats.virtual_desktop_index.unwrap_or(0);
-            draw_text(&mut buf, bold, "VIRTUAL DESKTOPS", pad, pad, 10.5 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                "VIRTUAL DESKTOPS",
+                pad,
+                pad,
+                10.5 * s,
+                title_col,
+            );
             let label = format!("{} / {}", current.saturating_add(1), count);
             let lw = label.len() as f32 * 7.0 * s;
             draw_text(
@@ -2556,7 +3313,8 @@ pub fn render_widget_buffer_themed(
             );
             let row_y = pad + 26.0 * s;
             let gap = 10.0 * s;
-            let pill_w = ((width as f32 - pad * 2.0 - gap * (count.saturating_sub(1) as f32)) / count as f32)
+            let pill_w = ((width as f32 - pad * 2.0 - gap * (count.saturating_sub(1) as f32))
+                / count as f32)
                 .clamp(28.0 * s, 72.0 * s);
             let pill_h = 44.0 * s;
             for i in 0..count {
@@ -2583,30 +3341,63 @@ pub fn render_widget_buffer_themed(
                 );
             }
             let hint = "Click a desktop to switch";
-            draw_text(&mut buf, regular, hint, pad, height as f32 - 26.0 * s, 10.0 * s, muted_col);
+            draw_text(
+                &mut buf,
+                regular,
+                hint,
+                pad,
+                height as f32 - 26.0 * s,
+                10.0 * s,
+                muted_col,
+            );
         }
         DesktopWidgetKind::QuickActions => {
             // Way-Edges `button` inspired pill-shaped tactile action bar:
             // border-framed pills with subtle vertical shading for quick desktop controls.
-            draw_text(&mut buf, bold, "QUICK ACTIONS", pad, pad, 10.5 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                "QUICK ACTIONS",
+                pad,
+                pad,
+                10.5 * s,
+                title_col,
+            );
             let muted = stats.volume_muted.unwrap_or(false);
             let icons_hidden = crate::desktop_icons::are_desktop_icons_hidden();
-            let labels: [(&str, bool); 4] = [
-                ("LOCK", false),
-                (if muted { "UNMUTE" } else { "MUTE" }, muted),
-                ("SNIP", false),
-                (if icons_hidden { "SHOW" } else { "ICONS" }, icons_hidden),
+            let items: [(&str, bool, crate::studio_gfx::StudioIcon); 4] = [
+                ("LOCK", false, crate::studio_gfx::StudioIcon::Lock),
+                (
+                    if muted { "UNMUTE" } else { "MUTE" },
+                    muted,
+                    if muted {
+                        crate::studio_gfx::StudioIcon::VolumeMute
+                    } else {
+                        crate::studio_gfx::StudioIcon::Volume
+                    },
+                ),
+                ("SNIP", false, crate::studio_gfx::StudioIcon::Scissors),
+                (
+                    if icons_hidden { "SHOW" } else { "ICONS" },
+                    icons_hidden,
+                    if icons_hidden {
+                        crate::studio_gfx::StudioIcon::Eye
+                    } else {
+                        crate::studio_gfx::StudioIcon::EyeOff
+                    },
+                ),
             ];
             let gap = 8.0 * s;
-            let row_y = 40.0 * s;
-            let pill_h = 38.0 * s;
+            let row_y = 36.0 * s;
+            let pill_h = 44.0 * s;
             let total_w = (width as f32 - pad * 2.0 - gap * 3.0).max(80.0 * s);
             let pill_w = total_w / 4.0;
-            for (i, (label, active)) in labels.iter().enumerate() {
+            for (i, (label, active, icon)) in items.iter().enumerate() {
                 let px = pad + i as f32 * (pill_w + gap);
-                let radius = pill_h * 0.48;
+                let inner_r =
+                    crate::studio_gfx::concentric_radius(radius, 8.0 * s).min(pill_h * 0.42);
                 let fill = if *active {
-                    [ar, ag, ab, scale_alpha(230, op)]
+                    [ar, ag, ab, scale_alpha(232, op)]
                 } else {
                     track_col
                 };
@@ -2615,26 +3406,51 @@ pub fn render_widget_buffer_themed(
                 } else {
                     border
                 };
-                buf.fill_rounded_rect(px, row_y, pill_w, pill_h, radius, fill);
-                // Bottom tactile shade inspired by Way-Edges button draw gradient.
-                buf.fill_rounded_rect(
-                    px + 2.0 * s,
-                    row_y + pill_h * 0.56,
-                    (pill_w - 4.0 * s).max(1.0),
-                    pill_h * 0.40,
-                    radius * 0.65,
-                    [0, 0, 0, scale_alpha(if *active { 48 } else { 38 }, op)],
+                let fg_rgb = if *active {
+                    crate::studio_gfx::adaptive_ink_rgb([ar, ag, ab])
+                } else {
+                    [text_col[0], text_col[1], text_col[2]]
+                };
+                let fg_col = [fg_rgb[0], fg_rgb[1], fg_rgb[2], 255];
+                crate::studio_gfx::fill_rounded_card(
+                    &mut buf,
+                    px,
+                    row_y,
+                    pill_w,
+                    pill_h,
+                    inner_r,
+                    fill,
+                    WidgetBackdrop::Off,
+                    None,
+                    light_mode,
                 );
-                buf.stroke_rounded_rect(px, row_y, pill_w, pill_h, radius, 1.5 * s, rim);
-                let lw = label.len() as f32 * 6.4 * s;
+                crate::studio_gfx::stroke_rounded_border(
+                    &mut buf,
+                    px,
+                    row_y,
+                    pill_w,
+                    pill_h,
+                    inner_r,
+                    1.1 * s,
+                    rim,
+                );
+                crate::studio_gfx::draw_svg_icon(
+                    &mut buf,
+                    *icon,
+                    px + pill_w * 0.5,
+                    row_y + 15.0 * s,
+                    16.0 * s,
+                    fg_col,
+                );
+                let lw = measure_text_w(bold, label, 9.0 * s);
                 draw_text(
                     &mut buf,
                     bold,
                     label,
                     px + (pill_w - lw) * 0.5,
-                    row_y + (pill_h - 12.0 * s) * 0.5,
-                    10.5 * s,
-                    if *active { [10, 14, 22, 255] } else { text_col },
+                    row_y + 27.5 * s,
+                    9.0 * s,
+                    fg_col,
                 );
             }
         }
@@ -2647,14 +3463,30 @@ pub fn render_widget_buffer_themed(
             } else {
                 cfg.custom_title.trim()
             };
-            draw_text(&mut buf, bold, header, pad, pad - 1.0 * s, 10.0 * s, title_col);
+            draw_text(
+                &mut buf,
+                bold,
+                header,
+                pad,
+                pad - 1.0 * s,
+                10.0 * s,
+                title_col,
+            );
 
             if let Some(w) = &stats.weather {
                 let wtxt = format!("{:.0}°C · {}", w.temp_c, w.city);
                 let pill_w = (wtxt.len() as f32 * 6.0 * s + 16.0 * s).min(130.0 * s);
                 let px = width as f32 - pad - pill_w;
                 buf.fill_rounded_rect(px, pad - 4.0 * s, pill_w, 18.0 * s, 9.0 * s, track_col);
-                draw_text(&mut buf, bold, &wtxt, px + 8.0 * s, pad - 0.5 * s, 9.5 * s, text_col);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &wtxt,
+                    px + 8.0 * s,
+                    pad - 0.5 * s,
+                    9.5 * s,
+                    text_col,
+                );
             }
 
             let time_fmt = if cfg.use_24h { "%H:%M" } else { "%I:%M" };
@@ -2662,7 +3494,15 @@ pub fn render_widget_buffer_themed(
             draw_text(&mut buf, bold, &time_str, pad, 34.0 * s, 30.0 * s, text_col);
 
             let date_str = now.format("%A, %b %d").to_string();
-            draw_text(&mut buf, regular, &date_str, pad + 98.0 * s, 40.0 * s, 12.0 * s, muted_col);
+            draw_text(
+                &mut buf,
+                regular,
+                &date_str,
+                pad + 98.0 * s,
+                40.0 * s,
+                12.0 * s,
+                muted_col,
+            );
 
             let subtitle = if let Some(m) = &stats.media {
                 let t: String = m.title.chars().take(24).collect();
@@ -2672,13 +3512,29 @@ pub fn render_widget_buffer_themed(
             } else {
                 "No media playing".to_string()
             };
-            draw_text(&mut buf, bold, &subtitle, pad + 98.0 * s, 56.0 * s, 10.5 * s, accent);
+            draw_text(
+                &mut buf,
+                bold,
+                &subtitle,
+                pad + 98.0 * s,
+                56.0 * s,
+                10.5 * s,
+                accent,
+            );
 
             // 3 sleek horizontal Eww progress bars (CPU / RAM / DISK)
             let bars: [(&str, f32, [u8; 4]); 3] = [
-                ("CPU", stats.cpu_usage_pct.clamp(0.0, 100.0), [ar, ag, ab, 255]),
+                (
+                    "CPU",
+                    stats.cpu_usage_pct.clamp(0.0, 100.0),
+                    [ar, ag, ab, 255],
+                ),
                 ("RAM", stats.ram_pct.clamp(0.0, 100.0), [187, 154, 247, 255]),
-                ("DISK", stats.disk_pct.clamp(0.0, 100.0), [115, 218, 202, 255]),
+                (
+                    "DISK",
+                    stats.disk_pct.clamp(0.0, 100.0),
+                    [115, 218, 202, 255],
+                ),
             ];
             let bar_x = pad + 42.0 * s;
             let val_w = 38.0 * s;
@@ -2686,7 +3542,15 @@ pub fn render_widget_buffer_themed(
             let bar_h = 8.0 * s;
             for (i, (label, pct, col)) in bars.iter().enumerate() {
                 let ry = 88.0 * s + i as f32 * 25.0 * s;
-                draw_text(&mut buf, bold, label, pad, ry - 2.0 * s, 10.5 * s, muted_col);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    label,
+                    pad,
+                    ry - 2.0 * s,
+                    10.5 * s,
+                    muted_col,
+                );
                 buf.fill_rounded_rect(bar_x, ry, bar_w, bar_h, bar_h * 0.5, track_col);
                 let fill_w = (bar_w * (pct / 100.0)).max(if *pct > 0.5 { bar_h } else { 0.0 });
                 if fill_w > 0.5 {
@@ -2724,83 +3588,54 @@ pub fn render_widget_buffer_themed(
             let big_r = (cell * 0.28).clamp(18.0 * s, 34.0 * s);
             let small_r = 4.0 * s;
             let tiles: [(f32, [u8; 4], u8); 4] = [
-                (stats.ram_pct.clamp(0.0, 100.0), [122, 162, 247, scale_alpha(255, op)], 0), // RAM pie
-                (stats.volume_pct.unwrap_or(65) as f32, [187, 154, 247, scale_alpha(255, op)], 1), // VOL speaker
-                (stats.battery_pct.unwrap_or(100) as f32, [158, 206, 106, scale_alpha(255, op)], 2), // BAT bolt
-                (stats.brightness_pct.unwrap_or(80) as f32, [224, 175, 104, scale_alpha(255, op)], 3), // BRI sun
+                (
+                    stats.ram_pct.clamp(0.0, 100.0),
+                    [122, 162, 247, scale_alpha(255, op)],
+                    0,
+                ), // RAM pie
+                (
+                    stats.volume_pct.unwrap_or(65) as f32,
+                    [187, 154, 247, scale_alpha(255, op)],
+                    1,
+                ), // VOL speaker
+                (
+                    stats.battery_pct.unwrap_or(100) as f32,
+                    [158, 206, 106, scale_alpha(255, op)],
+                    2,
+                ), // BAT bolt
+                (
+                    stats.brightness_pct.unwrap_or(80) as f32,
+                    [224, 175, 104, scale_alpha(255, op)],
+                    3,
+                ), // BRI sun
             ];
             for (i, (val, col, icon_id)) in tiles.iter().enumerate() {
                 let tx = (i % 2) as f32 * (cell + gap);
                 let ty = (i / 2) as f32 * (cell + gap);
-                // Asymmetric `border-radius: 2rem 0;` (TL & BR large, TR & BL small)
-                let x0 = tx.floor() as i32;
-                let y0 = ty.floor() as i32;
-                let x1 = (tx + cell).ceil() as i32;
-                let y1 = (ty + cell).ceil() as i32;
-                for py in y0..y1 {
-                    for px in x0..x1 {
-                        let lx = (px as f32 + 0.5) - tx;
-                        let ly = (py as f32 + 0.5) - ty;
-                        let inside = if lx < big_r && ly < big_r {
-                            (lx - big_r).hypot(ly - big_r) <= big_r
-                        } else if lx > cell - big_r && ly > cell - big_r {
-                            (lx - (cell - big_r)).hypot(ly - (cell - big_r)) <= big_r
-                        } else if lx > cell - small_r && ly < small_r {
-                            (lx - (cell - small_r)).hypot(ly - small_r) <= small_r
-                        } else if lx < small_r && ly > cell - small_r {
-                            (lx - small_r).hypot(ly - (cell - small_r)) <= small_r
-                        } else {
-                            lx >= 0.0 && lx <= cell && ly >= 0.0 && ly <= cell
-                        };
-                        if inside {
-                            buf.blend_pixel(px, py, tile_bg[0], tile_bg[1], tile_bg[2], tile_bg[3]);
-                        }
-                    }
-                }
+                // Anti-aliased asymmetric `border-radius: 2rem 0;` (TL & BR large, TR & BL small)
+                crate::studio_gfx::fill_leaf_card(
+                    &mut buf, tx, ty, cell, cell, big_r, small_r, tile_bg,
+                );
                 let cx = tx + cell * 0.5;
                 let cy = ty + cell * 0.5;
-                draw_ring_arc(&mut buf, cx, cy, cell * 0.29, 9.5 * s, *val / 100.0, track, *col);
-                // Centered crisp vector glyph (matches TokyoNight.png)
-                match icon_id {
-                    0 => {
-                        // Pie chart icon
-                        buf.draw_circle_outline(cx, cy, 8.5 * s, 1.8 * s, *col);
-                        buf.draw_line(cx, cy, cx, cy - 8.5 * s, 1.8 * s, *col);
-                        buf.draw_line(cx, cy, cx + 8.0 * s, cy + 2.0 * s, 1.8 * s, *col);
-                    }
-                    1 => {
-                        // Speaker + wave arcs
-                        buf.fill_rounded_rect(cx - 8.5 * s, cy - 3.5 * s, 4.5 * s, 7.0 * s, 1.0 * s, *col);
-                        buf.draw_line(cx - 4.0 * s, cy - 3.5 * s, cx + 1.0 * s, cy - 7.5 * s, 2.0 * s, *col);
-                        buf.draw_line(cx - 4.0 * s, cy + 3.5 * s, cx + 1.0 * s, cy + 7.5 * s, 2.0 * s, *col);
-                        buf.draw_line(cx + 1.0 * s, cy - 7.5 * s, cx + 1.0 * s, cy + 7.5 * s, 2.0 * s, *col);
-                        buf.draw_line(cx + 5.0 * s, cy - 4.0 * s, cx + 5.0 * s, cy + 4.0 * s, 1.8 * s, *col);
-                        buf.draw_line(cx + 8.5 * s, cy - 6.5 * s, cx + 8.5 * s, cy + 6.5 * s, 1.6 * s, *col);
-                    }
-                    2 => {
-                        // Battery shell + charge bar
-                        buf.stroke_rounded_rect(cx - 9.5 * s, cy - 5.5 * s, 16.5 * s, 11.0 * s, 2.0 * s, 1.8 * s, *col);
-                        buf.fill_rounded_rect(cx + 7.5 * s, cy - 2.5 * s, 2.5 * s, 5.0 * s, 1.0 * s, *col);
-                        buf.draw_line(cx - 2.0 * s, cy - 3.0 * s, cx - 5.0 * s, cy + 0.5 * s, 1.8 * s, *col);
-                        buf.draw_line(cx - 5.0 * s, cy + 0.5 * s, cx - 0.5 * s, cy + 0.5 * s, 1.8 * s, *col);
-                        buf.draw_line(cx - 0.5 * s, cy + 0.5 * s, cx - 3.0 * s, cy + 3.5 * s, 1.8 * s, *col);
-                    }
-                    _ => {
-                        // Sun / brightness bulb
-                        fill_circle_px(&mut buf, cx, cy, 4.8 * s, *col);
-                        for k in 0..8 {
-                            let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
-                            buf.draw_line(
-                                cx + ang.cos() * 7.5 * s,
-                                cy + ang.sin() * 7.5 * s,
-                                cx + ang.cos() * 10.5 * s,
-                                cy + ang.sin() * 10.5 * s,
-                                1.8 * s,
-                                *col,
-                            );
-                        }
-                    }
-                }
+                draw_ring_arc(
+                    &mut buf,
+                    cx,
+                    cy,
+                    cell * 0.29,
+                    9.5 * s,
+                    *val / 100.0,
+                    track,
+                    *col,
+                );
+                // Centered crisp `resvg` SVG icon (matches TokyoNight.png)
+                let svg_icon = match icon_id {
+                    0 => crate::studio_gfx::StudioIcon::PieChart,
+                    1 => crate::studio_gfx::StudioIcon::Volume,
+                    2 => crate::studio_gfx::StudioIcon::Battery,
+                    _ => crate::studio_gfx::StudioIcon::Sun,
+                };
+                crate::studio_gfx::draw_svg_icon(&mut buf, svg_icon, cx, cy, 20.0 * s, *col);
             }
         }
         DesktopWidgetKind::AxarvaSliders => {
@@ -2809,10 +3644,26 @@ pub fn render_widget_buffer_themed(
             // 4 colored icons on left + 4 thin colored bars on dark grey troughs.
             let trough = [78, 78, 78, scale_alpha(255, op)]; // #4e4e4e verbatim from eww.scss
             let rows: [(f32, [u8; 4], u8); 4] = [
-                (stats.volume_pct.unwrap_or(72) as f32, [196, 126, 183, scale_alpha(255, op)], 0), // #c47eb7
-                (stats.brightness_pct.unwrap_or(82) as f32, [132, 175, 219, scale_alpha(255, op)], 1), // #84afdb
-                (stats.cpu_usage_pct.clamp(0.0, 100.0), [211, 93, 110, scale_alpha(255, op)], 2), // #D35D6E
-                (stats.battery_pct.unwrap_or(88) as f32, [144, 200, 97, scale_alpha(255, op)], 3), // #90c861
+                (
+                    stats.volume_pct.unwrap_or(72) as f32,
+                    [196, 126, 183, scale_alpha(255, op)],
+                    0,
+                ), // #c47eb7
+                (
+                    stats.brightness_pct.unwrap_or(82) as f32,
+                    [132, 175, 219, scale_alpha(255, op)],
+                    1,
+                ), // #84afdb
+                (
+                    stats.cpu_usage_pct.clamp(0.0, 100.0),
+                    [211, 93, 110, scale_alpha(255, op)],
+                    2,
+                ), // #D35D6E
+                (
+                    stats.battery_pct.unwrap_or(88) as f32,
+                    [144, 200, 97, scale_alpha(255, op)],
+                    3,
+                ), // #90c861
             ];
             let ix = 26.0 * s;
             let sx = 52.0 * s;
@@ -2821,52 +3672,23 @@ pub fn render_widget_buffer_themed(
             let row_step = (height as f32 - 36.0 * s) / 4.0;
             for (i, (pct, col, icon_id)) in rows.iter().enumerate() {
                 let cy = 20.0 * s + row_step * (i as f32 + 0.5);
-                match icon_id {
-                    0 => {
-                        // Headphones icon
-                        buf.draw_circle_outline(ix, cy - 1.0 * s, 6.2 * s, 1.8 * s, *col);
-                        buf.fill_rounded_rect(ix - 7.5 * s, cy, 3.2 * s, 6.0 * s, 1.2 * s, *col);
-                        buf.fill_rounded_rect(ix + 4.3 * s, cy, 3.2 * s, 6.0 * s, 1.2 * s, *col);
-                    }
-                    1 => {
-                        // Brightness sun icon
-                        fill_circle_px(&mut buf, ix, cy, 3.8 * s, *col);
-                        for k in 0..8 {
-                            let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
-                            buf.draw_line(
-                                ix + ang.cos() * 5.8 * s,
-                                cy + ang.sin() * 5.8 * s,
-                                ix + ang.cos() * 8.0 * s,
-                                cy + ang.sin() * 8.0 * s,
-                                1.5 * s,
-                                *col,
-                            );
-                        }
-                    }
-                    2 => {
-                        // CPU chip icon with pins
-                        buf.stroke_rounded_rect(ix - 5.0 * s, cy - 5.0 * s, 10.0 * s, 10.0 * s, 1.8 * s, 1.5 * s, *col);
-                        buf.fill_rounded_rect(ix - 2.0 * s, cy - 2.0 * s, 4.0 * s, 4.0 * s, 0.8 * s, *col);
-                        for off in [-2.6 * s, 2.6 * s] {
-                            buf.draw_line(ix + off, cy - 7.5 * s, ix + off, cy - 5.0 * s, 1.3 * s, *col);
-                            buf.draw_line(ix + off, cy + 5.0 * s, ix + off, cy + 7.5 * s, 1.3 * s, *col);
-                            buf.draw_line(ix - 7.5 * s, cy + off, ix - 5.0 * s, cy + off, 1.3 * s, *col);
-                            buf.draw_line(ix + 5.0 * s, cy + off, ix + 7.5 * s, cy + off, 1.3 * s, *col);
-                        }
-                    }
-                    _ => {
-                        // Plug / power icon
-                        buf.fill_rounded_rect(ix - 4.5 * s, cy - 2.5 * s, 9.0 * s, 6.5 * s, 2.5 * s, *col);
-                        buf.draw_line(ix - 2.5 * s, cy - 6.5 * s, ix - 2.5 * s, cy - 2.5 * s, 1.7 * s, *col);
-                        buf.draw_line(ix + 2.5 * s, cy - 6.5 * s, ix + 2.5 * s, cy - 2.5 * s, 1.7 * s, *col);
-                        buf.draw_line(ix, cy + 4.0 * s, ix, cy + 7.5 * s, 1.7 * s, *col);
-                    }
-                }
-                buf.fill_rounded_rect(sx, cy - sh * 0.5, sw, sh, sh * 0.5, trough);
-                let fill_w = (sw * (pct.clamp(0.0, 100.0) / 100.0)).max(if *pct > 0.5 { sh } else { 0.0 });
-                if fill_w > 0.5 {
-                    buf.fill_rounded_rect(sx, cy - sh * 0.5, fill_w, sh, sh * 0.5, *col);
-                }
+                let svg_icon = match icon_id {
+                    0 => crate::studio_gfx::StudioIcon::Headphones,
+                    1 => crate::studio_gfx::StudioIcon::Sun,
+                    2 => crate::studio_gfx::StudioIcon::Cpu,
+                    _ => crate::studio_gfx::StudioIcon::Plug,
+                };
+                crate::studio_gfx::draw_svg_icon(&mut buf, svg_icon, ix, cy, 16.0 * s, *col);
+                crate::studio_gfx::draw_progress_bar_skia(
+                    &mut buf,
+                    sx,
+                    cy - sh * 0.5,
+                    sw,
+                    sh,
+                    *pct,
+                    trough,
+                    *col,
+                );
             }
         }
         DesktopWidgetKind::AdiArinBar => {
@@ -2885,23 +3707,51 @@ pub fn render_widget_buffer_themed(
             let box_w = (avail_w / 3.0).max(50.0 * s);
             let box_h = height as f32 - 5.0 * s - outer_pad * 2.0 - 8.0 * s;
             let items: [(&str, f32, [u8; 4]); 3] = [
-                ("CPU", stats.cpu_usage_pct.clamp(0.0, 100.0), [229, 115, 153, scale_alpha(255, op)]),
-                ("MEMORY", stats.ram_pct.clamp(0.0, 100.0), [155, 135, 245, scale_alpha(255, op)]),
-                ("DISK", stats.disk_pct.clamp(0.0, 100.0), [79, 195, 247, scale_alpha(255, op)]),
+                (
+                    "CPU",
+                    stats.cpu_usage_pct.clamp(0.0, 100.0),
+                    [229, 115, 153, scale_alpha(255, op)],
+                ),
+                (
+                    "MEMORY",
+                    stats.ram_pct.clamp(0.0, 100.0),
+                    [155, 135, 245, scale_alpha(255, op)],
+                ),
+                (
+                    "DISK",
+                    stats.disk_pct.clamp(0.0, 100.0),
+                    [79, 195, 247, scale_alpha(255, op)],
+                ),
             ];
             for (i, (lbl, val, col)) in items.iter().enumerate() {
                 let bx = 1.0 + outer_pad + i as f32 * (box_w + gap);
                 let by = 1.0 + outer_pad;
                 buf.fill_rounded_rect(bx, by, box_w, box_h, 12.0 * s, inner_bg);
-                buf.stroke_rounded_rect(bx, by, box_w, box_h, 12.0 * s, (1.0 * s).max(0.8), inner_border);
+                buf.stroke_rounded_rect(
+                    bx,
+                    by,
+                    box_w,
+                    box_h,
+                    12.0 * s,
+                    (1.0 * s).max(0.8),
+                    inner_border,
+                );
 
                 let cx = bx + box_w * 0.5;
                 let cy = by + box_h * 0.45;
                 let r = (box_w.min(box_h) * 0.34).max(16.0 * s);
                 draw_ring_arc(&mut buf, cx, cy, r, 3.6 * s, *val / 100.0, track, *col);
 
-                let lw = lbl.len() as f32 * 5.2 * s;
-                draw_text(&mut buf, bold, lbl, cx - lw * 0.5, cy - 5.5 * s, 9.0 * s, [68, 62, 58, 255]);
+                let lw = measure_text_w(bold, lbl, 9.0 * s);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    lbl,
+                    cx - lw * 0.5,
+                    cy - 5.5 * s,
+                    9.0 * s,
+                    [68, 62, 58, 255],
+                );
 
                 let ptxt = format!("{:.0}%", val);
                 let pw = 40.0 * s;
@@ -2910,8 +3760,16 @@ pub fn render_widget_buffer_themed(
                 let py = by + box_h - ph * 0.55;
                 buf.fill_rounded_rect(px, py, pw, ph, ph * 0.5, pill_bg);
                 buf.stroke_rounded_rect(px, py, pw, ph, ph * 0.5, (1.3 * s).max(1.0), ink);
-                let tw = ptxt.len() as f32 * 5.6 * s;
-                draw_text(&mut buf, bold, &ptxt, cx - tw * 0.5, py + 3.5 * s, 9.5 * s, ink);
+                let tw = measure_text_w(bold, &ptxt, 9.5 * s);
+                draw_text(
+                    &mut buf,
+                    bold,
+                    &ptxt,
+                    cx - tw * 0.5,
+                    py + 3.5 * s,
+                    9.5 * s,
+                    ink,
+                );
             }
         }
         DesktopWidgetKind::AudioSlider => {
@@ -2925,7 +3783,11 @@ pub fn render_widget_buffer_themed(
             draw_text(
                 &mut buf,
                 bold,
-                if muted { "VOLUME · MUTED" } else { "SYSTEM VOLUME" },
+                if muted {
+                    "VOLUME · MUTED"
+                } else {
+                    "SYSTEM VOLUME"
+                },
                 pad,
                 pad,
                 11.0 * s,
@@ -2950,7 +3812,14 @@ pub fn render_widget_buffer_themed(
             let btn_x = pad;
             let btn_y = 46.0 * s;
             let btn_sz = 30.0 * s;
-            buf.fill_rounded_rect(btn_x, btn_y, btn_sz, btn_sz, 8.0 * s, if muted { [239, 68, 68, 220] } else { track_col });
+            buf.fill_rounded_rect(
+                btn_x,
+                btn_y,
+                btn_sz,
+                btn_sz,
+                8.0 * s,
+                if muted { [239, 68, 68, 220] } else { track_col },
+            );
             draw_text(
                 &mut buf,
                 bold,
@@ -2958,7 +3827,11 @@ pub fn render_widget_buffer_themed(
                 btn_x + 10.5 * s,
                 btn_y + 7.5 * s,
                 13.0 * s,
-                if muted { [255, 255, 255, 255] } else { text_col },
+                if muted {
+                    [255, 255, 255, 255]
+                } else {
+                    text_col
+                },
             );
             let sx = btn_x + btn_sz + 12.0 * s;
             let sy = btn_y + 9.0 * s;
@@ -2972,11 +3845,6 @@ pub fn render_widget_buffer_themed(
             let knob_x = (sx + fill_w).clamp(sx + 6.0 * s, sx + sw - 6.0 * s);
             fill_circle_px(&mut buf, knob_x, sy + sh * 0.5, 8.0 * s, text_col);
         }
-        DesktopWidgetKind::TokyoDashboard
-        | DesktopWidgetKind::AxarvaSidebar
-        | DesktopWidgetKind::AdiNordDashboard
-        | DesktopWidgetKind::DeskGlazeClock
-        | DesktopWidgetKind::DeskGlazeWorkbench => {}
     }
 
     if !cfg.locked {
@@ -3017,13 +3885,30 @@ pub(crate) mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
         GetWindowLongPtrW, GetWindowRect, LoadCursorW, PeekMessageW, RegisterClassExW,
-        SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+        SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
         UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTCAPTION,
-        HWND_BOTTOM, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-        SW_SHOWNOACTIVATE, ULW_ALPHA, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WNDCLASSEXW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        HTCLIENT, HTTRANSPARENT, HWND_BOTTOM, IDC_ARROW, IDC_HAND, MSG, PM_REMOVE, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_EXITSIZEMOVE,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     };
+
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    const TME_LEAVE: u32 = 0x0000_0002;
+
+    #[repr(C)]
+    struct TrackMouseEventInfo {
+        cb_size: u32,
+        dw_flags: u32,
+        hwnd_track: HWND,
+        dw_hover_time: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn TrackMouseEvent(lp_event_track: *mut TrackMouseEventInfo) -> i32;
+    }
 
     static REGISTER_CLASS: Once = Once::new();
     const CLASS_NAME: windows::core::PCWSTR = w!("RustWallpaperWidgetOverlay");
@@ -3047,14 +3932,24 @@ pub(crate) mod platform {
         /// Latest telemetry slice for widgets whose click targets depend on live data
         /// (e.g. the ordered audio-device list or virtual-desktop count).
         last_stats: SystemStats,
+        /// Clickable action regions (logical pack px) of the last rendered frame.
+        hits: Vec<crate::eww_renderer::HitRegion>,
+        /// Last rendered clean frame buffer (used for zero-cost hover/press feedback overlays).
+        base_buf: Option<PixelBuffer>,
+        win_x: i32,
+        win_y: i32,
+        hovered_hit: Option<usize>,
+        pressed_hit: Option<usize>,
+        tracking_leave: bool,
     }
-
     struct OverlayWindow {
         hwnd: HWND,
         user_data_ptr: *mut WindowUserData,
         last_x: i32,
         last_y: i32,
         last_locked: bool,
+        last_backdrop: WidgetBackdrop,
+        last_light_mode: bool,
         last_render_key: Option<u64>,
     }
 
@@ -3072,10 +3967,26 @@ pub(crate) mod platform {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (settings.theme_preset as u8).hash(&mut h);
         settings.light_mode.hash(&mut h);
+        (settings.backdrop as u8).hash(&mut h);
+        settings.auto_theme_from_wallpaper.hash(&mut h);
         if let Ok(json) = serde_json::to_vec(cfg) {
             json.hash(&mut h);
         }
+        if cfg.kind.eww_pack_id().is_some() {
+            backdrop_key().hash(&mut h);
+            wallpaper_core::user_assets::locate_avatar().hash(&mut h);
+        }
         match cfg.kind {
+            DesktopWidgetKind::TokyoRail
+            | DesktopWidgetKind::TokyoTopBox
+            | DesktopWidgetKind::AxarvaTopBar
+            | DesktopWidgetKind::AxarvaCenter
+            | DesktopWidgetKind::AxarvaDock
+            | DesktopWidgetKind::StudioGlass
+            | DesktopWidgetKind::NoctaliaBar
+            | DesktopWidgetKind::MaterialDash
+            | DesktopWidgetKind::AtriumGlass
+            | DesktopWidgetKind::YasbIslands => {}
             DesktopWidgetKind::Clock => {
                 let now = chrono::Local::now();
                 let secs = if cfg.analog_clock {
@@ -3123,7 +4034,12 @@ pub(crate) mod platform {
                 (stats.disk_pct as i32).hash(&mut h);
             }
             DesktopWidgetKind::LiveSparkline => {
-                for v in stats.cpu_history.iter().chain(stats.ram_history.iter()).chain(stats.net_down_history.iter()) {
+                for v in stats
+                    .cpu_history
+                    .iter()
+                    .chain(stats.ram_history.iter())
+                    .chain(stats.net_down_history.iter())
+                {
                     (*v as i32).hash(&mut h);
                 }
             }
@@ -3287,6 +4203,7 @@ pub(crate) mod platform {
         resized_queue: Arc<Mutex<Vec<(DesktopWidgetKind, f32)>>>,
         interaction_queue: Arc<Mutex<Vec<WidgetInteraction>>>,
         fonts: OverlayFonts,
+        active_wallpaper_accent: Option<[u8; 3]>,
     }
 
     impl Default for WidgetOverlayManager {
@@ -3304,6 +4221,16 @@ pub(crate) mod platform {
                 resized_queue: Arc::new(Mutex::new(Vec::new())),
                 interaction_queue: Arc::new(Mutex::new(Vec::new())),
                 fonts: OverlayFonts::load_system(),
+                active_wallpaper_accent: None,
+            }
+        }
+
+        pub fn set_active_wallpaper_accent(&mut self, rgb: Option<[u8; 3]>) {
+            if self.active_wallpaper_accent != rgb {
+                self.active_wallpaper_accent = rgb;
+                for win in self.windows.values_mut() {
+                    win.last_render_key = None;
+                }
             }
         }
 
@@ -3331,12 +4258,15 @@ pub(crate) mod platform {
                 return;
             }
             if let Some(win) = self.windows.get(&kind) {
-                let buf = render_widget_buffer_themed(
+                let buf = render_widget_buffer_studio(
                     cfg,
                     stats,
                     &self.fonts,
                     settings.theme_preset,
                     settings.light_mode,
+                    settings.backdrop,
+                    self.active_wallpaper_accent,
+                    settings.auto_theme_from_wallpaper,
                     None,
                 );
                 present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
@@ -3379,10 +4309,12 @@ pub(crate) mod platform {
                             (*win.user_data_ptr).media_compact = cfg.media_compact;
                             (*win.user_data_ptr).snap_to_grid = settings.snap_to_grid;
                             (*win.user_data_ptr).grid_size = settings.grid_size.max(4);
+                            (*win.user_data_ptr).win_x = cfg.x;
+                            (*win.user_data_ptr).win_y = cfg.y;
                         }
                     }
                     if win.last_locked != cfg.locked {
-                        set_click_through(win.hwnd, cfg.locked);
+                        set_click_through(win.hwnd, cfg.locked && !kind_is_interactive(cfg.kind));
                         unsafe {
                             if !win.user_data_ptr.is_null() {
                                 (*win.user_data_ptr).locked = cfg.locked;
@@ -3419,7 +4351,9 @@ pub(crate) mod platform {
                         }
                     }
 
-                    let art_opt = if cfg.kind == DesktopWidgetKind::MediaPlayer {
+                    let art_opt = if cfg.kind == DesktopWidgetKind::MediaPlayer
+                        || cfg.kind.eww_pack_id().is_some()
+                    {
                         album_art
                     } else {
                         None
@@ -3431,19 +4365,65 @@ pub(crate) mod platform {
                             (*win.user_data_ptr).last_stats = stats.clone();
                         }
                     }
+                    if win.last_backdrop != settings.backdrop
+                        || win.last_light_mode != settings.light_mode
+                    {
+                        crate::studio_gfx::apply_window_backdrop(
+                            win.hwnd,
+                            settings.backdrop,
+                            !settings.light_mode,
+                        );
+                        win.last_backdrop = settings.backdrop;
+                        win.last_light_mode = settings.light_mode;
+                        win.last_render_key = None;
+                    }
                     let render_key = widget_render_key(cfg, settings, stats, art_opt.is_some());
                     if render_key.is_some() && win.last_render_key == render_key {
                         continue;
                     }
-                    let buf = render_widget_buffer_themed(
-                        cfg,
-                        stats,
-                        &self.fonts,
-                        settings.theme_preset,
-                        settings.light_mode,
-                        art_opt,
-                    );
-                    present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
+                    let (buf, hits) = if cfg.kind.eww_pack_id().is_some() {
+                        render_widget_pack_assets(cfg, stats, &self.fonts, art_opt)
+                    } else {
+                        (
+                            render_widget_buffer_studio(
+                                cfg,
+                                stats,
+                                &self.fonts,
+                                settings.theme_preset,
+                                settings.light_mode,
+                                settings.backdrop,
+                                self.active_wallpaper_accent,
+                                settings.auto_theme_from_wallpaper,
+                                art_opt,
+                            ),
+                            Vec::new(),
+                        )
+                    };
+                    if !win.user_data_ptr.is_null() {
+                        unsafe {
+                            (*win.user_data_ptr).hits = hits;
+                            (*win.user_data_ptr).win_x = cfg.x;
+                            (*win.user_data_ptr).win_y = cfg.y;
+                            (*win.user_data_ptr).base_buf = Some(buf.clone());
+                            // Preserve active hover visual cleanly if cursor is currently over a button.
+                            let hover_idx = (*win.user_data_ptr).hovered_hit;
+                            let press_idx = (*win.user_data_ptr).pressed_hit;
+                            if hover_idx.is_some() || press_idx.is_some() {
+                                let composite = compose_feedback_frame(
+                                    &buf,
+                                    &(*win.user_data_ptr).hits,
+                                    (*win.user_data_ptr).scale.clamp(0.5, 2.5),
+                                    hover_idx,
+                                    press_idx,
+                                );
+                                present_layered_buffer(win.hwnd, cfg.x, cfg.y, &composite);
+                            } else {
+                                present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
+                            }
+                        }
+                    } else {
+                        present_layered_buffer(win.hwnd, cfg.x, cfg.y, &buf);
+                    }
                     win.last_render_key = render_key;
                     unsafe {
                         let _ = ShowWindow(win.hwnd, SW_SHOWNOACTIVATE);
@@ -3560,7 +4540,9 @@ pub(crate) mod platform {
         unsafe {
             let hinstance = GetModuleHandleW(None).ok()?;
             let mut ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            if cfg.locked {
+            // Interactive scene packs stay hit-testable when locked; the window
+            // procedure reports HTTRANSPARENT outside their action regions.
+            if cfg.locked && !kind_is_interactive(cfg.kind) {
                 ex_style |= WS_EX_TRANSPARENT;
             }
             let (base_w, base_h) = widget_base_dimensions(cfg);
@@ -3581,6 +4563,13 @@ pub(crate) mod platform {
                 resized_queue,
                 interaction_queue,
                 last_stats: SystemStats::default(),
+                hits: Vec::new(),
+                base_buf: None,
+                win_x: cfg.x,
+                win_y: cfg.y,
+                hovered_hit: None,
+                pressed_hit: None,
+                tracking_leave: false,
             });
             let user_data_ptr = Box::into_raw(user_data);
 
@@ -3617,6 +4606,8 @@ pub(crate) mod platform {
                 last_x: cfg.x,
                 last_y: cfg.y,
                 last_locked: cfg.locked,
+                last_backdrop: WidgetBackdrop::Off,
+                last_light_mode: false,
                 last_render_key: None,
             })
         }
@@ -3704,6 +4695,185 @@ pub(crate) mod platform {
         }
     }
 
+    fn compose_feedback_frame(
+        base: &PixelBuffer,
+        hits: &[crate::eww_renderer::HitRegion],
+        scale: f32,
+        hovered: Option<usize>,
+        pressed: Option<usize>,
+    ) -> PixelBuffer {
+        let mut out = base.clone();
+        let target = pressed.or(hovered);
+        let Some(idx) = target else {
+            return out;
+        };
+        let Some(h) = hits.get(idx) else {
+            return out;
+        };
+        let is_pressed = pressed == Some(idx);
+        let x = h.x * scale;
+        let y = h.y * scale;
+        let w = h.w * scale;
+        let hh = h.h * scale;
+        let r = (w.min(hh) * 0.28).clamp(4.0, 18.0 * scale);
+        let fill_a = if is_pressed { 58 } else { 26 };
+        let rim_a = if is_pressed { 170 } else { 110 };
+        crate::studio_gfx::fill_rounded_card(
+            &mut out,
+            x,
+            y,
+            w,
+            hh,
+            r,
+            [255, 255, 255, fill_a],
+            WidgetBackdrop::Off,
+            None,
+            false,
+        );
+        crate::studio_gfx::stroke_rounded_border(
+            &mut out,
+            x,
+            y,
+            w,
+            hh,
+            r,
+            (1.2 * scale).max(1.0),
+            [255, 255, 255, rim_a],
+        );
+        out
+    }
+
+    unsafe fn paint_hover_state(hwnd: HWND, ptr: *mut WindowUserData) {
+        if let Some(ref base) = (*ptr).base_buf {
+            let s = (*ptr).scale.clamp(0.5, 2.5);
+            let frame = compose_feedback_frame(
+                base,
+                &(*ptr).hits,
+                s,
+                (*ptr).hovered_hit,
+                (*ptr).pressed_hit,
+            );
+            present_layered_buffer(hwnd, (*ptr).win_x, (*ptr).win_y, &frame);
+        }
+    }
+
+    unsafe fn resolve_native_hit(
+        ptr: *mut WindowUserData,
+        lx: f32,
+        ly: f32,
+    ) -> Option<WidgetInteraction> {
+        let mut hit: Option<WidgetInteraction> = None;
+        match (*ptr).kind {
+            DesktopWidgetKind::MediaPlayer => {
+                if (*ptr).media_compact {
+                    if (20.0..=54.0).contains(&ly) {
+                        if (230.0..=262.0).contains(&lx) {
+                            hit = Some(WidgetInteraction::MediaPrev);
+                        } else if (264.0..=298.0).contains(&lx) {
+                            hit = Some(WidgetInteraction::MediaPlayPause);
+                        } else if (300.0..=332.0).contains(&lx) {
+                            hit = Some(WidgetInteraction::MediaNext);
+                        }
+                    }
+                } else if (74.0..=110.0).contains(&ly) {
+                    if (124.0..=156.0).contains(&lx) {
+                        hit = Some(WidgetInteraction::MediaPrev);
+                    } else if (160.0..=196.0).contains(&lx) {
+                        hit = Some(WidgetInteraction::MediaPlayPause);
+                    } else if (200.0..=232.0).contains(&lx) {
+                        hit = Some(WidgetInteraction::MediaNext);
+                    }
+                } else if (120.0..=142.0).contains(&ly) && (16.0..=372.0).contains(&lx) {
+                    let pct = ((lx - 16.0) / 356.0).clamp(0.0, 1.0);
+                    hit = Some(WidgetInteraction::MediaSeekPct(pct));
+                }
+            }
+            DesktopWidgetKind::PomodoroTimer => {
+                if (166.0..=200.0).contains(&ly) {
+                    if (14.0..=126.0).contains(&lx) {
+                        hit = Some(WidgetInteraction::PomodoroToggle);
+                    } else if (134.0..=246.0).contains(&lx) {
+                        hit = Some(WidgetInteraction::PomodoroReset);
+                    }
+                }
+            }
+            DesktopWidgetKind::QuickNotes if (12.0..=284.0).contains(&lx) && ly >= 40.0 => {
+                let idx = ((ly - 40.0) / 28.0).floor() as usize;
+                if idx < 4 {
+                    hit = Some(WidgetInteraction::TodoToggle(idx));
+                }
+            }
+            DesktopWidgetKind::StocksTicker if ly >= 36.0 => {
+                hit = Some(WidgetInteraction::StocksToggleMode);
+            }
+            DesktopWidgetKind::QuickSearch => {
+                hit = Some(WidgetInteraction::QuickSearchOpen);
+            }
+            DesktopWidgetKind::HabitRings if ly >= 32.0 => {
+                let idx = (((lx - 14.0) / 90.0).floor() as i32).clamp(0, 2) as usize;
+                hit = Some(WidgetInteraction::HabitIncrement(idx));
+            }
+            DesktopWidgetKind::AudioSlider if (42.0..=80.0).contains(&ly) => {
+                if (12.0..=48.0).contains(&lx) {
+                    hit = Some(WidgetInteraction::AudioToggleMute);
+                } else if lx >= 56.0 {
+                    let pct = ((lx - 58.0) / 224.0).clamp(0.0, 1.0);
+                    hit = Some(WidgetInteraction::AudioSetVolumePct(pct));
+                }
+            }
+            DesktopWidgetKind::AudioDevices if ly >= 40.0 => {
+                let row = ((ly - 42.0) / 30.0).floor() as i32;
+                if row >= 0 {
+                    let devices = &(*ptr).last_stats.audio_devices;
+                    if let Some(dev) = devices.get(row as usize) {
+                        hit = Some(WidgetInteraction::AudioSelectDevice(dev.id.clone()));
+                    }
+                }
+            }
+            DesktopWidgetKind::MicSlider if (42.0..=80.0).contains(&ly) => {
+                if (12.0..=48.0).contains(&lx) {
+                    hit = Some(WidgetInteraction::MicToggleMute);
+                } else if lx >= 56.0 {
+                    let pct = ((lx - 58.0) / 224.0).clamp(0.0, 1.0);
+                    hit = Some(WidgetInteraction::MicSetVolumePct(pct));
+                }
+            }
+            DesktopWidgetKind::BrightnessSlider if ly >= 36.0 => {
+                let pct = ((lx - 16.0) / ((*ptr).base_w - 32.0)).clamp(0.0, 1.0);
+                hit = Some(WidgetInteraction::BrightnessSetPct(pct));
+            }
+            DesktopWidgetKind::DynamicIsland => {
+                hit = Some(WidgetInteraction::IslandToggleExpand);
+            }
+            DesktopWidgetKind::VirtualDesktop if ly >= 36.0 => {
+                let count = (*ptr).last_stats.virtual_desktop_count.unwrap_or(1).max(1);
+                let gap = 10.0;
+                let pill_w = (((*ptr).base_w - 32.0 - gap * (count.saturating_sub(1) as f32))
+                    / count as f32)
+                    .clamp(28.0, 72.0);
+                if lx >= 16.0 {
+                    let idx = ((lx - 16.0) / (pill_w + gap)).floor() as i32;
+                    let idx = idx.clamp(0, count as i32 - 1) as u8;
+                    hit = Some(WidgetInteraction::VirtualDesktopSelect(idx));
+                }
+            }
+            DesktopWidgetKind::QuickActions if (36.0..=86.0).contains(&ly) => {
+                let pad = 16.0;
+                let gap = 8.0;
+                let pill_w = ((*ptr).base_w - pad * 2.0 - gap * 3.0) / 4.0;
+                if lx >= pad && lx <= (*ptr).base_w - pad {
+                    let slot = ((lx - pad) / (pill_w + gap)).floor() as i32;
+                    let local_x = (lx - pad) - slot as f32 * (pill_w + gap);
+                    if (0..4).contains(&slot) && local_x <= pill_w {
+                        hit = Some(WidgetInteraction::QuickAction(slot as u8));
+                    }
+                }
+            }
+            _ => {}
+        }
+        hit
+    }
+
     unsafe extern "system" fn overlay_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -3712,13 +4882,60 @@ pub(crate) mod platform {
     ) -> LRESULT {
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowUserData;
         match msg {
+            WM_NCHITTEST => {
+                // Locked interactive widgets/packs stay click-through everywhere EXCEPT
+                // on actual buttons, sliders, and declarative `action` hit regions.
+                if !ptr.is_null() && (*ptr).locked && kind_is_interactive((*ptr).kind) {
+                    let mut rect = RECT::default();
+                    if GetWindowRect(hwnd, &mut rect).is_ok() {
+                        let sx = ((lparam.0 & 0xFFFF) as i16) as i32 - rect.left;
+                        let sy = (((lparam.0 >> 16) & 0xFFFF) as i16) as i32 - rect.top;
+                        let s = (*ptr).scale.clamp(0.5, 2.5);
+                        let lx = sx as f32 / s;
+                        let ly = sy as f32 / s;
+                        let on_pack_action = (*ptr)
+                            .hits
+                            .iter()
+                            .any(|h| lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h);
+                        let on_native_action = resolve_native_hit(ptr, lx, ly).is_some();
+                        return if on_pack_action || on_native_action {
+                            LRESULT(HTCLIENT as isize)
+                        } else {
+                            LRESULT(HTTRANSPARENT as isize)
+                        };
+                    }
+                }
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            WM_SETCURSOR => {
+                if !ptr.is_null() && (*ptr).hovered_hit.is_some() {
+                    if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
+                        let _ = SetCursor(hand);
+                        return LRESULT(1);
+                    }
+                } else if !ptr.is_null() && kind_is_interactive((*ptr).kind) {
+                    let mut pt = POINT::default();
+                    let mut rect = RECT::default();
+                    if GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() {
+                        let s = (*ptr).scale.clamp(0.5, 2.5);
+                        let lx = (pt.x - rect.left) as f32 / s;
+                        let ly = (pt.y - rect.top) as f32 / s;
+                        if resolve_native_hit(ptr, lx, ly).is_some() {
+                            if let Ok(hand) = LoadCursorW(None, IDC_HAND) {
+                                let _ = SetCursor(hand);
+                                return LRESULT(1);
+                            }
+                        }
+                    }
+                }
+            }
             WM_LBUTTONDOWN => {
-                if !ptr.is_null() && !(*ptr).locked {
+                if !ptr.is_null() {
                     let s = (*ptr).scale.clamp(0.5, 2.5);
                     let lx = (lparam.0 & 0xFFFF) as i16 as f32 / s;
                     let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / s;
-                    // Bottom-right corner resize grip (22x22 logical area)
-                    if lx >= (*ptr).base_w - 22.0 && ly >= (*ptr).base_h - 22.0 {
+                    // Bottom-right corner resize grip (22x22 logical area, only when unlocked)
+                    if !(*ptr).locked && lx >= (*ptr).base_w - 22.0 && ly >= (*ptr).base_h - 22.0 {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
                         (*ptr).resizing = true;
@@ -3728,121 +4945,25 @@ pub(crate) mod platform {
                         let _ = SetCapture(hwnd);
                         return LRESULT(0);
                     }
-                    let mut hit: Option<WidgetInteraction> = None;
-                    match (*ptr).kind {
-                        DesktopWidgetKind::MediaPlayer => {
-                            if (*ptr).media_compact {
-                                // Compact Pill (336x74): buttons centered at cy=37, cx=246, 280, 314
-                                if (20.0..=54.0).contains(&ly) {
-                                    if (230.0..=262.0).contains(&lx) {
-                                        hit = Some(WidgetInteraction::MediaPrev);
-                                    } else if (264.0..=298.0).contains(&lx) {
-                                        hit = Some(WidgetInteraction::MediaPlayPause);
-                                    } else if (300.0..=332.0).contains(&lx) {
-                                        hit = Some(WidgetInteraction::MediaNext);
-                                    }
-                                }
-                            } else {
-                                // Expanded Card (388x152): buttons centered at cy=92, cx=140, 178, 216
-                                if (74.0..=110.0).contains(&ly) {
-                                    if (124.0..=156.0).contains(&lx) {
-                                        hit = Some(WidgetInteraction::MediaPrev);
-                                    } else if (160.0..=196.0).contains(&lx) {
-                                        hit = Some(WidgetInteraction::MediaPlayPause);
-                                    } else if (200.0..=232.0).contains(&lx) {
-                                        hit = Some(WidgetInteraction::MediaNext);
-                                    }
-                                } else if (120.0..=142.0).contains(&ly)
-                                    && (16.0..=372.0).contains(&lx)
-                                {
-                                    let pct = ((lx - 16.0) / 356.0).clamp(0.0, 1.0);
-                                    hit = Some(WidgetInteraction::MediaSeekPct(pct));
-                                }
-                            }
-                        }
-                        DesktopWidgetKind::PomodoroTimer => {
-                            if (166.0..=200.0).contains(&ly) {
-                                if (14.0..=126.0).contains(&lx) {
-                                    hit = Some(WidgetInteraction::PomodoroToggle);
-                                } else if (134.0..=246.0).contains(&lx) {
-                                    hit = Some(WidgetInteraction::PomodoroReset);
-                                }
-                            }
-                        }
-                        DesktopWidgetKind::QuickNotes
-                            if (12.0..=284.0).contains(&lx) && ly >= 40.0 =>
+                    // Interactive buttons/sliders/actions work BOTH locked and unlocked!
+                    let mut hit = resolve_native_hit(ptr, lx, ly);
+                    if hit.is_none() && !(*ptr).hits.is_empty() {
+                        if let Some((idx, h)) = (*ptr)
+                            .hits
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .find(|(_, h)| {
+                                lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h
+                            })
                         {
-                            let idx = ((ly - 40.0) / 28.0).floor() as usize;
-                            if idx < 4 {
-                                hit = Some(WidgetInteraction::TodoToggle(idx));
-                            }
+                            (*ptr).pressed_hit = Some(idx);
+                            (*ptr).hovered_hit = Some(idx);
+                            paint_hover_state(hwnd, ptr);
+                            hit = Some(WidgetInteraction::SceneAction(h.action.clone()));
+                        } else if (*ptr).locked {
+                            return LRESULT(0);
                         }
-                        DesktopWidgetKind::StocksTicker if ly >= 36.0 => {
-                            hit = Some(WidgetInteraction::StocksToggleMode);
-                        }
-                        DesktopWidgetKind::QuickSearch => {
-                            hit = Some(WidgetInteraction::QuickSearchOpen);
-                        }
-                        DesktopWidgetKind::HabitRings if ly >= 32.0 => {
-                            let idx = (((lx - 14.0) / 90.0).floor() as i32).clamp(0, 2) as usize;
-                            hit = Some(WidgetInteraction::HabitIncrement(idx));
-                        }
-                        DesktopWidgetKind::AudioSlider if (42.0..=80.0).contains(&ly) => {
-                            if (12.0..=48.0).contains(&lx) {
-                                hit = Some(WidgetInteraction::AudioToggleMute);
-                            } else if lx >= 56.0 {
-                                let pct = ((lx - 58.0) / 224.0).clamp(0.0, 1.0);
-                                hit = Some(WidgetInteraction::AudioSetVolumePct(pct));
-                            }
-                        }
-                        DesktopWidgetKind::AudioDevices if ly >= 40.0 => {
-                            let row = ((ly - 42.0) / 30.0).floor() as i32;
-                            if row >= 0 {
-                                let devices = &(*ptr).last_stats.audio_devices;
-                                if let Some(dev) = devices.get(row as usize) {
-                                    hit = Some(WidgetInteraction::AudioSelectDevice(dev.id.clone()));
-                                }
-                            }
-                        }
-                        DesktopWidgetKind::MicSlider if (42.0..=80.0).contains(&ly) => {
-                            if (12.0..=48.0).contains(&lx) {
-                                hit = Some(WidgetInteraction::MicToggleMute);
-                            } else if lx >= 56.0 {
-                                let pct = ((lx - 58.0) / 224.0).clamp(0.0, 1.0);
-                                hit = Some(WidgetInteraction::MicSetVolumePct(pct));
-                            }
-                        }
-                        DesktopWidgetKind::BrightnessSlider if ly >= 36.0 => {
-                            let pct = ((lx - 16.0) / ((*ptr).base_w - 32.0)).clamp(0.0, 1.0);
-                            hit = Some(WidgetInteraction::BrightnessSetPct(pct));
-                        }
-                        DesktopWidgetKind::DynamicIsland => {
-                            hit = Some(WidgetInteraction::IslandToggleExpand);
-                        }
-                        DesktopWidgetKind::VirtualDesktop if ly >= 36.0 => {
-                            let count = (*ptr).last_stats.virtual_desktop_count.unwrap_or(1).max(1);
-                            let gap = 10.0;
-                            let pill_w = (((*ptr).base_w - 32.0 - gap * (count.saturating_sub(1) as f32)) / count as f32)
-                                .clamp(28.0, 72.0);
-                            if lx >= 16.0 {
-                                let idx = ((lx - 16.0) / (pill_w + gap)).floor() as i32;
-                                let idx = idx.clamp(0, count as i32 - 1) as u8;
-                                hit = Some(WidgetInteraction::VirtualDesktopSelect(idx));
-                            }
-                        }
-                        DesktopWidgetKind::QuickActions if (36.0..=86.0).contains(&ly) => {
-                            let pad = 16.0;
-                            let gap = 8.0;
-                            let pill_w = ((*ptr).base_w - pad * 2.0 - gap * 3.0) / 4.0;
-                            if lx >= pad && lx <= (*ptr).base_w - pad {
-                                let slot = ((lx - pad) / (pill_w + gap)).floor() as i32;
-                                let local_x = (lx - pad) - slot as f32 * (pill_w + gap);
-                                if (0..4).contains(&slot) && local_x <= pill_w {
-                                    hit = Some(WidgetInteraction::QuickAction(slot as u8));
-                                }
-                            }
-                        }
-                        _ => {}
                     }
                     if let Some(act) = hit {
                         if let Ok(mut iq) = (*ptr).interaction_queue.lock() {
@@ -3850,42 +4971,95 @@ pub(crate) mod platform {
                         }
                         return LRESULT(0);
                     }
-                    let _ = ReleaseCapture();
-                    let _ = SendMessageW(
-                        hwnd,
-                        WM_NCLBUTTONDOWN,
-                        WPARAM(HTCAPTION as usize),
-                        LPARAM(0),
-                    );
+                    if !(*ptr).locked {
+                        let _ = ReleaseCapture();
+                        let _ = SendMessageW(
+                            hwnd,
+                            WM_NCLBUTTONDOWN,
+                            WPARAM(HTCAPTION as usize),
+                            LPARAM(0),
+                        );
+                    }
                     return LRESULT(0);
                 }
             }
             WM_MOUSEMOVE => {
-                if !ptr.is_null() && (*ptr).resizing {
-                    let mut pt = POINT::default();
-                    if GetCursorPos(&mut pt).is_ok() {
-                        let dx = (pt.x - (*ptr).resize_start_x) as f32;
-                        let dy = (pt.y - (*ptr).resize_start_y) as f32;
-                        let delta_scale =
-                            ((dx / (*ptr).base_w.max(80.0)) + (dy / (*ptr).base_h.max(80.0))) * 0.5;
-                        let next = ((((*ptr).resize_start_scale + delta_scale) * 20.0).round()
-                            / 20.0)
-                            .clamp(0.5, 2.5);
-                        if (next - (*ptr).scale).abs() >= 0.02 {
-                            (*ptr).scale = next;
-                            if let Ok(mut q) = (*ptr).resized_queue.lock() {
-                                q.push(((*ptr).kind, next));
+                if !ptr.is_null() {
+                    if (*ptr).resizing {
+                        let mut pt = POINT::default();
+                        if GetCursorPos(&mut pt).is_ok() {
+                            let dx = (pt.x - (*ptr).resize_start_x) as f32;
+                            let dy = (pt.y - (*ptr).resize_start_y) as f32;
+                            let delta_scale = ((dx / (*ptr).base_w.max(80.0))
+                                + (dy / (*ptr).base_h.max(80.0)))
+                                * 0.5;
+                            let next = ((((*ptr).resize_start_scale + delta_scale) * 20.0).round()
+                                / 20.0)
+                                .clamp(0.5, 2.5);
+                            if (next - (*ptr).scale).abs() >= 0.02 {
+                                (*ptr).scale = next;
+                                if let Ok(mut q) = (*ptr).resized_queue.lock() {
+                                    q.push(((*ptr).kind, next));
+                                }
                             }
                         }
+                        return LRESULT(0);
+                    }
+                    if !(*ptr).hits.is_empty() {
+                        if !(*ptr).tracking_leave {
+                            let mut tme = TrackMouseEventInfo {
+                                cb_size: std::mem::size_of::<TrackMouseEventInfo>() as u32,
+                                dw_flags: TME_LEAVE,
+                                hwnd_track: hwnd,
+                                dw_hover_time: 0,
+                            };
+                            if TrackMouseEvent(&mut tme) != 0 {
+                                (*ptr).tracking_leave = true;
+                            }
+                        }
+                        let s = (*ptr).scale.clamp(0.5, 2.5);
+                        let lx = (lparam.0 & 0xFFFF) as i16 as f32 / s;
+                        let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / s;
+                        let next_hover = (*ptr)
+                            .hits
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .find(|(_, h)| {
+                                lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h
+                            })
+                            .map(|(idx, _)| idx);
+                        if next_hover != (*ptr).hovered_hit {
+                            (*ptr).hovered_hit = next_hover;
+                            paint_hover_state(hwnd, ptr);
+                        }
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_MOUSELEAVE => {
+                if !ptr.is_null() {
+                    (*ptr).tracking_leave = false;
+                    if (*ptr).hovered_hit.is_some() || (*ptr).pressed_hit.is_some() {
+                        (*ptr).hovered_hit = None;
+                        (*ptr).pressed_hit = None;
+                        paint_hover_state(hwnd, ptr);
                     }
                     return LRESULT(0);
                 }
             }
             WM_LBUTTONUP => {
-                if !ptr.is_null() && (*ptr).resizing {
-                    (*ptr).resizing = false;
-                    let _ = ReleaseCapture();
-                    return LRESULT(0);
+                if !ptr.is_null() {
+                    if (*ptr).resizing {
+                        (*ptr).resizing = false;
+                        let _ = ReleaseCapture();
+                        return LRESULT(0);
+                    }
+                    if (*ptr).pressed_hit.is_some() {
+                        (*ptr).pressed_hit = None;
+                        paint_hover_state(hwnd, ptr);
+                        return LRESULT(0);
+                    }
                 }
             }
             WM_MOUSEWHEEL => {
@@ -3912,6 +5086,8 @@ pub(crate) mod platform {
                             nx = ((nx + g / 2) / g) * g;
                             ny = ((ny + g / 2) / g) * g;
                         }
+                        (*ptr).win_x = nx;
+                        (*ptr).win_y = ny;
                         if let Ok(mut queue) = (*ptr).moved_queue.lock() {
                             queue.push(((*ptr).kind, nx, ny));
                         }
@@ -3967,6 +5143,8 @@ mod platform {
         ) {
         }
 
+        pub fn set_active_wallpaper_accent(&mut self, _rgb: Option<[u8; 3]>) {}
+
         pub fn poll_interactions(&mut self) -> Vec<WidgetInteraction> {
             Vec::new()
         }
@@ -3993,10 +5171,7 @@ mod tests {
 
     #[test]
     fn render_widget_buffers_have_expected_dimensions_and_alpha() {
-        let fonts = OverlayFonts {
-            regular: None,
-            bold: None,
-        };
+        let fonts = OverlayFonts::none();
         let stats = SystemStats {
             cpu_usage_pct: 42.0,
             ram_used_gb: 8.0,
@@ -4019,7 +5194,13 @@ mod tests {
             cfg.enabled = true;
             for preset in WidgetThemePreset::ALL {
                 let buf = render_widget_buffer_themed(&cfg, &stats, &fonts, preset, false, None);
-                assert!(buf.width >= 180);
+                // Scene packs (top boxes, docks...) can be narrower than 180 px.
+                let min_w = if kind.eww_pack_id().is_some() {
+                    64
+                } else {
+                    180
+                };
+                assert!(buf.width >= min_w, "{:?} width {}", kind, buf.width);
                 assert!(buf.height >= 64);
                 assert_eq!(
                     buf.data.len(),
@@ -4039,7 +5220,9 @@ mod tests {
                             | DesktopWidgetKind::TokyoDashboard
                             | DesktopWidgetKind::AxarvaSidebar
                             | DesktopWidgetKind::AdiNordDashboard
-                    ),
+                    )
+                    // Full-scene packs are sparse layouts (gaps between cards).
+                    || kind.eww_pack_id().is_some(),
                 "expected opaque-ish center alpha for {:?}",
                 kind
             );
@@ -4048,10 +5231,7 @@ mod tests {
 
     #[test]
     fn analog_clock_renders_without_panic() {
-        let fonts = OverlayFonts {
-            regular: None,
-            bold: None,
-        };
+        let fonts = OverlayFonts::none();
         let mut cfg = DesktopWidgetConfig::new(DesktopWidgetKind::Clock);
         cfg.analog_clock = true;
         cfg.scale = 1.25;
@@ -4103,6 +5283,47 @@ mod tests {
         mgr.destroy_all();
     }
 
+    /// Prints the static RAM of every built-in scene (`cargo test -p wallpaper-windows
+    /// --lib -- scene_ram_report --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn scene_ram_report() {
+        let fonts = OverlayFonts::load_system();
+        let stats = SystemStats {
+            cpu_usage_pct: 37.0,
+            ram_pct: 62.0,
+            disk_pct: 54.0,
+            gpu_usage_pct: Some(18.0),
+            volume_pct: Some(72),
+            battery_pct: Some(85),
+            net_down_kbps: 2400.0,
+            net_up_kbps: 180.0,
+            ..Default::default()
+        };
+        let wall = [
+            r"D:\work\scenes_wallpaper.jpg",
+            r"D:\work\scenes_wallpaper.png",
+        ]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.exists())
+        .and_then(|p| image::open(p).ok())
+        .map(|w| w.resize_exact(1920, 1080, image::imageops::FilterType::Triangle));
+        println!("scene,widgets,widget_kb,backdrop_kb,total_mb");
+        for sc in wallpaper_core::scenes::builtin_scenes() {
+            let (_buf, m) =
+                render_scene_preview(&sc, (1920, 1080), &stats, &fonts, wall.as_ref(), None, 320);
+            println!(
+                "{},{},{},{},{:.1}",
+                sc.id,
+                m.widgets,
+                m.widget_bytes / 1024,
+                m.backdrop_bytes / 1024,
+                m.total_bytes() as f64 / 1048576.0
+            );
+        }
+    }
+
     #[test]
     fn dump_eww_exact_previews_when_requested() {
         if std::env::var_os("DUMP_EWW_PREVIEWS").is_none() {
@@ -4121,25 +5342,70 @@ mod tests {
         let out_dir = std::path::PathBuf::from(
             r"C:\Users\hakim\.gemini\antigravity\brain\02ba55dc-3345-47fd-8af5-f81c79f25ce4\scratch",
         );
-        for (kind, name) in [
-            (DesktopWidgetKind::TokyoSystray, "preview_tokyo_systray.png"),
-            (DesktopWidgetKind::AxarvaSliders, "preview_axarva_sliders.png"),
-            (DesktopWidgetKind::AdiArinBar, "preview_adi_arin.png"),
-            (DesktopWidgetKind::TokyoDashboard, "preview_tokyo_dashboard.png"),
-            (DesktopWidgetKind::AxarvaSidebar, "preview_axarva_sidebar.png"),
-            (DesktopWidgetKind::AdiNordDashboard, "preview_adi_nord_dashboard.png"),
-            (DesktopWidgetKind::DeskGlazeClock, "preview_deskglaze_clock.png"),
-            (DesktopWidgetKind::DeskGlazeWorkbench, "preview_deskglaze_workbench.png"),
+        for (kind, name, backdrop) in [
+            (
+                DesktopWidgetKind::TokyoSystray,
+                "preview_tokyo_systray.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::AxarvaSliders,
+                "preview_axarva_sliders.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::TokyoDashboard,
+                "preview_tokyo_dashboard.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::AxarvaSidebar,
+                "preview_axarva_sidebar.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::AdiNordDashboard,
+                "preview_adi_nord_dashboard.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::SystemMonitor,
+                "preview_studio_sysmon_acrylic.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::SystemMonitor,
+                "preview_studio_sysmon_mica.png",
+                WidgetBackdrop::Mica,
+            ),
+            (
+                DesktopWidgetKind::MediaPlayer,
+                "preview_studio_media.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::QuickActions,
+                "preview_studio_quick_actions.png",
+                WidgetBackdrop::Acrylic,
+            ),
+            (
+                DesktopWidgetKind::CircularRings,
+                "preview_studio_rings.png",
+                WidgetBackdrop::Mica,
+            ),
         ] {
             let mut cfg = DesktopWidgetConfig::new(kind);
             cfg.enabled = true;
             cfg.locked = true;
-            let buf = render_widget_buffer_themed(
+            let buf = render_widget_buffer_studio(
                 &cfg,
                 &stats,
                 &fonts,
                 WidgetThemePreset::FrostedGlass,
                 false,
+                backdrop,
+                Some([122, 162, 247]),
+                backdrop == WidgetBackdrop::Mica,
                 None,
             );
             let mut rgba = Vec::with_capacity(buf.data.len());
@@ -4149,5 +5415,130 @@ mod tests {
             let img = image::RgbaImage::from_raw(buf.width, buf.height, rgba).expect("rgba");
             img.save(out_dir.join(name)).expect("save png");
         }
+
+        // ---- Wallpaper-sampled scenes (v2): new kinds + full-scene composites.
+        let wall_path = [
+            r"D:\work\scenes_wallpaper.jpg",
+            r"D:\work\scenes_wallpaper.png",
+            r"D:\work\tokyo\TokyoNight.png",
+        ]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.exists());
+        let Some(wall) = wall_path.and_then(|p| image::open(p).ok()) else {
+            return;
+        };
+        let wall = wall.resize_exact(1920, 1080, image::imageops::FilterType::Lanczos3);
+        set_widget_backdrop(
+            BackdropStyle::Dark,
+            0x5ce7e,
+            Some(wallpaper_core::backdrop::BackdropTexture::from_image(
+                &wall,
+                wallpaper_core::backdrop::BackdropSettings::DARK,
+            )),
+        );
+        set_widget_backdrop(
+            BackdropStyle::Acrylic,
+            0x5ce7e,
+            Some(wallpaper_core::backdrop::BackdropTexture::from_image(
+                &wall,
+                wallpaper_core::backdrop::BackdropSettings::ACRYLIC,
+            )),
+        );
+        let stats = SystemStats {
+            cpu_usage_pct: 37.0,
+            ram_pct: 62.0,
+            disk_pct: 54.0,
+            gpu_usage_pct: Some(18.0),
+            volume_pct: Some(72),
+            battery_pct: Some(85),
+            net_down_kbps: 2400.0,
+            net_up_kbps: 180.0,
+            ..Default::default()
+        };
+        let pack_kinds = [
+            DesktopWidgetKind::TokyoRail,
+            DesktopWidgetKind::TokyoTopBox,
+            DesktopWidgetKind::AxarvaTopBar,
+            DesktopWidgetKind::AxarvaCenter,
+            DesktopWidgetKind::AxarvaDock,
+            DesktopWidgetKind::StudioGlass,
+            DesktopWidgetKind::NoctaliaBar,
+            DesktopWidgetKind::MaterialDash,
+            DesktopWidgetKind::AtriumGlass,
+            DesktopWidgetKind::YasbIslands,
+        ];
+        let album_art: Option<(u32, u32, Vec<u8>)> = None;
+        for kind in pack_kinds {
+            let mut cfg = DesktopWidgetConfig::new(kind);
+            cfg.enabled = true;
+            cfg.locked = true;
+            cfg.x = 0;
+            cfg.y = 0;
+            let (buf, _hits) = render_widget_pack_assets(&cfg, &stats, &fonts, album_art.as_ref());
+            save_bgra(
+                &buf,
+                &out_dir.join(format!("preview_scene_{}.png", kind.id())),
+            );
+        }
+        for scene in wallpaper_core::scenes::builtin_scenes() {
+            let (w, h) = (1920u32, 1080u32);
+            let mut canvas = PixelBuffer::new(w, h);
+            let src = wall.to_rgba8();
+            for (i, px) in src.pixels().enumerate() {
+                let x = (i as u32 % w) as i32;
+                let y = (i as u32 / w) as i32;
+                canvas.blend_pixel(x, y, px[0], px[1], px[2], 255);
+            }
+            for p in wallpaper_core::scenes::resolve_scene(&scene, w, h) {
+                let mut cfg = DesktopWidgetConfig::new(p.kind);
+                cfg.enabled = true;
+                cfg.locked = true;
+                cfg.x = p.x;
+                cfg.y = p.y;
+                cfg.scale = p.scale;
+                let buf = if p.kind.eww_pack_id().is_some() {
+                    render_widget_pack_assets(&cfg, &stats, &fonts, album_art.as_ref()).0
+                } else {
+                    render_widget_buffer_studio(
+                        &cfg,
+                        &stats,
+                        &fonts,
+                        scene.preset,
+                        scene.light_mode,
+                        scene.backdrop,
+                        None,
+                        false,
+                        album_art.as_ref(),
+                    )
+                };
+                for sy in 0..buf.height as i32 {
+                    for sx in 0..buf.width as i32 {
+                        let s_idx = ((sy as usize) * buf.width as usize + sx as usize) * 4;
+                        let b = buf.data[s_idx];
+                        let g = buf.data[s_idx + 1];
+                        let r = buf.data[s_idx + 2];
+                        let a = buf.data[s_idx + 3];
+                        if a == 0 {
+                            continue;
+                        }
+                        canvas.blend_pixel(p.x + sx, p.y + sy, r, g, b, a);
+                    }
+                }
+            }
+            save_bgra(
+                &canvas,
+                &out_dir.join(format!("scene_full_{}.png", scene.id)),
+            );
+        }
+    }
+
+    fn save_bgra(buf: &PixelBuffer, path: &std::path::Path) {
+        let mut rgba = Vec::with_capacity(buf.data.len());
+        for px in buf.data.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        let img = image::RgbaImage::from_raw(buf.width, buf.height, rgba).expect("rgba");
+        img.save(path).expect("save png");
     }
 }

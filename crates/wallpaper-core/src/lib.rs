@@ -2,12 +2,16 @@
 
 pub mod adaptive;
 pub mod automation;
+/// Blurred wallpaper-region backdrops for frosted cards.
+pub mod backdrop;
+pub mod brand_icons;
 pub mod diagnostics;
 pub mod eww_layout;
 pub mod filter;
 pub mod health;
 pub mod i18n;
 pub mod icon_packs;
+pub mod icons;
 pub mod import_preview;
 pub mod layout_profiles;
 pub mod library;
@@ -19,14 +23,19 @@ pub mod registration;
 pub mod runtime;
 pub mod scene_creator;
 pub mod scene_pkg;
+/// Multi-zone full-monitor widget scene presets.
+pub mod scenes;
 pub mod setup_export;
 pub mod storage_cleanup;
 pub mod supervisor;
 pub mod telemetry;
+pub mod typography;
 pub mod updater;
+pub mod user_assets;
 pub mod wallpaper_pack;
 pub mod widget_packs;
 pub mod widgets;
+pub mod windhawk;
 pub mod workshop;
 pub mod zip_wallpaper;
 
@@ -98,8 +107,8 @@ pub use widget_packs::{
 pub use widgets::{
     default_mac_dock_items, ensure_widget_file, get_builtin_widgets, AppGroupWidgetConfig,
     AppShortcutEntry, DesktopWidgetConfig, DesktopWidgetKind, InteractiveWidget, MacDockConfig,
-    MacDockPosition, MacTopBarConfig, TodoItem, WidgetOverlaySettings, WidgetRenderEngine,
-    WidgetThemePreset,
+    MacDockPosition, MacTopBarConfig, TodoItem, WidgetBackdrop, WidgetOverlaySettings,
+    WidgetRenderEngine, WidgetThemePreset,
 };
 pub use workshop::{
     detect_steam_and_wallpaper_engine, fetch_steam_workshop_items, find_steam_installations,
@@ -295,8 +304,8 @@ pub fn resolve_effective_scale_mode(
         }
     } else {
         // Fallback when media dimensions are not yet known:
-        // rotating 90°/270° on a landscape monitor is typically portrait-on-landscape -> Fit;
-        // rotating 90°/270° on a vertical monitor is typically landscape-turned-vertical -> Fill.
+        // rotating 90Â°/270Â° on a landscape monitor is typically portrait-on-landscape -> Fit;
+        // rotating 90Â°/270Â° on a vertical monitor is typically landscape-turned-vertical -> Fill.
         let is_transposed = matches!(rotation_deg % 360, 90 | 270);
         if is_transposed && mon_w > mon_h {
             WallpaperScaleMode::Fit
@@ -553,19 +562,19 @@ impl ScheduleTimeSlot {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::AllDay => "🔄 All-Day (Continuous)",
-            Self::Daytime => "🌅 Daytime (08:00 - 18:00)",
-            Self::Sunset => "🌇 Sunset / Evening (18:00 - 22:00)",
-            Self::Nighttime => "🌙 Night / OLED Dark (22:00 - 08:00)",
+            Self::AllDay => "ðŸ”„ All-Day (Continuous)",
+            Self::Daytime => "ðŸŒ… Daytime (08:00 - 18:00)",
+            Self::Sunset => "ðŸŒ‡ Sunset / Evening (18:00 - 22:00)",
+            Self::Nighttime => "ðŸŒ™ Night / OLED Dark (22:00 - 08:00)",
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
             Self::AllDay => "All-Day",
-            Self::Daytime => "🌅 Daytime",
-            Self::Sunset => "🌇 Sunset",
-            Self::Nighttime => "🌙 Night",
+            Self::Daytime => "ðŸŒ… Daytime",
+            Self::Sunset => "ðŸŒ‡ Sunset",
+            Self::Nighttime => "ðŸŒ™ Night",
         }
     }
 
@@ -728,7 +737,7 @@ impl Wallpaper {
         self.effective_orientation() == WallpaperOrientation::Horizontal
     }
 
-    /// Computes the rotation angle (0° or 90°) needed to make this wallpaper
+    /// Computes the rotation angle (0Â° or 90Â°) needed to make this wallpaper
     /// match the requested orientation (`want_vertical`), accounting for its
     /// native dimensions so already-vertical media is not rotated sideways.
     pub fn rotation_for_target_orientation(&self, want_vertical: bool) -> u32 {
@@ -1483,23 +1492,23 @@ mod tests {
         assert!(wp.is_effective_horizontal());
         assert!(!wp.is_effective_vertical());
 
-        // Rotate 90° -> becomes effective vertical
+        // Rotate 90Â° -> becomes effective vertical
         wp.config.video_rotation = Some(90);
         assert_eq!(wp.effective_orientation(), WallpaperOrientation::Vertical);
         assert!(wp.is_effective_vertical());
         assert!(!wp.is_effective_horizontal());
 
-        // Rotate 180° -> remains effective horizontal
+        // Rotate 180Â° -> remains effective horizontal
         wp.config.video_rotation = Some(180);
         assert_eq!(wp.effective_orientation(), WallpaperOrientation::Horizontal);
         assert!(wp.is_effective_horizontal());
 
-        // Rotate 270° -> becomes effective vertical
+        // Rotate 270Â° -> becomes effective vertical
         wp.config.video_rotation = Some(270);
         assert_eq!(wp.effective_orientation(), WallpaperOrientation::Vertical);
         assert!(wp.is_effective_vertical());
 
-        // Reset to 0° -> back to horizontal
+        // Reset to 0Â° -> back to horizontal
         wp.config.video_rotation = Some(0);
         assert_eq!(wp.effective_orientation(), WallpaperOrientation::Horizontal);
         assert!(wp.is_effective_horizontal());
@@ -1542,7 +1551,7 @@ mod tests {
 
     #[test]
     fn auto_fit_resolves_sharp_mode_for_rotated_and_vertical_wallpapers() {
-        // Landscape 16:9 rotated 90° -> vertical 9:16 on landscape 16:9 monitor => Fit (no 3.16x zoom blur)
+        // Landscape 16:9 rotated 90Â° -> vertical 9:16 on landscape 16:9 monitor => Fit (no 3.16x zoom blur)
         assert_eq!(
             resolve_effective_scale_mode(
                 WallpaperScaleMode::AutoFit,
@@ -1552,7 +1561,7 @@ mod tests {
             ),
             WallpaperScaleMode::Fit
         );
-        // Landscape 16:9 rotated 90° -> vertical 9:16 on vertical 9:16 monitor => Fill (1:1 sharp)
+        // Landscape 16:9 rotated 90Â° -> vertical 9:16 on vertical 9:16 monitor => Fill (1:1 sharp)
         assert_eq!(
             resolve_effective_scale_mode(
                 WallpaperScaleMode::AutoFit,
@@ -1592,12 +1601,12 @@ mod tests {
             ),
             WallpaperScaleMode::Fill
         );
-        // Unknown media dimensions + 90° rotation on landscape monitor => Fit
+        // Unknown media dimensions + 90Â° rotation on landscape monitor => Fit
         assert_eq!(
             resolve_effective_scale_mode(WallpaperScaleMode::AutoFit, None, 90, (1920, 1080)),
             WallpaperScaleMode::Fit
         );
-        // Unknown media dimensions + 90° rotation on vertical monitor => Fill
+        // Unknown media dimensions + 90Â° rotation on vertical monitor => Fill
         assert_eq!(
             resolve_effective_scale_mode(WallpaperScaleMode::AutoFit, None, 90, (1080, 1920)),
             WallpaperScaleMode::Fill

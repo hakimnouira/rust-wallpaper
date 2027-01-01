@@ -14,6 +14,8 @@ thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 image.workspace = true
+resvg.workspace = true
+tiny-skia.workspace = true
 wallpaper-core = { path = "../wallpaper-core" }
 
 [target.'cfg(windows)'.dependencies]

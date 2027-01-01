@@ -32,6 +32,7 @@ pub(crate) mod ipc_commands;
 mod ipc_security;
 pub mod metadata;
 pub mod pipeline;
+mod scene_actions;
 #[cfg(windows)]
 pub mod web_api;
 
@@ -433,6 +434,10 @@ pub fn run_daemon_with_options(
         let mut last_viz_tick = Instant::now();
         let mut last_reconcile = Instant::now();
         let mut last_rotation = Instant::now();
+        // Last wallpaper whose blurred backdrop was published to widget scenes.
+        let mut last_backdrop_id: Option<String> = None;
+        let mut backdrop_source_cache: Option<(String, Option<wallpaper_core::Wallpaper>)> = None;
+        let mut last_backdrop_tick = Instant::now() - Duration::from_secs(10);
         let mut active_benchmark: Option<ipc_commands::ActiveBenchmark> = None;
         let mut automation_engine = wallpaper_core::AutomationEngine::new();
         let mut last_automation_tick = Instant::now();
@@ -553,6 +558,49 @@ pub fn run_daemon_with_options(
                 let mut cfg_dirty = false;
                 for act in interactions {
                     match act {
+                        wallpaper_windows::widget_overlay::WidgetInteraction::SceneAction(action) => {
+                            // The action handler must not borrow the daemon state
+                            // mutably, so `next_wallpaper` only records its pick here
+                            // and the apply happens right after.
+                            let is_next = action.trim().eq_ignore_ascii_case("next_wallpaper");
+                            let pick = is_next.then_some(()).and_then(|_| {
+                                library.list().ok().and_then(|items| {
+                                    let ready: Vec<_> =
+                                        items.into_iter().filter(|w| w.metadata.is_ready()).collect();
+                                    if ready.is_empty() {
+                                        return None;
+                                    }
+                                    let seed = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.subsec_nanos() as usize)
+                                        .unwrap_or(0);
+                                    Some(ready[seed % ready.len()].id)
+                                })
+                            });
+                                                        scene_actions::execute_scene_action(
+                                &action,
+                                scene_actions::SceneActionCtx {
+                                    media: &media_monitor,
+                                    next_wallpaper: pick
+                                        .is_some()
+                                        .then(|| Box::new(|| {}) as Box<dyn FnOnce()>),
+                                },
+                            );
+                            if let Some(id) = pick {
+                                if let Err((code, msg)) = ipc_commands::apply_wallpaper_by_id(
+                                    id,
+                                    None,
+                                    &library,
+                                    &mut runtime,
+                                    &mut manager,
+                                    &known_monitors,
+                                    Instant::now(),
+                                    &mut active_benchmark,
+                                ) {
+                                    tracing::warn!(?code, %msg, "next_wallpaper scene action failed");
+                                }
+                            }
+                        }
                         wallpaper_windows::widget_overlay::WidgetInteraction::MediaPrev => {
                             media_monitor.send_command("prev");
                         }
@@ -1312,6 +1360,20 @@ pub fn run_daemon_with_options(
                 );
             }
 
+            // Feed the live wallpaper to the frosted cards of the desktop scenes.
+            // Only runs when a backdrop-capable scene is enabled and only does
+            // real work when the active wallpaper changed (thumbnail, blurred once).
+            if last_backdrop_tick.elapsed() >= Duration::from_secs(2) {
+                last_backdrop_tick = Instant::now();
+                refresh_scene_backdrop(
+                    &library,
+                    &runtime,
+                    &widgets_config,
+                    &mut last_backdrop_id,
+                    &mut backdrop_source_cache,
+                );
+            }
+
             // Flexible automation rules (5s cadence with per-rule cooldowns)
             if !daemon_cache.automation_rules.is_empty()
                 && now.saturating_duration_since(last_automation_tick) >= Duration::from_secs(5)
@@ -1557,9 +1619,7 @@ pub fn run_daemon_with_options(
                         }
                     }
                     if want_mic {
-                        if let Ok((pct, muted)) =
-                            wallpaper_windows::get_default_volume_for(false)
-                        {
+                        if let Ok((pct, muted)) = wallpaper_windows::get_default_volume_for(false) {
                             stats.mic_volume_pct = Some(pct);
                             stats.mic_muted = Some(muted);
                         }
@@ -2410,5 +2470,108 @@ pub(crate) mod desktop_recovery {
 
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// Publishes the blurred backdrop of the currently playing wallpaper to the
+/// desktop scene widgets. Cheap when nothing changed: it only lists the
+/// (cached) library and compares ids.
+#[allow(clippy::too_many_arguments)]
+fn refresh_scene_backdrop(
+    library: &wallpaper_core::WallpaperLibrary,
+    runtime: &RuntimeSupervisor,
+    widgets: &wallpaper_core::WidgetOverlaySettings,
+    last_id: &mut Option<String>,
+    source_cache: &mut Option<(String, Option<wallpaper_core::Wallpaper>)>,
+) {
+    use wallpaper_windows::widget_overlay::BackdropStyle;
+
+    let wanted: Vec<BackdropStyle> = wallpaper_core::widgets::DesktopWidgetKind::ALL
+        .iter()
+        .filter(|k| widgets.get(**k).is_some_and(|c| c.enabled))
+        .filter_map(|k| wallpaper_windows::widget_overlay::backdrop_style_for(*k))
+        .collect();
+    if wanted.is_empty() {
+        if last_id.take().is_some() {
+            for style in [BackdropStyle::Dark, BackdropStyle::Acrylic] {
+                wallpaper_windows::widget_overlay::set_widget_backdrop(style, 0, None);
+            }
+        }
+        return;
+    }
+
+    // Cheap: the registry already knows the desired video per monitor.
+    let source = runtime
+        .lifecycle
+        .registry()
+        .assigned_video_paths()
+        .into_iter()
+        .next()
+        .map(|p| p.to_string_lossy().to_string());
+    // Library lookups hit the DB, so only resolve when the source changed.
+    if source_cache
+        .as_ref()
+        .map(|(src, _)| Some(src) != source.as_ref())
+        .unwrap_or(true)
+    {
+        let resolved = source.as_deref().and_then(|src| {
+            library
+                .list()
+                .ok()?
+                .into_iter()
+                .find(|w| w.metadata.source.eq_ignore_ascii_case(src))
+        });
+        *source_cache = Some((source.clone().unwrap_or_default(), resolved));
+    }
+    let current = source_cache.as_ref().and_then(|(_, w)| w.clone());
+    let key_id = current.as_ref().map(|w| w.id.to_string());
+    if key_id == *last_id && current.is_some() {
+        return;
+    }
+    *last_id = key_id.clone();
+    let Some(wp) = current else {
+        for style in wanted {
+            wallpaper_windows::widget_overlay::set_widget_backdrop(style, 0, None);
+        }
+        return;
+    };
+    // Prefer the library thumbnail (small, instant); fall back to the source
+    // file only when it is a still image.
+    let thumb = wp
+        .metadata
+        .thumbnail_path
+        .as_ref()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.exists());
+    let is_still = {
+        let ext = std::path::Path::new(&wp.metadata.source)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+        )
+    };
+    let img_path =
+        thumb.or_else(|| is_still.then(|| std::path::PathBuf::from(&wp.metadata.source)));
+    let image = img_path.and_then(|p| image::open(p).ok());
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{Hash, Hasher};
+    wp.id.to_string().hash(&mut key);
+    wp.metadata.source_mtime.hash(&mut key);
+    let key = key.finish();
+    for style in wanted {
+        let tex = image.as_ref().map(|img| {
+            wallpaper_core::backdrop::BackdropTexture::from_image(
+                img,
+                match style {
+                    BackdropStyle::Dark => wallpaper_core::backdrop::BackdropSettings::DARK,
+                    BackdropStyle::Acrylic => wallpaper_core::backdrop::BackdropSettings::ACRYLIC,
+                },
+            )
+        });
+        wallpaper_windows::widget_overlay::set_widget_backdrop(style, key, tex);
     }
 }

@@ -28,6 +28,31 @@ impl WidgetRenderEngine {
     }
 }
 
+/// Window material backdrop style for studio-grade floating desktop widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetBackdrop {
+    /// Clean translucent card fill (classic layered overlay).
+    Off,
+    /// Frosted Acrylic glass material with specular rim and subtle grain.
+    #[default]
+    Acrylic,
+    /// Windows 11 Mica-inspired wallpaper-tinted material surface.
+    Mica,
+}
+
+impl WidgetBackdrop {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Acrylic, Self::Mica];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Acrylic => "Acrylic",
+            Self::Mica => "Mica",
+        }
+    }
+}
+
 /// Visual design preset applied to all floating desktop widgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,10 +165,20 @@ pub enum DesktopWidgetKind {
     AdiNordDashboard,
     DeskGlazeClock,
     DeskGlazeWorkbench,
+    TokyoRail,
+    TokyoTopBox,
+    AxarvaTopBar,
+    AxarvaCenter,
+    AxarvaDock,
+    StudioGlass,
+    NoctaliaBar,
+    MaterialDash,
+    AtriumGlass,
+    YasbIslands,
 }
 
 impl DesktopWidgetKind {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 47] = [
         Self::Clock,
         Self::SystemMonitor,
         Self::Weather,
@@ -181,6 +216,16 @@ impl DesktopWidgetKind {
         Self::AdiNordDashboard,
         Self::DeskGlazeClock,
         Self::DeskGlazeWorkbench,
+        Self::TokyoRail,
+        Self::TokyoTopBox,
+        Self::AxarvaTopBar,
+        Self::AxarvaCenter,
+        Self::AxarvaDock,
+        Self::StudioGlass,
+        Self::NoctaliaBar,
+        Self::MaterialDash,
+        Self::AtriumGlass,
+        Self::YasbIslands,
     ];
 
     pub fn id(self) -> &'static str {
@@ -222,6 +267,16 @@ impl DesktopWidgetKind {
             Self::AdiNordDashboard => "adi_nord_dashboard",
             Self::DeskGlazeClock => "deskglaze_clock",
             Self::DeskGlazeWorkbench => "deskglaze_workbench",
+            Self::TokyoRail => "tokyo_rail",
+            Self::TokyoTopBox => "tokyo_topbox",
+            Self::AxarvaTopBar => "axarva_topbar",
+            Self::AxarvaCenter => "axarva_center",
+            Self::AxarvaDock => "axarva_dock",
+            Self::StudioGlass => "studio_glass",
+            Self::NoctaliaBar => "noctalia_bar",
+            Self::MaterialDash => "material_dash",
+            Self::AtriumGlass => "atrium_glass",
+            Self::YasbIslands => "yasb_islands",
         }
     }
 
@@ -264,6 +319,16 @@ impl DesktopWidgetKind {
             Self::AdiNordDashboard => "Full Nord Dashboard (adi1090x/widgets)",
             Self::DeskGlazeClock => "DeskGlaze Glass Clock (deskglaze)",
             Self::DeskGlazeWorkbench => "DeskGlaze Workbench (deskglaze)",
+            Self::TokyoRail => "Tokyo App Rail (raexera/tokyo)",
+            Self::TokyoTopBox => "Tokyo Terminal Box (raexera/tokyo)",
+            Self::AxarvaTopBar => "Axarva Top Bar & Toast (Axarva/dotfiles-2.0)",
+            Self::AxarvaCenter => "Axarva Center Info & Visualizer (Axarva/dotfiles-2.0)",
+            Self::AxarvaDock => "Axarva Dock (Axarva/dotfiles-2.0)",
+            Self::StudioGlass => "Studio Glass Windows 11 Panel",
+            Self::NoctaliaBar => "Noctalia Capsule Bar (noctalia-dev/noctalia)",
+            Self::MaterialDash => "Material You Dashboard (Caelestia-inspired)",
+            Self::AtriumGlass => "Atrium Glass Dashboard (wynter-yaxley/atrium-desktop)",
+            Self::YasbIslands => "Yasb Islands Bar (amnweb/yasb)",
         }
     }
 
@@ -306,7 +371,40 @@ impl DesktopWidgetKind {
             Self::AdiNordDashboard => (120, 140),
             Self::DeskGlazeClock => (60, 90),
             Self::DeskGlazeWorkbench => (300, 90),
+            Self::TokyoRail => (20, 220),
+            Self::TokyoTopBox => (100, 40),
+            Self::AxarvaTopBar => (0, 0),
+            Self::AxarvaCenter => (420, 220),
+            Self::AxarvaDock => (640, 940),
+            Self::StudioGlass => (440, 380),
+            Self::NoctaliaBar => (24, 12),
+            Self::MaterialDash => (400, 620),
+            Self::AtriumGlass => (324, 216),
+            Self::YasbIslands => (24, 12),
         }
+    }
+
+    /// Returns the `eww_*` pack id this kind renders with, if it is a declarative pack.
+    pub fn eww_pack_id(self) -> Option<&'static str> {
+        matches!(
+            self,
+            Self::TokyoDashboard
+                | Self::TokyoRail
+                | Self::TokyoTopBox
+                | Self::AxarvaSidebar
+                | Self::AxarvaTopBar
+                | Self::AxarvaCenter
+                | Self::AxarvaDock
+                | Self::AdiNordDashboard
+                | Self::DeskGlazeClock
+                | Self::DeskGlazeWorkbench
+                | Self::StudioGlass
+                | Self::NoctaliaBar
+                | Self::MaterialDash
+                | Self::AtriumGlass
+                | Self::YasbIslands
+        )
+        .then(|| self.id())
     }
 }
 
@@ -314,7 +412,11 @@ fn default_habit_values() -> [u8; 3] {
     [40, 65, 20]
 }
 fn default_habit_labels() -> [String; 3] {
-    ["Water".to_string(), "Moves".to_string(), "Focus".to_string()]
+    [
+        "Water".to_string(),
+        "Moves".to_string(),
+        "Focus".to_string(),
+    ]
 }
 fn default_graph_metric() -> String {
     "cpu".to_string()
@@ -1036,6 +1138,12 @@ pub struct WidgetOverlaySettings {
     /// Widget rendering backend (`RustNative` = ultra-low RAM, `HtmlCss` = real HTML5/CSS3).
     #[serde(default)]
     pub render_engine: WidgetRenderEngine,
+    /// Glass/material backdrop mode (`Off`, `Acrylic`, or `Mica`).
+    #[serde(default)]
+    pub backdrop: WidgetBackdrop,
+    /// Automatically derive widget accents and Mica tint from the active wallpaper palette.
+    #[serde(default)]
+    pub auto_theme_from_wallpaper: bool,
 }
 
 impl Default for WidgetOverlaySettings {
@@ -1054,6 +1162,8 @@ impl Default for WidgetOverlaySettings {
             mac_dock: MacDockConfig::default(),
             mac_top_bar: MacTopBarConfig::default(),
             render_engine: WidgetRenderEngine::RustNative,
+            backdrop: WidgetBackdrop::Acrylic,
+            auto_theme_from_wallpaper: false,
         }
     }
 }
@@ -1860,7 +1970,9 @@ mod tests {
         let mut settings = WidgetOverlaySettings::default();
         settings.widgets.clear();
         // Simulate a legacy config that only knew about the original clock widget.
-        settings.widgets.push(DesktopWidgetConfig::new(DesktopWidgetKind::Clock));
+        settings
+            .widgets
+            .push(DesktopWidgetConfig::new(DesktopWidgetKind::Clock));
         settings.ensure_all_kinds();
         assert_eq!(settings.widgets.len(), DesktopWidgetKind::ALL.len());
 

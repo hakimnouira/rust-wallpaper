@@ -363,6 +363,16 @@ pub struct MonitorInfo {
     pub width: u32,
     pub height: u32,
     pub is_primary: bool,
+    /// Work area (monitor minus taskbar/docked bars) in virtual-desktop px.
+    /// Zero sizes mean "unknown" - fall back to the full monitor rect.
+    #[serde(default)]
+    pub work_x: i32,
+    #[serde(default)]
+    pub work_y: i32,
+    #[serde(default)]
+    pub work_width: u32,
+    #[serde(default)]
+    pub work_height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

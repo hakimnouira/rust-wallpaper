@@ -438,12 +438,8 @@ fn extract_zip_safe(
         }
 
         let dest = dest_dir.join(&effective_rel);
-        let written = stream_zip_entry_to_disk(
-            &mut file,
-            entry,
-            &dest,
-            remaining.min(MAX_ENTRY_BYTES),
-        )?;
+        let written =
+            stream_zip_entry_to_disk(&mut file, entry, &dest, remaining.min(MAX_ENTRY_BYTES))?;
         files_count += 1;
         total_bytes = total_bytes.saturating_add(written);
     }
@@ -567,11 +563,19 @@ fn parse_zpack_manifest(path: &Path) -> Option<ZpackManifest> {
     serde_json::from_slice::<ZpackManifest>(&bytes).ok()
 }
 
-fn clean_pack_name(archive_path: &Path, title_hint: Option<&str>, manifest_name: Option<String>) -> String {
+fn clean_pack_name(
+    archive_path: &Path,
+    title_hint: Option<&str>,
+    manifest_name: Option<String>,
+) -> String {
     if let Some(t) = title_hint.map(str::trim).filter(|s| !s.is_empty()) {
         return t.to_string();
     }
-    if let Some(m) = manifest_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(m) = manifest_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return m.to_string();
     }
     let stem = archive_path
@@ -823,9 +827,11 @@ pub(crate) fn list_imported_widget_packs_in_dir(root_base: &Path) -> Vec<Importe
         }
     }
     packs.sort_by(|a, b| {
-        b.imported_at
-            .cmp(&a.imported_at)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        b.imported_at.cmp(&a.imported_at).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
     packs
 }
@@ -835,21 +841,18 @@ pub fn delete_imported_widget_pack(id: &str) -> Result<(), String> {
     delete_imported_widget_pack_in_dir(&imported_widgets_dir(), id)
 }
 
-pub(crate) fn delete_imported_widget_pack_in_dir(
-    root_base: &Path,
-    id: &str,
-) -> Result<(), String> {
+pub(crate) fn delete_imported_widget_pack_in_dir(root_base: &Path, id: &str) -> Result<(), String> {
     if !is_valid_pack_id(id) {
         return Err(format!("Invalid widget pack id: {id}"));
     }
     let dir = root_base.join(id);
-    let meta = fs::symlink_metadata(&dir)
-        .map_err(|_| format!("Imported widget pack not found: {id}"))?;
+    let meta =
+        fs::symlink_metadata(&dir).map_err(|_| format!("Imported widget pack not found: {id}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(format!("Invalid widget pack directory: {id}"));
     }
-    let canon_root = fs::canonicalize(root_base)
-        .map_err(|e| format!("Failed to resolve widgets root: {e}"))?;
+    let canon_root =
+        fs::canonicalize(root_base).map_err(|e| format!("Failed to resolve widgets root: {e}"))?;
     let canon_dir = fs::canonicalize(&dir)
         .map_err(|e| format!("Failed to resolve widget pack directory: {e}"))?;
     if !canon_dir.starts_with(&canon_root) || canon_dir == canon_root {
@@ -867,11 +870,8 @@ mod tests {
     use flate2::Compression;
 
     fn temp_test_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "rw_widget_packs_test_{}_{}",
-            label,
-            Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rw_widget_packs_test_{}_{}", label, Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1075,9 +1075,8 @@ mod tests {
         ]);
         fs::write(&archive, bytes).unwrap();
 
-        let pack =
-            import_widget_pack_archive_in_dir(&store, &archive, Some("Custom Clock"), None)
-                .unwrap();
+        let pack = import_widget_pack_archive_in_dir(&store, &archive, Some("Custom Clock"), None)
+            .unwrap();
 
         assert_eq!(pack.kind, WidgetPackKind::HtmlBundle);
         assert_eq!(pack.name, "Custom Clock");
@@ -1152,20 +1151,32 @@ mod tests {
     fn rejects_excessive_entries_and_bytes() {
         let temp = temp_test_dir("limits");
         let archive_many = temp.join("many.zip");
-        let names: Vec<String> = (0..(MAX_ENTRIES + 1)).map(|i| format!("f{i}.txt")).collect();
+        let names: Vec<String> = (0..(MAX_ENTRIES + 1))
+            .map(|i| format!("f{i}.txt"))
+            .collect();
         let entries: Vec<(&str, &[u8], bool)> = names
             .iter()
             .map(|n| (n.as_str(), b"x".as_slice(), false))
             .collect();
         fs::write(&archive_many, build_test_zip(&entries)).unwrap();
 
-        let err = extract_zip_safe(&archive_many, &temp.join("out1"), MAX_ENTRIES, MAX_TOTAL_BYTES, false);
+        let err = extract_zip_safe(
+            &archive_many,
+            &temp.join("out1"),
+            MAX_ENTRIES,
+            MAX_TOTAL_BYTES,
+            false,
+        );
         assert!(err.is_err());
 
         // Deflate bomb test with tight max_total_bytes cap
         let archive_big = temp.join("big.zip");
         let payload = vec![b'A'; 4096];
-        fs::write(&archive_big, build_test_zip(&[("index.html", &payload, true)])).unwrap();
+        fs::write(
+            &archive_big,
+            build_test_zip(&[("index.html", &payload, true)]),
+        )
+        .unwrap();
         let err = extract_zip_safe(&archive_big, &temp.join("out2"), MAX_ENTRIES, 512, false);
         assert!(err.is_err());
 
@@ -1178,7 +1189,11 @@ mod tests {
         let store = temp.join("store");
 
         let zip_a = temp.join("alpha.zip");
-        fs::write(&zip_a, build_test_zip(&[("index.html", b"<h1>A</h1>", false)])).unwrap();
+        fs::write(
+            &zip_a,
+            build_test_zip(&[("index.html", b"<h1>A</h1>", false)]),
+        )
+        .unwrap();
         let zip_b = temp.join("beta.rmskin");
         fs::write(
             &zip_b,

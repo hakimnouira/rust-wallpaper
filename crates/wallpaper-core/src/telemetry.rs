@@ -94,7 +94,11 @@ pub struct AudioDeviceSnapshot {
 /// Formats a byte count for drive capacity displays using either SI (GB = 1e9) or
 /// IEC (GiB = 2^30) units, matching `df -H` vs `df -h` conventions.
 pub fn format_capacity_bytes(bytes: u64, si: bool) -> String {
-    let (divisor, suffix) = if si { (1_000_000_000.0, "GB") } else { (1_073_741_824.0, "GiB") };
+    let (divisor, suffix) = if si {
+        (1_000_000_000.0, "GB")
+    } else {
+        (1_073_741_824.0, "GiB")
+    };
     let value = bytes as f64 / divisor;
     if value >= 100.0 {
         format!("{value:.0} {suffix}")

@@ -783,6 +783,7 @@ mod tests {
                     width: 1920,
                     height: 1080,
                     is_primary: true,
+                    work: (0, 0, 0, 0),
                 },
                 MonitorInfo {
                     device_name: "\\\\.\\DISPLAY2".to_string(),
@@ -791,6 +792,7 @@ mod tests {
                     width: 1920,
                     height: 1080,
                     is_primary: false,
+                    work: (0, 0, 0, 0),
                 },
             ];
             manager.set_test_monitors(Some(test_monitors));
@@ -1191,6 +1193,7 @@ mod tests {
             width: 1920,
             height: 1080,
             is_primary: true,
+            work: (0, 0, 0, 0),
         };
         let m2 = MonitorInfo {
             device_name: "\\\\.\\TEST_DISP_2".to_string(),
@@ -1199,6 +1202,7 @@ mod tests {
             width: 1920,
             height: 1080,
             is_primary: false,
+            work: (0, 0, 0, 0),
         };
 
         manager.set_test_monitors(Some(vec![m1.clone(), m2.clone()]));

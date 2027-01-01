@@ -135,9 +135,7 @@ mod imp {
             key_input(VK_CONTROL, true),
             key_input(VK_LWIN, true),
         ];
-        let sent = unsafe {
-            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize
-        };
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) as usize };
         sent == inputs.len()
     }
 

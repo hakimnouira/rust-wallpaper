@@ -102,6 +102,7 @@ impl BrightnessPoller {
 
 #[cfg(windows)]
 mod imp {
+    use windows::core::w;
     use windows::core::{BSTR, GUID, VARIANT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -111,7 +112,6 @@ mod imp {
         IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
         WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_INFINITE,
     };
-    use windows::core::w;
 
     /// `CLSID_WbemLocator` — the windows crate does not expose this coclass constant.
     const CLSID_WBEM_LOCATOR: GUID = GUID::from_u128(0x4590f811_1d3a_11d0_891f_00aa004b2e24);

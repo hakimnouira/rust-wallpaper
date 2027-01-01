@@ -13,7 +13,7 @@
 
 <br/>
 
-**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` / `Progman` hooks—including full **Windows 11 24H2/25H2 Raised Desktop** support—and applies static images natively via Windows `IDesktopWallpaper` (`0 MB` daemon RAM, `0%` GPU). It delivers butter-smooth 60+ FPS video playback with minimal RAM (`11.96 MB` daemon / `39.12 MB` `--tray` UI), a lean **8-tab control panel** (`Overview`, `Library`, `Browse`, `Monitors`, `Widgets`, `Extension`, `Appearance`, `Settings`), **37 native pure-Rust desktop widgets & full dashboards** (with **Rust Native / HTML+CSS engine toggle**, **live previews**, and an **Eww Layout / CSS Studio**), **macOS Desktop Layout Mode**, and a **v1.5.3** browser companion extension with **VisualSkins & GitHub widget pack auto-import**.
+**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` / `Progman` hooks—including full **Windows 11 24H2/25H2 Raised Desktop** support—and applies static images natively via Windows `IDesktopWallpaper` (`0 MB` daemon RAM, `0%` GPU). It delivers butter-smooth 60+ FPS video playback with minimal RAM (`11.96 MB` daemon / `39.12 MB` `--tray` UI), a lean **9-tab control panel** (`Overview`, `Library`, `Browse`, `Monitors`, `Widgets`, `Windhawk`, `Extension`, `Appearance`, `Settings`), a **studio-grade `tiny-skia` + `resvg` vector widget engine** with **13 declarative scene packs** and **non-blocking background preview workers**, a **paginated Windhawk Mods browser** (`Ctrl+9`) ranked like windhawk.net, **macOS Desktop Layout Mode**, and a **v1.5.3** browser companion extension with **VisualSkins & GitHub widget pack auto-import**.
 
 [Home Page](https://hakimnouira.github.io/rust-wallpaper/) • [Installation Guide](INSTALLATION.md) • [Web Install Page](https://hakimnouira.github.io/rust-wallpaper/install.html) • [Latest Release](https://github.com/hakimnouira/rust-wallpaper/releases/latest) • [Features](#-key-features) • [Screenshots](#-screenshots) • [Architecture](#-architecture) • [Quick Start](#-quick-start) • [Browser Extension](#-browser-companion-extension) • [Building](#-building-from-source)
 
@@ -53,7 +53,17 @@
 - Preserves full icon interactivity, desktop selection rectangles, context menus, and multi-monitor coordinates.
 - Automatic recovery when Windows Explorer restarts or monitor resolutions change.
 
-### 🕒 37-Widget Native Suite, Eww/DeskGlaze/Way-Edges/Zebar Designs & Studio (`v2.1.0`)
+### 🎨 Studio-Grade Widget Engine, Scene Gallery & Windhawk Mods (`v2.1.0`)
+- **Vector Rendering with `tiny-skia` + `resvg` + Bundled OFL Fonts:** Native widgets and declarative scenes render through [studio_gfx.rs](crates/wallpaper-windows/src/studio_gfx.rs) and [eww_renderer.rs](crates/wallpaper-windows/src/eww_renderer.rs) with bundled **Inter**, **Inter Display**, and **JetBrains Mono** weights, embedded **Lucide SVG icons** (zero missing-glyph boxes), 4px concentric grid snapping, soft drop shadows, **Off / Acrylic / Mica** backdrop modes, wallpaper auto-theming, adaptive ink contrast, and clipped ambient glow.
+- **13 Built-In Scene Packs & Responsive Scene Gallery:** Full desktop layouts inspired by **Tokyo Night**, **Axarva**, **adi1090x Nord**, **Noctalia**, **Material**, **Atrium Glass**, **Yasb**, **Studio Glass**, and **DeskGlaze**, stored as editable JSON specs in [`crates/wallpaper-core/assets/scenes/`](crates/wallpaper-core/assets/scenes). The Scene Gallery renders in a responsive vertical-card grid with search, tag chips, static-RAM badges (`≈ XX MB`), truncated titles, and live composite previews.
+- **Interactive Desktop Widgets (Even When Locked):** Native interactive controls, sliders, media buttons, and declarative `action` regions respond to clicks while locked (dragging/resizing stay locked, empty space stays click-through), with `IDC_HAND` hover cursors, hover glow, and press feedback over cached bitmaps.
+- **Lag-Free Async Previews:** Dedicated **`widget-preview-worker`** and **`scene-preview-worker`** background threads share a single `Arc<OverlayFonts>` instance; off-screen widget cards and Mac bar/dock previews are viewport-culled so opening the **Widgets** tab (`Ctrl+5`) is instant, custom widget file timestamps are cached (5s), and desktop shortcut scanning runs in the background.
+- **Windhawk Mods Browser (`Ctrl+9`):**
+  - Fetches and caches the live official catalog (`https://mods.windhawk.net/catalog.json`, 1,150+ mods) asynchronously on tab open.
+  - **Paginated to 30 mods per page** (`« First`, `‹ Prev`, page numbers, `Next ›`, `Last »`), with instant search, category chips, and `Installed only` filtering.
+  - **Ranked like windhawk.net:** Defaults to **`Windhawk Rank (Downloads × ★)`** (`defaultSorting`), plus **`Most Downloaded`**, **`Top Rated (★)`**, **`Trending`**, **`Recently Updated`**, and **`Name (A–Z)`** with `#rank` badges on every card.
+  - **Rich Preview Modal:** Click any mod card (or **Preview**) to lazily load its `// ==WindhawkModReadme==` markdown and up to 4 HTTPS preview screenshots (resized and texture-capped for low RAM), alongside metadata, targets, architectures, and links.
+  - **Safe Official Install Bridge:** Detects Windhawk across `HKLM`, `WOW6432Node`, and `HKCU`, plus `windhawk://` URI registration. Supports 1-click **Install / Upgrade to Windhawk 2.0** (downloads official `ramensoftware/windhawk` 2.x setup), direct **`windhawk-cli.exe`** install/enable/disable/remove with UAC prompts on Windhawk 2.0+, **`windhawk://mods/<id>`** opening when registered, and clipboard-copy + launch fallback on Windhawk 1.7.3.
 - **Automatic Library Deduplication & Clean Title Truncation:** Importing an already-known file reuses its existing library entry without duplicates (preserving favorites and upgrading bare numeric stems to descriptive titles), legacy duplicates are merged automatically on startup, and long web-scraped titles are cleanly ellipsized with full-title hover tooltips.
 - **Per-Monitor Customization (`Monitor 1` vs `Monitor 2`):** Assign completely different wallpapers to each screen via the **Assign Target** pill bar and **`M1`/`M2` hover pills** in Library, or pick directly from the inline **Wallpaper** dropdown and mini-preview on every display card in **Monitors**.
 - **Wallpaper-Audio-Free Widgets:** The **Audio Visualizer** uses Windows WASAPI process-tree exclusion (`PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`) and **Media Now Playing** filters out embedded `mpv.exe` / daemon sessions — so widgets react only to your music/browser/game audio, never wallpaper loops.
@@ -142,12 +152,12 @@ graph TD
 
 | Crate / App | Type | Description |
 |:---|:---:|:---|
-| [`wallpaper-daemon`](apps/wallpaper-daemon) | Binary | Core background supervisor, Win32 window re-parenting, monitor lifecycle, and IPC server. |
-| [`wallpaper-ui`](apps/wallpaper-ui) | Binary | Hardware-accelerated egui control panel, library browser, and system tray integration. |
+| [`wallpaper-daemon`](apps/wallpaper-daemon) | Binary | Core background supervisor, Win32 window re-parenting, monitor lifecycle, scene actions (`scene_actions.rs`), and IPC server. |
+| [`wallpaper-ui`](apps/wallpaper-ui) | Binary | Hardware-accelerated egui control panel (9 tabs incl. `Widgets` & `Windhawk`), async preview workers, and system tray integration. |
 | [`wallpaper-installer`](apps/wallpaper-installer) | Binary | High-speed, dependency-free Win32 setup wizard with clean uninstall support. |
 | [`wallpaper-cli`](apps/wallpaper-cli) | Binary | Lightweight CLI including offline emergency recovery (`wallpaper-cli restore`). |
-| [`wallpaper-core`](crates/wallpaper-core) | Library | Domain models, SQLite database, telemetry, Eww layout/HTML engine (`eww_layout.rs`), and widget/icon pack importers (`widget_packs.rs`). |
-| [`wallpaper-windows`](crates/wallpaper-windows) | Library | Win32 bindings, `WorkerW` discovery, AppBar (`app_bar.rs`), Core Audio (`system_audio.rs`), brightness/virtual-desktop helpers, `eww_renderer.rs`, compositor pacing (`pace.rs`), and MPV supervision. |
+| [`wallpaper-core`](crates/wallpaper-core) | Library | Domain models, SQLite database, telemetry, 13 scene JSON packs (`assets/scenes/`), Eww layout/HTML engine (`eww_layout.rs`), Windhawk catalog & README parser (`windhawk.rs`), and widget/icon pack importers (`widget_packs.rs`). |
+| [`wallpaper-windows`](crates/wallpaper-windows) | Library | Win32 bindings, `WorkerW` discovery, `studio_gfx.rs` (`tiny-skia` + `resvg` vector renderer), bundled OFL fonts (`assets/fonts/`), `eww_renderer.rs`, Windhawk install/CLI bridge (`windhawk.rs`), AppBar (`app_bar.rs`), Core Audio (`system_audio.rs`), brightness/virtual-desktop helpers, compositor pacing (`pace.rs`), and MPV supervision. |
 | [`wallpaper-protocol`](crates/wallpaper-protocol) | Library | Zero-overhead, versioned request/response contract over Win32 Named Pipes. |
 | [`extensions/chrome`](extensions/chrome) | Extension | Chromium Manifest V3 companion extension for one-click web video capturing. |
 
@@ -219,6 +229,7 @@ All distribution artifacts are written to `dist/`.
 
 | Shortcut | Action | Scope |
 |:---:|:---|:---:|
+| <kbd>Ctrl</kbd> + <kbd>1</kbd>–<kbd>9</kbd> | Switch pages (`1` Overview, `2` Library, `3` Browse, `4` Monitors, `5` Widgets, `6` Extension, `7` Appearance, `8` Settings, `9` Windhawk) | Active UI Window |
 | <kbd>Ctrl</kbd> + <kbd>K</kbd> | Focus **Command Search / Paste Video URL** bar | Active UI Window |
 | <kbd>Alt</kbd> + <kbd>W</kbd> | Skip to **Next Wallpaper** in rotation | Global (System-wide) |
 | <kbd>Alt</kbd> + <kbd>M</kbd> | Toggle **Master Audio Mute** | Global (System-wide) |

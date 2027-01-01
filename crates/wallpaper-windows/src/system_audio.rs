@@ -99,7 +99,8 @@ mod imp {
     };
 
     /// `CLSID_PolicyConfigClient` — undocumented but present since Windows 7.
-    const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const CLSID_POLICY_CONFIG_CLIENT: GUID =
+        GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
     /// Minimal `IPolicyConfig` surface (only `SetDefaultEndpoint` is used). The full
     /// vtable must be declared in order so the slot index matches the COM object.
@@ -136,10 +137,16 @@ mod imp {
             device_id: *const u16,
             period: *const i64,
         ) -> windows::core::HRESULT;
-        unsafe fn GetShareMode(&self, device_id: *const u16, mode: *mut i32)
-            -> windows::core::HRESULT;
-        unsafe fn SetShareMode(&self, device_id: *const u16, mode: *const i32)
-            -> windows::core::HRESULT;
+        unsafe fn GetShareMode(
+            &self,
+            device_id: *const u16,
+            mode: *mut i32,
+        ) -> windows::core::HRESULT;
+        unsafe fn SetShareMode(
+            &self,
+            device_id: *const u16,
+            mode: *const i32,
+        ) -> windows::core::HRESULT;
         unsafe fn GetPropertyValue(
             &self,
             device_id: *const u16,
@@ -332,10 +339,7 @@ mod imp {
             return Err("Audio device data flow mismatch".to_string());
         }
 
-        let wide: Vec<u16> = device_id
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
         for role in [0i32, 1, 2] {
             let hr = unsafe { policy.SetDefaultEndpoint(wide.as_ptr(), role) };
             if hr.is_err() {
@@ -511,7 +515,9 @@ mod tests {
             set_default_device(&default_playback.id, true)
                 .expect("re-selecting the current default playback device should succeed");
             let after = list_audio_devices().expect("list after switch");
-            assert!(after.iter().any(|d| d.id == default_playback.id && d.is_default));
+            assert!(after
+                .iter()
+                .any(|d| d.id == default_playback.id && d.is_default));
         }
     }
 }

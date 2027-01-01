@@ -1,6 +1,6 @@
-use super::*;
 use super::icons::Icon;
 use super::ui_kit::Status;
+use super::*;
 
 fn fullscreen_text(mode: FullscreenPauseMode) -> &'static str {
     match mode {
@@ -32,9 +32,11 @@ impl DesktopApp {
                     .color(primary_text(&self.theme)),
             );
             ui.label(
-                egui::RichText::new("Everything your desktop wallpaper engine is doing, in one place.")
-                    .small()
-                    .color(secondary_text(&self.theme)),
+                egui::RichText::new(
+                    "Everything your desktop wallpaper engine is doing, in one place.",
+                )
+                .small()
+                .color(secondary_text(&self.theme)),
             );
         });
         ui.add_space(10.0);
@@ -136,7 +138,9 @@ impl DesktopApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.colored_label(
                         accent,
-                        egui::RichText::new(format!("{playing}")).size(34.0).strong(),
+                        egui::RichText::new(format!("{playing}"))
+                            .size(34.0)
+                            .strong(),
                     );
                     ui.small("playing now");
                 });
@@ -259,9 +263,11 @@ impl DesktopApp {
                 let mut action: Option<Page> = None;
                 if snapshot.wallpapers.is_empty() {
                     ui.label(
-                        egui::RichText::new("Your library is empty — import a video or image to begin.")
-                            .size(11.5)
-                            .color(secondary_text(&self.theme)),
+                        egui::RichText::new(
+                            "Your library is empty — import a video or image to begin.",
+                        )
+                        .size(11.5)
+                        .color(secondary_text(&self.theme)),
                     );
                     ui.add_space(4.0);
                 }
@@ -269,8 +275,16 @@ impl DesktopApp {
                     (Icon::Grid, "Browse the community gallery", Page::Browse),
                     (Icon::Folder, "Import a local video or image", Page::Library),
                     (Icon::Window, "Design your desktop overlays", Page::Widgets),
-                    (Icon::Monitor, "Map wallpapers to each display", Page::Monitors),
-                    (Icon::Settings, "Tune performance and power policy", Page::Settings),
+                    (
+                        Icon::Monitor,
+                        "Map wallpapers to each display",
+                        Page::Monitors,
+                    ),
+                    (
+                        Icon::Settings,
+                        "Tune performance and power policy",
+                        Page::Settings,
+                    ),
                 ];
                 for (icon, label, page) in shortcuts {
                     let (rect, resp) = ui.allocate_exact_size(
@@ -338,7 +352,11 @@ impl DesktopApp {
                         .color(primary_text(&self.theme)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui_kit::badge(ui, &format!("{} display(s)", snapshot.monitors.len()), &self.theme);
+                    ui_kit::badge(
+                        ui,
+                        &format!("{} display(s)", snapshot.monitors.len()),
+                        &self.theme,
+                    );
                 });
             });
             ui.add_space(4.0);
@@ -366,8 +384,7 @@ impl DesktopApp {
                                 .any(|r| r.contains("Battery"))
                             {
                                 "Paused (Battery saver)"
-                            } else if player.suspension_reasons.iter().any(|r| r.contains("Lock"))
-                            {
+                            } else if player.suspension_reasons.iter().any(|r| r.contains("Lock")) {
                                 "Paused (Locked)"
                             } else {
                                 "Paused"

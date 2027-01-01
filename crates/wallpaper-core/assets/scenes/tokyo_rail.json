@@ -1,0 +1,71 @@
+{
+  "id": "tokyo_rail",
+  "name": "Tokyo Night · App Rail",
+  "source_repo": "https://github.com/rxyhn/tokyo",
+  "width": 60,
+  "height": 632,
+  "builtin_version": 2,
+  "root": {
+    "type": "column",
+    "style": {
+      "background": "#1A1B26D9",
+      "border_color": "#414868B0",
+      "border_width": 1,
+      "border_radius": 26,
+      "padding": 9,
+      "spacing": 6,
+      "justify": "space_between"
+    },
+    "children": [
+      {
+        "type": "badge", "text": "", "icon": "discord",
+        "style": { "width": 40, "height": 40, "tile_bg": "#5865F2", "tile_bg2": "#7289DA", "color": "#FFFFFF", "border_radius": 13, "action": "launch:https://discord.com/app" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "explorer",
+        "style": { "width": 40, "height": 40, "tile_bg": "#E0AF68", "tile_bg2": "#FF9E64", "color": "#16161E", "border_radius": 13, "action": "launch:explorer.exe" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "firefox",
+        "style": { "width": 40, "height": 40, "tile_bg": "#3D2A3A", "tile_bg2": "#4A2030", "color": "#FF7139", "border_radius": 13, "action": "launch:firefox" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "chrome",
+        "style": { "width": 40, "height": 40, "tile_bg": "#1F2335", "color": "#8DB4F2", "border_radius": 13, "action": "launch:chrome" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "gmail",
+        "style": { "width": 40, "height": 40, "tile_bg": "#1F2335", "color": "#F7768E", "border_radius": 13, "action": "launch:mailto:" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "folder",
+        "style": { "width": 40, "height": 40, "tile_bg": "#1F2335", "color": "#7AA2F7", "border_radius": 13, "action": "open:library" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "arch",
+        "style": { "width": 40, "height": 40, "tile_bg": "#1F2335", "color": "#7DCFFF", "border_radius": 13, "action": "launch:wt" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "vlc",
+        "style": { "width": 40, "height": 40, "tile_bg": "#FF9E64", "tile_bg2": "#E0AF68", "color": "#16161E", "border_radius": 13, "action": "launch:vlc" }
+      },
+      { "type": "spacer" },
+      {
+        "type": "badge", "text": "", "icon": "sliders",
+        "style": { "width": 40, "height": 40, "tile_bg": "#1F2335", "color": "#C0CAF5", "border_radius": 13, "action": "open:settings" }
+      },
+      {
+        "type": "badge", "text": "", "icon": "volume",
+        "style": { "width": 40, "height": 40, "tile_bg": "#1F2335", "color": "#BB9AF7", "border_radius": 13, "action": "media.mute" }
+      },
+      {
+        "type": "label", "text": "{day}",
+        "style": { "width": 40, "height": 40, "background": "#9ECE6A", "border_radius": 13, "color": "#16161E", "font_family": "inter-display", "font_weight": 700, "font_size": 17, "align": "center", "text_shadow": false }
+      },
+      {
+        "type": "badge", "text": "", "icon": "power",
+        "style": { "width": 40, "height": 40, "tile_bg": "#F7768E", "tile_bg2": "#DB4B4B", "color": "#16161E", "border_radius": 13, "action": "power.lock" }
+      }
+    ]
+  }
+}

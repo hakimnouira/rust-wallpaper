@@ -21,6 +21,7 @@ mod desktop {
     mod theme;
     mod ui_kit;
     mod widgets;
+    mod windhawk;
     use eframe::egui;
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,6 +119,7 @@ mod desktop {
         Browse,
         Monitors,
         Widgets,
+        Windhawk,
         Appearance,
         Extension,
         Settings,
@@ -420,7 +422,8 @@ mod desktop {
         ///
         /// Shared via `Rc` so the collapsible renderer can read and update the
         /// state without holding a borrow of the whole app.
-        pub(crate) settings_sections: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
+        pub(crate) settings_sections:
+            std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, bool>>>,
         /// Currently selected Settings group (empty = show every group).
         pub(crate) settings_filter: String,
         /// Free-text filter applied to Settings group titles.
@@ -967,7 +970,11 @@ mod desktop {
         ) -> bool {
             let active = self.page == page;
             let accent = accent_color(&self.theme);
-            let icon_color = if active { accent } else { secondary_text(&self.theme) };
+            let icon_color = if active {
+                accent
+            } else {
+                secondary_text(&self.theme)
+            };
             let text_color = if active {
                 primary_text(&self.theme)
             } else {
@@ -1026,14 +1033,60 @@ mod desktop {
         /// Renders all primary navigation tabs horizontally; used inside `horizontal` or `horizontal_wrapped`.
         fn render_nav_tabs(&mut self, ui: &mut egui::Ui) {
             let tabs = [
-                (Page::Overview, self.i18n.t("nav.overview"), icons::Icon::Grid, "Ctrl+1"),
-                (Page::Library, self.i18n.t("nav.library"), icons::Icon::Layers, "Ctrl+2"),
-                (Page::Browse, self.i18n.t("nav.browse"), icons::Icon::Globe, "Ctrl+3"),
-                (Page::Monitors, self.i18n.t("nav.monitors"), icons::Icon::Monitor, "Ctrl+4"),
-                (Page::Widgets, self.i18n.t("nav.widgets"), icons::Icon::Window, "Ctrl+5"),
-                (Page::Extension, self.i18n.t("nav.extension"), icons::Icon::Puzzle, "Ctrl+6"),
-                (Page::Appearance, self.i18n.t("nav.appearance"), icons::Icon::Palette, "Ctrl+7"),
-                (Page::Settings, self.i18n.t("nav.settings"), icons::Icon::Settings, "Ctrl+8"),
+                (
+                    Page::Overview,
+                    self.i18n.t("nav.overview"),
+                    icons::Icon::Grid,
+                    "Ctrl+1",
+                ),
+                (
+                    Page::Library,
+                    self.i18n.t("nav.library"),
+                    icons::Icon::Layers,
+                    "Ctrl+2",
+                ),
+                (
+                    Page::Browse,
+                    self.i18n.t("nav.browse"),
+                    icons::Icon::Globe,
+                    "Ctrl+3",
+                ),
+                (
+                    Page::Monitors,
+                    self.i18n.t("nav.monitors"),
+                    icons::Icon::Monitor,
+                    "Ctrl+4",
+                ),
+                (
+                    Page::Widgets,
+                    self.i18n.t("nav.widgets"),
+                    icons::Icon::Window,
+                    "Ctrl+5",
+                ),
+                (
+                    Page::Windhawk,
+                    "Windhawk",
+                    icons::Icon::Puzzle,
+                    "Ctrl+9",
+                ),
+                (
+                    Page::Extension,
+                    self.i18n.t("nav.extension"),
+                    icons::Icon::Puzzle,
+                    "Ctrl+6",
+                ),
+                (
+                    Page::Appearance,
+                    self.i18n.t("nav.appearance"),
+                    icons::Icon::Palette,
+                    "Ctrl+7",
+                ),
+                (
+                    Page::Settings,
+                    self.i18n.t("nav.settings"),
+                    icons::Icon::Settings,
+                    "Ctrl+8",
+                ),
             ];
             for (page, label, icon, shortcut) in tabs {
                 if self.nav_tab_with_icon(ui, page, label, Some(icon), shortcut) {
@@ -1052,7 +1105,11 @@ mod desktop {
             active: bool,
         ) -> egui::Response {
             let accent = accent_color(&self.theme);
-            let color = if active { accent } else { primary_text(&self.theme) };
+            let color = if active {
+                accent
+            } else {
+                primary_text(&self.theme)
+            };
             let font_id = egui::FontId::proportional(11.5);
             let galley = ui
                 .painter()
@@ -1268,9 +1325,7 @@ mod desktop {
                     secondary_text(&self.theme)
                 };
                 let font_id = egui::FontId::proportional(12.0);
-                let galley = ui
-                    .painter()
-                    .layout_no_wrap(lbl.to_string(), font_id, fg);
+                let galley = ui.painter().layout_no_wrap(lbl.to_string(), font_id, fg);
                 let pad_x = 10.0;
                 let icon_w = 13.0;
                 let gap = 5.0;
@@ -1295,7 +1350,12 @@ mod desktop {
                 painter.rect_filled(
                     rect,
                     egui::Rounding::same(7.0),
-                    egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha),
+                    egui::Color32::from_rgba_unmultiplied(
+                        accent.r(),
+                        accent.g(),
+                        accent.b(),
+                        alpha,
+                    ),
                 );
                 painter.rect_stroke(
                     rect,
@@ -2058,6 +2118,7 @@ mod desktop {
                     (egui::Key::Num6, Page::Extension),
                     (egui::Key::Num7, Page::Appearance),
                     (egui::Key::Num8, Page::Settings),
+                    (egui::Key::Num9, Page::Windhawk),
                     (egui::Key::Num0, Page::Overview),
                 ];
                 pages
@@ -2169,6 +2230,7 @@ mod desktop {
                 Page::Browse => self.render_browse(ui, &snapshot),
                 Page::Monitors => self.render_monitors(ui, &snapshot),
                 Page::Widgets => self.render_widgets(ui, &snapshot),
+                Page::Windhawk => self.render_windhawk(ui),
                 Page::Appearance => self.render_appearance(ui),
                 Page::Extension => self.render_extension(ui, &snapshot),
                 Page::Settings => self.render_settings(ui, &snapshot),
@@ -2296,8 +2358,7 @@ mod desktop {
             }
             if self.screenshot_runner.is_none() {
                 if let Some((msg, status, mut shown_at)) = self.toast.take() {
-                    let (dismissed, hovered) =
-                        ui_kit::toast(ctx, status, &msg, &self.theme);
+                    let (dismissed, hovered) = ui_kit::toast(ctx, status, &msg, &self.theme);
                     if hovered {
                         // Pause auto-dismiss while the user is reading/hovering the toast.
                         shown_at = Instant::now();

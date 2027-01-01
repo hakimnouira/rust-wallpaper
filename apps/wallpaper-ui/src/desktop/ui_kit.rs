@@ -57,7 +57,12 @@ pub fn status_dot(ui: &mut egui::Ui, status: Status, theme: &UiTheme) -> egui::R
 }
 
 /// Rounded status chip with a label, e.g. `● Playing`.
-pub fn status_pill(ui: &mut egui::Ui, status: Status, label: &str, theme: &UiTheme) -> egui::Response {
+pub fn status_pill(
+    ui: &mut egui::Ui,
+    status: Status,
+    label: &str,
+    theme: &UiTheme,
+) -> egui::Response {
     let color = status.color(theme);
     egui::Frame::none()
         .fill(status.surface(theme))
@@ -70,12 +75,7 @@ pub fn status_pill(ui: &mut egui::Ui, status: Status, label: &str, theme: &UiThe
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 status_dot(ui, status, theme);
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(11.5)
-                        .strong()
-                        .color(color),
-                );
+                ui.label(egui::RichText::new(label).size(11.5).strong().color(color));
             });
         })
         .response
@@ -116,12 +116,7 @@ pub fn banner(ui: &mut egui::Ui, status: Status, title: &str, body: &str, theme:
                 );
                 ui.add_space(2.0);
                 ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(title)
-                            .size(12.5)
-                            .strong()
-                            .color(color),
-                    );
+                    ui.label(egui::RichText::new(title).size(12.5).strong().color(color));
                     if !body.is_empty() {
                         ui.label(
                             egui::RichText::new(body)
@@ -155,10 +150,7 @@ pub fn stat_tile(
                 .color(secondary_text(theme)),
         );
         ui.add_space(2.0);
-        ui.colored_label(
-            accent,
-            egui::RichText::new(value).size(21.0).strong(),
-        );
+        ui.colored_label(accent, egui::RichText::new(value).size(21.0).strong());
         if let Some(fraction) = progress {
             let fraction = fraction.clamp(0.0, 1.0);
             let (rect, _) =
@@ -242,7 +234,8 @@ pub fn divider(ui: &mut egui::Ui, theme: &UiTheme) {
     ui.add_space(6.0);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, chip_stroke(theme, false));
+    ui.painter()
+        .rect_filled(rect, 0.0, chip_stroke(theme, false));
     ui.add_space(6.0);
 }
 
@@ -286,7 +279,10 @@ pub fn collapsible_section<R>(
 ) -> Option<R> {
     let accent = accent_color(theme);
     let hover_id = egui::Id::new(("collapsible_hdr", id));
-    let was_hovered = ui.ctx().memory(|m| m.data.get_temp::<bool>(hover_id)).unwrap_or(false);
+    let was_hovered = ui
+        .ctx()
+        .memory(|m| m.data.get_temp::<bool>(hover_id))
+        .unwrap_or(false);
 
     let header_bg = if *open {
         egui::Color32::from_rgba_unmultiplied(
@@ -374,7 +370,8 @@ pub fn collapsible_section<R>(
             "Click to expand section"
         });
     let hovered = hdr_resp.hovered();
-    ui.ctx().memory_mut(|m| m.data.insert_temp(hover_id, hovered));
+    ui.ctx()
+        .memory_mut(|m| m.data.insert_temp(hover_id, hovered));
     if hdr_resp.clicked() {
         *open = !*open;
     }
@@ -481,8 +478,8 @@ pub fn search_field(
             ui.horizontal(|ui| {
                 icons::draw_icon(ui, Icon::Search, 13.0, secondary_text(theme));
                 ui.add_space(2.0);
-                let text_w = (ui.available_width() - if text.is_empty() { 4.0 } else { 22.0 })
-                    .max(60.0);
+                let text_w =
+                    (ui.available_width() - if text.is_empty() { 4.0 } else { 22.0 }).max(60.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(text)
                         .frame(false)
@@ -518,12 +515,7 @@ pub fn search_field(
 ///
 /// Renders a floating card in the top-right corner with a left accent stripe,
 /// status dot, message text, and a close button. Returns `(dismissed, hovered)`.
-pub fn toast(
-    ctx: &egui::Context,
-    status: Status,
-    message: &str,
-    theme: &UiTheme,
-) -> (bool, bool) {
+pub fn toast(ctx: &egui::Context, status: Status, message: &str, theme: &UiTheme) -> (bool, bool) {
     let color = status.color(theme);
     let mut dismissed = false;
     let mut hovered = false;

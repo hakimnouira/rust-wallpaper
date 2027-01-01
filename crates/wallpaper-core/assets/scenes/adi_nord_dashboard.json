@@ -1,0 +1,185 @@
+{
+  "id": "adi_nord_dashboard",
+  "name": "adi1090x · Nord Dashboard",
+  "source_repo": "https://github.com/adi1090x/widgets",
+  "width": 1000,
+  "height": 600,
+  "builtin_version": 2,
+  "root": {
+    "type": "row",
+    "style": { "spacing": 16 },
+    "children": [
+      {
+        "type": "column",
+        "style": { "width": 340, "spacing": 16 },
+        "children": [
+          {
+            "type": "row",
+            "style": { "height": 100, "background": "#2E3440E6", "border_radius": 16, "padding": 16, "spacing": 14, "align_items": "center", "border_color": "#3B4252", "border_width": 1 },
+            "children": [
+              { "type": "image", "src": "avatar", "style": { "width": 68, "height": 68, "border_radius": 34, "border_color": "#88C0D0", "border_width": 2 } },
+              {
+                "type": "column", "style": { "spacing": 4, "justify": "center" },
+                "children": [
+                  { "type": "label", "text": "{host}", "style": { "height": 26, "font_size": 19, "font_weight": 700, "color": "#B48EAD" } },
+                  { "type": "label", "text": "@{user}", "style": { "height": 18, "font_size": 12, "font_weight": 500, "color": "#81A1C1" } }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "style": { "height": 150, "background": "#2E3440E6", "border_radius": 16, "padding": 18, "spacing": 6, "align_items": "center", "border_color": "#3B4252", "border_width": 1 },
+            "children": [
+              { "type": "label", "text": "{clock_h}", "style": { "width": 78, "font_family": "inter-display", "font_weight": 600, "font_size": 64, "color": "#ECEFF4", "tracking": -0.03 } },
+              { "type": "label", "text": "|", "style": { "width": 18, "font_family": "inter-display", "font_weight": 300, "font_size": 64, "color": "#4C566A", "align": "center" } },
+              { "type": "label", "text": "{minute}", "style": { "width": 84, "font_family": "inter-display", "font_weight": 600, "font_size": 64, "color": "#ECEFF4", "tracking": -0.03 } },
+              {
+                "type": "column", "style": { "spacing": 4, "justify": "center" },
+                "children": [
+                  { "type": "label", "text": "{meridiem}", "style": { "height": 22, "font_size": 14, "font_weight": 700, "color": "#88C0D0" } },
+                  { "type": "label", "text": "{weekday}", "style": { "height": 18, "font_size": 12, "font_weight": 500, "color": "#D8DEE9" } }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "style": { "height": 110, "background": "#2E3440E6", "border_radius": 16, "padding": 18, "spacing": 16, "align_items": "center", "border_color": "#3B4252", "border_width": 1 },
+            "children": [
+              { "type": "badge", "text": "", "icon": "timer", "style": { "width": 52, "height": 52, "tile_bg": "#88C0D0", "tile_bg2": "#81A1C1", "border_radius": 14, "color": "#2E3440" } },
+              {
+                "type": "column", "style": { "spacing": 4, "justify": "center" },
+                "children": [
+                  { "type": "label", "text": "Uptime", "style": { "height": 16, "font_size": 10.5, "font_weight": 700, "color": "#8892A4", "tracking": 0.1 } },
+                  { "type": "label", "text": "{uptime_h} {uptime_m}", "style": { "height": 22, "font_size": 16, "font_weight": 600, "color": "#ECEFF4" } }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "style": { "height": 110, "background": "#2E3440E6", "border_radius": 16, "padding": 18, "spacing": 16, "align_items": "center", "border_color": "#3B4252", "border_width": 1 },
+            "children": [
+              { "type": "badge", "text": "", "icon": "moon", "style": { "width": 52, "height": 52, "tile_bg": "#B48EAD", "tile_bg2": "#81A1C1", "border_radius": 14, "color": "#2E3440" } },
+              {
+                "type": "column", "style": { "spacing": 4, "justify": "center" },
+                "children": [
+                  { "type": "label", "text": "{weather_temp}", "style": { "height": 22, "font_size": 17, "font_weight": 700, "color": "#ECEFF4" } },
+                  { "type": "label", "text": "{weather_cond}", "style": { "height": 18, "font_size": 12, "font_weight": 500, "color": "#81A1C1" } }
+                ]
+              }
+            ]
+          },
+          { "type": "spacer" }
+        ]
+      },
+      {
+        "type": "column",
+        "style": { "spacing": 16 },
+        "children": [
+          {
+            "type": "row",
+            "style": { "height": 236, "spacing": 16 },
+            "children": [
+              {
+                "type": "column",
+                "style": { "width": 228, "spacing": 8 },
+                "children": [
+                  {
+                    "type": "row", "style": { "spacing": 8 },
+                    "children": [
+                      { "type": "badge", "text": "Logout", "icon": "logout", "style": { "width": 110, "background": "#2E3440E6", "border_radius": 16, "border_color": "#3B4252", "border_width": 1, "color": "#BF616A", "font_size": 11, "font_weight": 700, "action": "power.logout" } },
+                      { "type": "badge", "text": "Sleep", "icon": "moon", "style": { "width": 110, "background": "#2E3440E6", "border_radius": 16, "border_color": "#3B4252", "border_width": 1, "color": "#A3BE8C", "font_size": 11, "font_weight": 700, "action": "power.sleep" } }
+                    ]
+                  },
+                  {
+                    "type": "row", "style": { "spacing": 8 },
+                    "children": [
+                      { "type": "badge", "text": "Reboot", "icon": "refresh", "style": { "width": 110, "background": "#2E3440E6", "border_radius": 16, "border_color": "#3B4252", "border_width": 1, "color": "#EBCB8B", "font_size": 11, "font_weight": 700, "action": "power.restart" } },
+                      { "type": "badge", "text": "Power", "icon": "power", "style": { "width": 110, "background": "#2E3440E6", "border_radius": 16, "border_color": "#3B4252", "border_width": 1, "color": "#88C0D0", "font_size": 11, "font_weight": 700, "action": "power.shutdown" } }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "column",
+                "style": { "spacing": 16 },
+                "children": [
+                  {
+                    "type": "column",
+                    "style": { "height": 110, "background": "#2E3440E6", "border_radius": 16, "padding": 14, "spacing": 8, "border_color": "#3B4252", "border_width": 1, "justify": "center" },
+                    "children": [
+                      { "type": "row", "style": { "height": 28, "spacing": 10, "align_items": "center" }, "children": [ { "type": "icon", "name": "volume", "size": 15, "style": { "width": 20, "color": "#BF616A" } }, { "type": "bar", "metric": "vol", "style": { "height": 6, "color": "#BF616A", "track_color": "#3B4252", "action": "media.mute" } } ] },
+                      { "type": "row", "style": { "height": 28, "spacing": 10, "align_items": "center" }, "children": [ { "type": "icon", "name": "sun", "size": 15, "style": { "width": 20, "color": "#EBCB8B" } }, { "type": "bar", "metric": "bri", "style": { "height": 6, "color": "#EBCB8B", "track_color": "#3B4252", "action": "open:settings" } } ] },
+                      { "type": "row", "style": { "height": 28, "spacing": 10, "align_items": "center" }, "children": [ { "type": "icon", "name": "cpu", "size": 15, "style": { "width": 20, "color": "#D08770" } }, { "type": "bar", "metric": "cpu", "style": { "height": 6, "color": "#D08770", "track_color": "#3B4252", "action": "open:monitor" } } ] }
+                    ]
+                  },
+                  {
+                    "type": "row",
+                    "style": { "background": "#2E3440E6", "border_radius": 16, "padding": 12, "spacing": 12, "align_items": "center", "border_color": "#3B4252", "border_width": 1, "action": "media.play_pause" },
+                    "children": [
+                      { "type": "image", "src": "album_art", "style": { "width": 86, "height": 86, "border_radius": 12 } },
+                      {
+                        "type": "column", "style": { "spacing": 4, "justify": "center" },
+                        "children": [
+                          { "type": "label", "text": "{media_title}", "style": { "height": 22, "font_size": 15, "font_weight": 700, "color": "#ECEFF4" } },
+                          { "type": "label", "text": "{media_artist}", "style": { "height": 16, "font_size": 11.5, "font_weight": 500, "color": "#81A1C1" } },
+                          { "type": "bar", "metric": "media", "style": { "height": 4, "color": "#A3BE8C", "track_color": "#3B4252" } }
+                        ]
+                      },
+                      {
+                        "type": "row", "style": { "width": 96, "spacing": 6, "justify": "end", "align_items": "center" },
+                        "children": [
+                          { "type": "badge", "text": "", "icon": "skipback", "style": { "width": 30, "height": 30, "background": "#3B4252", "border_radius": 15, "color": "#D8DEE9", "action": "media.prev" } },
+                          { "type": "badge", "text": "", "icon": "play", "style": { "width": 34, "height": 34, "tile_bg": "#A3BE8C", "tile_bg2": "#8FBCBB", "border_radius": 17, "color": "#2E3440", "action": "media.play_pause" } },
+                          { "type": "badge", "text": "", "icon": "skipforward", "style": { "width": 30, "height": 30, "background": "#3B4252", "border_radius": 15, "color": "#D8DEE9", "action": "media.next" } }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "row",
+            "style": { "height": 90, "spacing": 16 },
+            "children": [
+              { "type": "badge", "text": "GitHub", "icon": "github", "style": { "background": "#1B1F27E6", "border_radius": 16, "border_color": "#3B4252", "border_width": 1, "color": "#ECEFF4", "font_size": 10.5, "font_weight": 600, "action": "launch:https://github.com" } },
+              { "type": "badge", "text": "Reddit", "icon": "reddit", "style": { "background": "#FF4500E6", "border_radius": 16, "color": "#FFFFFF", "font_size": 10.5, "font_weight": 600, "action": "launch:https://reddit.com" } },
+              { "type": "badge", "text": "Twitter", "icon": "twitter", "style": { "background": "#1DA1F2E6", "border_radius": 16, "color": "#FFFFFF", "font_size": 10.5, "font_weight": 600, "action": "launch:https://x.com" } },
+              { "type": "badge", "text": "YouTube", "icon": "youtube", "style": { "background": "#FF0000E6", "border_radius": 16, "color": "#FFFFFF", "font_size": 10.5, "font_weight": 600, "action": "launch:https://youtube.com" } },
+              { "type": "badge", "text": "230", "icon": "gmail", "style": { "background": "#E5E9F0F2", "border_radius": 16, "color": "#EA4335", "font_size": 10.5, "font_weight": 700, "action": "launch:mailto:" } }
+            ]
+          },
+          {
+            "type": "row",
+            "style": { "height": 150, "background": "#2E3440E6", "border_radius": 16, "padding": 12, "spacing": 16, "border_color": "#3B4252", "border_width": 1 },
+            "children": [
+              {
+                "type": "column", "style": { "width": 200, "spacing": 8, "justify": "center" },
+                "children": [
+                  { "type": "row", "style": { "height": 34, "spacing": 10, "align_items": "center" }, "children": [ { "type": "icon", "name": "disk", "size": 18, "style": { "width": 22, "color": "#88C0D0" } }, { "type": "label", "text": "{disk_free}", "style": { "height": 34, "font_family": "inter-display", "font_weight": 600, "font_size": 26, "color": "#ECEFF4" } } ] },
+                  { "type": "bar", "metric": "disk", "style": { "height": 7, "color": "#88C0D0", "track_color": "#3B4252" } },
+                  { "type": "label", "text": "{disk} used of {disk_total}", "style": { "height": 16, "font_size": 10.5, "font_weight": 600, "color": "#8892A4" } }
+                ]
+              },
+              {
+                "type": "column", "style": { "spacing": 3, "justify": "center" },
+                "children": [
+                  { "type": "row", "style": { "height": 17, "spacing": 10 }, "children": [ { "type": "icon", "name": "folder", "size": 13, "style": { "width": 18, "color": "#EBCB8B" } }, { "type": "label", "text": "Documents", "style": { "font_size": 11.5, "font_weight": 500, "color": "#D8DEE9", "action": "launch:%USERPROFILE%\\Documents" } } ] },
+                  { "type": "row", "style": { "height": 17, "spacing": 10 }, "children": [ { "type": "icon", "name": "folder", "size": 13, "style": { "width": 18, "color": "#BF616A" } }, { "type": "label", "text": "Downloads", "style": { "font_size": 11.5, "font_weight": 500, "color": "#D8DEE9", "action": "launch:%USERPROFILE%\\Downloads" } } ] },
+                  { "type": "row", "style": { "height": 17, "spacing": 10 }, "children": [ { "type": "icon", "name": "folder", "size": 13, "style": { "width": 18, "color": "#A3BE8C" } }, { "type": "label", "text": "Music", "style": { "font_size": 11.5, "font_weight": 500, "color": "#D8DEE9", "action": "launch:%USERPROFILE%\\Music" } } ] },
+                  { "type": "row", "style": { "height": 17, "spacing": 10 }, "children": [ { "type": "icon", "name": "folder", "size": 13, "style": { "width": 18, "color": "#B48EAD" } }, { "type": "label", "text": "Pictures", "style": { "font_size": 11.5, "font_weight": 500, "color": "#D8DEE9", "action": "launch:%USERPROFILE%\\Pictures" } } ] },
+                  { "type": "row", "style": { "height": 17, "spacing": 10 }, "children": [ { "type": "icon", "name": "code", "size": 13, "style": { "width": 18, "color": "#81A1C1" } }, { "type": "label", "text": "~/.config", "style": { "font_size": 11.5, "font_weight": 500, "color": "#D8DEE9", "action": "launch:%APPDATA%" } } ] },
+                  { "type": "row", "style": { "height": 17, "spacing": 10 }, "children": [ { "type": "icon", "name": "terminal", "size": 13, "style": { "width": 18, "color": "#5E81AC" } }, { "type": "label", "text": "~/.local", "style": { "font_size": 11.5, "font_weight": 500, "color": "#D8DEE9", "action": "launch:%LOCALAPPDATA%" } } ] }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

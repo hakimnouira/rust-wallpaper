@@ -1,0 +1,66 @@
+{
+  "id": "axarva_topbar",
+  "name": "Axarva · Top Bar",
+  "source_repo": "https://github.com/Axarva/dotfiles-2.0",
+  "width": 1920,
+  "height": 124,
+  "builtin_version": 2,
+  "root": {
+    "type": "column",
+    "style": { "padding": 14, "spacing": 10 },
+    "children": [
+      {
+        "type": "row",
+        "style": { "height": 46, "spacing": 8 },
+        "children": [
+          {
+            "type": "row",
+            "style": { "width": 300, "background": "#11111BE0", "border_radius": 16, "padding": 7, "spacing": 6, "border_color": "#313244", "border_width": 1 },
+            "children": [
+              { "type": "label", "text": "1", "style": { "width": 56, "height": 32, "background": "#F38BA8", "border_radius": 11, "color": "#11111B", "font_weight": 700, "font_size": 13, "align": "center" } },
+              { "type": "label", "text": "2", "style": { "width": 56, "height": 32, "border_radius": 11, "color": "#6C7086", "font_weight": 600, "font_size": 13, "align": "center" } },
+              { "type": "label", "text": "3", "style": { "width": 56, "height": 32, "border_radius": 11, "color": "#6C7086", "font_weight": 600, "font_size": 13, "align": "center" } },
+              { "type": "label", "text": "4", "style": { "width": 56, "height": 32, "border_radius": 11, "color": "#6C7086", "font_weight": 600, "font_size": 13, "align": "center" } },
+              { "type": "label", "text": "5", "style": { "width": 56, "height": 32, "border_radius": 11, "color": "#6C7086", "font_weight": 600, "font_size": 13, "align": "center" } }
+            ]
+          },
+          { "type": "spacer" },
+          {
+            "type": "row",
+            "style": { "height": 46, "spacing": 8, "justify": "end" },
+            "children": [
+              { "type": "badge", "text": "", "icon": "github", "style": { "width": 46, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#CDD6F4", "action": "launch:https://github.com" } },
+              { "type": "badge", "text": "", "icon": "spotify", "style": { "width": 46, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#1DB954", "action": "media.play_pause" } },
+              { "type": "badge", "text": "", "icon": "heart", "style": { "width": 46, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#F38BA8" } },
+              { "type": "badge", "text": "", "icon": "mail", "style": { "width": 46, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#89B4FA", "action": "launch:mailto:" } },
+              { "type": "badge", "text": "", "icon": "wifi", "style": { "width": 46, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#A6E3A1", "action": "open:settings" } },
+              { "type": "badge", "text": "", "icon": "sun", "style": { "width": 46, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#F9E2AF", "action": "open:settings" } },
+              { "type": "badge", "text": "", "icon": "sliders", "style": { "width": 46, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#CBA6F7", "action": "open:settings" } },
+              { "type": "label", "text": "{hour12}:{minute} {meridiem}  ·  {weekday_short}", "style": { "width": 190, "height": 46, "background": "#11111BE0", "border_radius": 15, "border_color": "#313244", "border_width": 1, "color": "#CDD6F4", "font_family": "mono", "font_size": 13, "font_weight": 600, "align": "center" } }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "style": { "height": 54, "justify": "end" },
+        "children": [
+          {
+            "type": "row",
+            "style": { "width": 330, "background": "#1E1E2EE0", "border_radius": 16, "padding": 10, "spacing": 12, "align_items": "center", "border_color": "#313244", "border_width": 1, "action": "open:settings" },
+            "children": [
+              { "type": "badge", "text": "", "icon": "heart", "style": { "width": 34, "height": 34, "tile_bg": "#F38BA8", "tile_bg2": "#F5C2E7", "border_radius": 11, "color": "#11111B" } },
+              {
+                "type": "column", "style": { "spacing": 2, "justify": "center" },
+                "children": [
+                  { "type": "label", "text": "Health", "style": { "height": 18, "font_size": 13, "font_weight": 700, "color": "#CDD6F4" } },
+                  { "type": "label", "text": "Fix your posture!", "style": { "height": 16, "font_size": 11, "font_weight": 500, "color": "#9399B2" } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

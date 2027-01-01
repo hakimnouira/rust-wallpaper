@@ -15,6 +15,8 @@ pub mod edge_motion;
 pub mod events;
 pub mod eww_renderer;
 pub mod fullscreen;
+/// Asset painting helpers (scoped pixmaps, tiles, backdrop cards, brand icons, images).
+mod gfx_assets;
 pub mod icon_customizer;
 pub mod manager;
 pub mod media_session;
@@ -24,11 +26,13 @@ pub mod policy;
 pub mod scene_player;
 pub mod single_instance;
 pub mod static_wallpaper;
+pub mod studio_gfx;
 pub mod system_audio;
-pub mod vram;
 pub mod virtual_desktop;
+pub mod vram;
 pub mod web_player;
 pub mod widget_overlay;
+pub mod windhawk;
 pub mod window;
 
 pub use app_bar::{
@@ -101,14 +105,13 @@ pub use static_wallpaper::{
 pub use system_audio::{
     get_default_volume, get_default_volume_for, list_audio_devices, set_default_device,
     set_default_mute, set_default_mute_for, set_default_volume, set_default_volume_for,
-    set_device_mute, set_device_volume, AudioChangeDebouncer, AudioDeviceInfo,
-    AUDIO_BATCH_DELAY,
+    set_device_mute, set_device_volume, AudioChangeDebouncer, AudioDeviceInfo, AUDIO_BATCH_DELAY,
 };
-pub use vram::{is_vram_over_budget, GpuVramMonitor};
 pub use virtual_desktop::{
     parse_virtual_desktop_state, query_virtual_desktop, select_virtual_desktop,
     switch_virtual_desktop, VirtualDesktopState,
 };
+pub use vram::{is_vram_over_budget, GpuVramMonitor};
 pub use web_player::{
     find_web_browser_executable, inject_web_pause_shim, is_web_player_paused,
     set_web_player_paused, WebPlayer, WebPlayerError, WEB_PAUSE_SHIM_JS,
@@ -124,6 +127,8 @@ pub struct MonitorInfo {
     pub width: u32,
     pub height: u32,
     pub is_primary: bool,
+    /// Work area `(x, y, width, height)` from `rcWork` (excludes the taskbar).
+    pub work: (i32, i32, u32, u32),
 }
 
 /// A monitor plus its hardware identity, for tracking monitors across topology changes.
@@ -187,6 +192,7 @@ mod platform {
             }
 
             let rect = info.monitorInfo.rcMonitor;
+            let work = info.monitorInfo.rcWork;
             let name_len = info
                 .szDevice
                 .iter()
@@ -201,6 +207,12 @@ mod platform {
                 width: (rect.right - rect.left).max(0) as u32,
                 height: (rect.bottom - rect.top).max(0) as u32,
                 is_primary: (info.monitorInfo.dwFlags & 1) != 0,
+                work: (
+                    work.left,
+                    work.top,
+                    (work.right - work.left).max(0) as u32,
+                    (work.bottom - work.top).max(0) as u32,
+                ),
             });
 
             BOOL(1)

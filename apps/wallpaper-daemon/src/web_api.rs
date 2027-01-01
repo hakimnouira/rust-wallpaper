@@ -2054,9 +2054,10 @@ async fn handle_list_widget_packs(
     stream: &mut TcpStream,
     allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let packs = tokio::task::spawn_blocking(wallpaper_core::widget_packs::list_imported_widget_packs)
-        .await
-        .unwrap_or_default();
+    let packs =
+        tokio::task::spawn_blocking(wallpaper_core::widget_packs::list_imported_widget_packs)
+            .await
+            .unwrap_or_default();
     let payload = serde_json::to_value(packs).unwrap_or_else(|_| serde_json::json!([]));
     send_json_response(stream, 200, "OK", &payload, allowed_origin).await
 }
@@ -3593,10 +3594,9 @@ mod security_tests {
             Some("https://visualskins.com/skin/mond")
         );
 
-        let remote: DownloadWidgetPackRequest = serde_json::from_str(
-            r#"{"url":"https://github.com/glzr-io/zebar","title":"Zebar"}"#,
-        )
-        .unwrap();
+        let remote: DownloadWidgetPackRequest =
+            serde_json::from_str(r#"{"url":"https://github.com/glzr-io/zebar","title":"Zebar"}"#)
+                .unwrap();
         assert_eq!(remote.url, "https://github.com/glzr-io/zebar");
         assert_eq!(remote.title.as_deref(), Some("Zebar"));
 
@@ -3680,7 +3680,9 @@ mod security_tests {
     fn widget_pack_id_validation_and_auth_guard() {
         assert!(is_safe_widget_pack_id("mond_abc123"));
         assert!(is_safe_widget_pack_id("zebar-pack-1"));
-        for bad in ["", ".", "..", "a/../b", "a/b", "a\\b", "C:evil", "a\0b", " id "] {
+        for bad in [
+            "", ".", "..", "a/../b", "a/b", "a\\b", "C:evil", "a\0b", " id ",
+        ] {
             assert!(!is_safe_widget_pack_id(bad), "accepted {bad:?}");
         }
 
@@ -3694,7 +3696,10 @@ mod security_tests {
             ("POST", "/api/widget-pack/delete"),
             ("POST", "/api/widget-pack/delete/"),
         ] {
-            assert!(requires_auth(method, path), "missing auth for {method} {path}");
+            assert!(
+                requires_auth(method, path),
+                "missing auth for {method} {path}"
+            );
         }
     }
 

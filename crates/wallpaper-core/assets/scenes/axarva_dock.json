@@ -1,0 +1,22 @@
+{
+  "id": "axarva_dock",
+  "name": "Axarva · Dock",
+  "source_repo": "https://github.com/Axarva/dotfiles-2.0",
+  "width": 600,
+  "height": 84,
+  "builtin_version": 2,
+  "root": {
+    "type": "row",
+    "style": { "background": "#11111BE0", "border_radius": 26, "padding": 12, "spacing": 10, "justify": "center", "align_items": "center", "border_color": "#313244", "border_width": 1 },
+    "children": [
+      { "type": "badge", "text": "", "icon": "firefox", "style": { "width": 54, "height": 54, "tile_bg": "#3D2A3A", "tile_bg2": "#4A2030", "border_radius": 17, "color": "#FF7139", "action": "launch:firefox" } },
+      { "type": "badge", "text": "", "icon": "chrome", "style": { "width": 54, "height": 54, "tile_bg": "#1E1E2E", "border_radius": 17, "color": "#8DB4F2", "action": "launch:chrome" } },
+      { "type": "badge", "text": "", "icon": "discord", "style": { "width": 54, "height": 54, "tile_bg": "#5865F2", "tile_bg2": "#7289DA", "border_radius": 17, "color": "#FFFFFF", "action": "launch:https://discord.com/app" } },
+      { "type": "badge", "text": "", "icon": "spotify", "style": { "width": 54, "height": 54, "tile_bg": "#1DB954", "tile_bg2": "#1ED760", "border_radius": 17, "color": "#11111B", "action": "media.play_pause" } },
+      { "type": "badge", "text": "", "icon": "arch", "style": { "width": 54, "height": 54, "tile_bg": "#1793D1", "tile_bg2": "#89DCEB", "border_radius": 17, "color": "#FFFFFF", "action": "launch:wt" } },
+      { "type": "badge", "text": "", "icon": "explorer", "style": { "width": 54, "height": 54, "tile_bg": "#F9E2AF", "tile_bg2": "#FAB387", "border_radius": 17, "color": "#11111B", "action": "launch:explorer.exe" } },
+      { "type": "badge", "text": "", "icon": "vlc", "style": { "width": 54, "height": 54, "tile_bg": "#FF9E64", "tile_bg2": "#F9E2AF", "border_radius": 17, "color": "#11111B", "action": "launch:vlc" } },
+      { "type": "badge", "text": "", "icon": "steam", "style": { "width": 54, "height": 54, "tile_bg": "#1B2838", "tile_bg2": "#2A475E", "border_radius": 17, "color": "#66C0F4", "action": "launch:steam" } }
+    ]
+  }
+}

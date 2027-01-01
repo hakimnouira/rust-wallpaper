@@ -386,10 +386,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
                     let x = c.x - side - gap * 0.5 + (col as f32) * (side + gap);
                     let y = c.y - side - gap * 0.5 + (row as f32) * (side + gap);
                     painter.rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(x, y),
-                            egui::pos2(x + side, y + side),
-                        ),
+                        egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + side, y + side)),
                         1.5,
                         color,
                     );
@@ -402,20 +399,8 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
             let half_w = r * 0.42;
             let top = egui::pos2(c.x, c.y - r * 0.82);
             let bottom = egui::pos2(c.x, c.y + r * 0.82);
-            quadratic(
-                painter,
-                top,
-                egui::pos2(c.x + half_w, c.y),
-                bottom,
-                stroke,
-            );
-            quadratic(
-                painter,
-                top,
-                egui::pos2(c.x - half_w, c.y),
-                bottom,
-                stroke,
-            );
+            quadratic(painter, top, egui::pos2(c.x + half_w, c.y), bottom, stroke);
+            quadratic(painter, top, egui::pos2(c.x - half_w, c.y), bottom, stroke);
             painter.line_segment(
                 [
                     egui::pos2(c.x - r * 0.82, c.y),
@@ -462,7 +447,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
         Icon::Sliders => {
             for (i, y) in [c.y - r * 0.55, c.y, c.y + r * 0.55].iter().enumerate() {
                 painter.line_segment(
-                    [egui::pos2(c.x - r * 0.85, *y), egui::pos2(c.x + r * 0.85, *y)],
+                    [
+                        egui::pos2(c.x - r * 0.85, *y),
+                        egui::pos2(c.x + r * 0.85, *y),
+                    ],
                     stroke,
                 );
                 let knob_x = c.x + [-r * 0.35, r * 0.4, -r * 0.1][i];
@@ -505,11 +493,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
             painter.rect_stroke(body, 1.6, stroke);
             for (i, x) in [-0.6, -0.2, 0.2, 0.6].iter().enumerate() {
                 let _ = i;
-                painter.circle_filled(
-                    egui::pos2(c.x + r * x, c.y - r * 0.2),
-                    r * 0.11,
-                    color,
-                );
+                painter.circle_filled(egui::pos2(c.x + r * x, c.y - r * 0.2), r * 0.11, color);
             }
             painter.line_segment(
                 [
@@ -522,7 +506,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: 
         Icon::Island => {
             let pill = egui::Rect::from_center_size(c, egui::vec2(r * 1.9, r * 0.72));
             painter.rect_filled(pill, r * 0.36, color);
-            painter.circle_filled(egui::pos2(c.x + r * 0.5, c.y), r * 0.16, egui::Color32::WHITE);
+            painter.circle_filled(
+                egui::pos2(c.x + r * 0.5, c.y),
+                r * 0.16,
+                egui::Color32::WHITE,
+            );
         }
         Icon::DesktopStack => {
             for (i, y) in [c.y - r * 0.45, c.y + r * 0.1].iter().enumerate() {

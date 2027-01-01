@@ -558,6 +558,7 @@ impl DaemonCache {
             .iter()
             .map(|details| {
                 let descriptor = details.clone().into_descriptor();
+                let (work_x, work_y, work_width, work_height) = details.info.work;
                 wallpaper_protocol::MonitorInfo {
                     id: descriptor.id.to_string(),
                     device_name: descriptor.device_name,
@@ -566,6 +567,10 @@ impl DaemonCache {
                     width: descriptor.width,
                     height: descriptor.height,
                     is_primary: descriptor.is_primary,
+                    work_x,
+                    work_y,
+                    work_width,
+                    work_height,
                 }
             })
             .collect();
@@ -631,7 +636,7 @@ impl DaemonCache {
     }
 }
 
-fn build_player_status_items(
+pub(crate) fn build_player_status_items(
     runtime: &RuntimeSupervisor,
     manager: &WallpaperManager,
     known: &[String],
@@ -705,7 +710,7 @@ pub(super) fn assigned_source(runtime: &RuntimeSupervisor, device: &str) -> Opti
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_wallpaper_by_id(
+pub(crate) fn apply_wallpaper_by_id(
     wallpaper_id: wallpaper_core::WallpaperId,
     monitor: Option<String>,
     library: &WallpaperLibrary,
@@ -1311,6 +1316,8 @@ pub(super) fn dispatch_ipc(
                 return failure(code, msg);
             }
             let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            widget_overlay
+                .set_active_wallpaper_accent(resolve_active_accent_rgb(library, runtime, known));
             sync_widgets_with_scene_clock(
                 widgets_config,
                 manager.active_scene_has_clock(),
@@ -1969,6 +1976,8 @@ pub(super) fn dispatch_ipc(
             if viz_enabled {
                 stats_snapshot.audio_bars = audio_capture.bars();
             }
+            widget_overlay
+                .set_active_wallpaper_accent(resolve_active_accent_rgb(library, runtime, known));
             sync_widgets_with_scene_clock_media(
                 widgets_config,
                 manager.active_scene_has_clock(),
@@ -2021,6 +2030,8 @@ pub(super) fn dispatch_ipc(
                 manager.update_scene_settings_for_dir(scene_dir, &settings);
             }
             let stats_snapshot = system_stats.read().map(|s| s.clone()).unwrap_or_default();
+            widget_overlay
+                .set_active_wallpaper_accent(resolve_active_accent_rgb(library, runtime, known));
             sync_widgets_with_scene_clock(
                 widgets_config,
                 manager.active_scene_has_clock(),
@@ -3188,6 +3199,10 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 is_primary: true,
+                work_x: 0,
+                work_y: 0,
+                work_width: 0,
+                work_height: 0,
             }];
             let icon_policy = DesktopIconPolicy::load(&library);
             Self {

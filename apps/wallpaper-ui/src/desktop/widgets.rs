@@ -47,6 +47,13 @@ fn widget_category(kind: DesktopWidgetKind) -> &'static str {
         | DesktopWidgetKind::AxarvaSidebar
         | DesktopWidgetKind::AdiNordDashboard
         | DesktopWidgetKind::DeskGlazeWorkbench
+        | DesktopWidgetKind::TokyoRail
+        | DesktopWidgetKind::AxarvaTopBar
+        | DesktopWidgetKind::StudioGlass
+        | DesktopWidgetKind::NoctaliaBar
+        | DesktopWidgetKind::YasbIslands
+        | DesktopWidgetKind::MaterialDash
+        | DesktopWidgetKind::AtriumGlass
         | DesktopWidgetKind::ServiceMonitor => "system",
         DesktopWidgetKind::Clock
         | DesktopWidgetKind::DeskGlazeClock
@@ -56,6 +63,8 @@ fn widget_category(kind: DesktopWidgetKind) -> &'static str {
         | DesktopWidgetKind::QuickNotes
         | DesktopWidgetKind::PomodoroTimer
         | DesktopWidgetKind::HabitRings
+        | DesktopWidgetKind::TokyoTopBox
+        | DesktopWidgetKind::AxarvaCenter
         | DesktopWidgetKind::QuickSearch => "time",
         DesktopWidgetKind::MediaPlayer
         | DesktopWidgetKind::AudioVisualizer
@@ -66,7 +75,8 @@ fn widget_category(kind: DesktopWidgetKind) -> &'static str {
         | DesktopWidgetKind::BrightnessSlider
         | DesktopWidgetKind::KeyboardLayout
         | DesktopWidgetKind::VirtualDesktop
-        | DesktopWidgetKind::QuickActions => "desktop",
+        | DesktopWidgetKind::QuickActions
+        | DesktopWidgetKind::AxarvaDock => "desktop",
         DesktopWidgetKind::Weather
         | DesktopWidgetKind::StocksTicker
         | DesktopWidgetKind::RssFeed
@@ -84,6 +94,8 @@ struct WidgetsTabState {
     enabled_only: bool,
     desktop_shortcuts: Vec<wallpaper_windows::DesktopShortcutInfo>,
     shortcuts_loaded: bool,
+    #[cfg(windows)]
+    shortcuts_rx: Option<std::sync::mpsc::Receiver<Vec<wallpaper_windows::DesktopShortcutInfo>>>,
     imported_packs: Vec<wallpaper_core::ImportedIconPack>,
     packs_loaded: bool,
     packs_refresh_at: Option<Instant>,
@@ -96,9 +108,50 @@ struct WidgetsTabState {
     pack_preview_failed: HashSet<PathBuf>,
     show_previews: bool,
     #[cfg(windows)]
-    overlay_fonts: wallpaper_windows::widget_overlay::OverlayFonts,
+    overlay_fonts: std::sync::Arc<wallpaper_windows::widget_overlay::OverlayFonts>,
     #[cfg(windows)]
     widget_previews: HashMap<DesktopWidgetKind, (u64, egui::TextureHandle)>,
+    #[cfg(windows)]
+    widget_preview_pending: HashSet<DesktopWidgetKind>,
+    #[cfg(windows)]
+    widget_preview_tx: Option<std::sync::mpsc::Sender<WidgetPreviewJob>>,
+    #[cfg(windows)]
+    widget_preview_rx: Option<
+        std::sync::mpsc::Receiver<(
+            DesktopWidgetKind,
+            u64,
+            wallpaper_windows::widget_overlay::PixelBuffer,
+        )>,
+    >,
+    #[cfg(windows)]
+    custom_widget_mtimes: HashMap<DesktopWidgetKind, u64>,
+    #[cfg(windows)]
+    custom_mtime_checked: Option<Instant>,
+    #[cfg(windows)]
+    scene_previews: HashMap<String, (u64, egui::TextureHandle)>,
+    #[cfg(windows)]
+    scene_stats: HashMap<String, wallpaper_windows::widget_overlay::SceneRenderStats>,
+    #[cfg(windows)]
+    scene_pending_key: u64,
+    #[cfg(windows)]
+    scene_rx: Option<
+        std::sync::mpsc::Receiver<(
+            String,
+            u64,
+            wallpaper_windows::widget_overlay::PixelBuffer,
+            wallpaper_windows::widget_overlay::SceneRenderStats,
+        )>,
+    >,
+    #[cfg(windows)]
+    scene_loading: bool,
+    scene_search: String,
+    scene_tag: Option<String>,
+    /// Scene shown in the large preview window.
+    scene_focus: Option<String>,
+    /// (scene name, daemon RAM before apply, when) for the measured RAM delta.
+    scene_ram_probe: Option<(String, u64, Instant)>,
+    /// Timestamp of the last local toggle/edit so stale snapshots do not revert it mid-IPC.
+    last_local_edit: Option<Instant>,
     #[cfg(windows)]
     mac_top_bar_preview: Option<(u64, egui::TextureHandle)>,
     #[cfg(windows)]
@@ -129,6 +182,8 @@ impl WidgetsTabState {
             enabled_only: false,
             desktop_shortcuts: Vec::new(),
             shortcuts_loaded: false,
+            #[cfg(windows)]
+            shortcuts_rx: None,
             imported_packs: Vec::new(),
             packs_loaded: false,
             packs_refresh_at: None,
@@ -141,9 +196,36 @@ impl WidgetsTabState {
             pack_preview_failed: HashSet::new(),
             show_previews: true,
             #[cfg(windows)]
-            overlay_fonts: wallpaper_windows::widget_overlay::OverlayFonts::load_system(),
+            overlay_fonts: std::sync::Arc::new(
+                wallpaper_windows::widget_overlay::OverlayFonts::load_system(),
+            ),
             #[cfg(windows)]
             widget_previews: HashMap::new(),
+            #[cfg(windows)]
+            widget_preview_pending: HashSet::new(),
+            #[cfg(windows)]
+            widget_preview_tx: None,
+            #[cfg(windows)]
+            widget_preview_rx: None,
+            #[cfg(windows)]
+            custom_widget_mtimes: HashMap::new(),
+            #[cfg(windows)]
+            custom_mtime_checked: None,
+            #[cfg(windows)]
+            scene_previews: HashMap::new(),
+            #[cfg(windows)]
+            scene_stats: HashMap::new(),
+            #[cfg(windows)]
+            scene_pending_key: 0,
+            #[cfg(windows)]
+            scene_rx: None,
+            #[cfg(windows)]
+            scene_loading: false,
+            scene_search: String::new(),
+            scene_tag: None,
+            scene_focus: None,
+            scene_ram_probe: None,
+            last_local_edit: None,
             #[cfg(windows)]
             mac_top_bar_preview: None,
             #[cfg(windows)]
@@ -213,6 +295,108 @@ fn pixel_buffer_to_color_image(
         rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
     }
     egui::ColorImage::from_rgba_premultiplied([buf.width as usize, buf.height as usize], &rgba)
+}
+
+/// Compact human size for RAM badges (`"640 KB"`, `"3.4 MB"`).
+fn format_bytes_short(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+/// Cache key of a scene preview: wallpaper + monitor (doesn't churn every 60s).
+fn scene_preview_key(wall_key: u64, id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (wall_key, id).hash(&mut h);
+    h.finish()
+}
+
+/// Kinds of the scene that are enabled right now, in scene order.
+fn scene_enabled_kinds(
+    settings: &wallpaper_core::WidgetOverlaySettings,
+    scene: &wallpaper_core::scenes::ScenePreset,
+) -> (usize, usize) {
+    let total = scene.placements.len();
+    let on = scene
+        .placements
+        .iter()
+        .filter(|p| settings.get(p.kind).is_some_and(|w| w.enabled))
+        .count();
+    (on, total)
+}
+
+/// Primary monitor work area `(x, y, width, height)` in physical px (falls
+/// back to the largest monitor, then to 0,0,1920x1080) - the canvas scenes are
+/// laid out on. The work area excludes the taskbar so bottom-anchored scene
+/// widgets are not hidden behind it.
+#[cfg(windows)]
+fn primary_work_area(snapshot: &Snapshot) -> (i32, i32, u32, u32) {
+    let Some(m) = snapshot
+        .monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| snapshot.monitors.iter().max_by_key(|m| m.width * m.height))
+    else {
+        return (0, 0, 1920, 1080);
+    };
+    if m.work_width >= 320 && m.work_height >= 240 {
+        (m.work_x, m.work_y, m.work_width, m.work_height)
+    } else {
+        (m.x, m.y, m.width.max(640), m.height.max(360))
+    }
+}
+
+/// Decoded wallpaper used behind scene previews, cached by source key as an `Arc`
+/// (including negative hits so videos/missing files aren't reopened every frame!).
+#[cfg(windows)]
+fn scene_wallpaper_image(
+    snapshot: &Snapshot,
+) -> Option<(String, std::sync::Arc<image::DynamicImage>)> {
+    use std::sync::Arc;
+    type CachedWallpaper = (String, Option<Arc<image::DynamicImage>>);
+    static CACHE: std::sync::Mutex<Option<CachedWallpaper>> = std::sync::Mutex::new(None);
+    let source = snapshot
+        .players
+        .iter()
+        .find_map(|p| p.source.as_deref())
+        .map(|s| s.to_string())?;
+    let key = snapshot
+        .wallpapers
+        .iter()
+        .find(|w| w.metadata.source == source)
+        .and_then(|w| w.metadata.thumbnail_path.clone())
+        .filter(|p| Path::new(p).exists())
+        .unwrap_or_else(|| source.clone());
+    {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, img)) = guard.as_ref() {
+            if *k == key {
+                return img.as_ref().map(|a| (k.clone(), Arc::clone(a)));
+            }
+        }
+    }
+    // Never feed raw video files to `image::open` on the UI thread.
+    let lower = key.to_ascii_lowercase();
+    let is_image = [".png", ".jpg", ".jpeg", ".webp", ".bmp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+    let loaded = if is_image {
+        image::open(&key).ok().map(|img| {
+            let scaled = if img.width() > 960 || img.height() > 540 {
+                img.resize(960, 540, image::imageops::FilterType::Triangle)
+            } else {
+                img
+            };
+            Arc::new(scaled)
+        })
+    } else {
+        None
+    };
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.clone(), loaded.clone()));
+    loaded.map(|a| (key, a))
 }
 
 /// Copies live telemetry and fills empty optional fields with tasteful sample values
@@ -426,12 +610,18 @@ fn paint_preview_backdrop(
         egui::Color32::from_rgba_unmultiplied(56, 189, 248, 18)
     };
     painter.circle_filled(
-        egui::pos2(rect.left() + rect.width() * 0.20, rect.top() + rect.height() * 0.30),
+        egui::pos2(
+            rect.left() + rect.width() * 0.20,
+            rect.top() + rect.height() * 0.30,
+        ),
         rect.height() * 0.42,
         glow_a,
     );
     painter.circle_filled(
-        egui::pos2(rect.right() - rect.width() * 0.18, rect.bottom() - rect.height() * 0.24),
+        egui::pos2(
+            rect.right() - rect.width() * 0.18,
+            rect.bottom() - rect.height() * 0.24,
+        ),
         rect.height() * 0.38,
         glow_b,
     );
@@ -448,6 +638,8 @@ fn hash_preview_key<T: std::hash::Hash>(
     extra: &T,
     preset: WidgetThemePreset,
     light_mode: bool,
+    backdrop: wallpaper_core::WidgetBackdrop,
+    auto_theme: bool,
     minute_bucket: i64,
     stats_bucket: u64,
 ) -> u64 {
@@ -456,9 +648,103 @@ fn hash_preview_key<T: std::hash::Hash>(
     extra.hash(&mut h);
     (preset as u8).hash(&mut h);
     light_mode.hash(&mut h);
+    (backdrop as u8).hash(&mut h);
+    auto_theme.hash(&mut h);
     minute_bucket.hash(&mut h);
     stats_bucket.hash(&mut h);
     h.finish()
+}
+
+#[cfg(windows)]
+struct WidgetPreviewJob {
+    kind: DesktopWidgetKind,
+    key: u64,
+    cfg: wallpaper_core::widgets::DesktopWidgetConfig,
+    stats: SystemStats,
+    preset: WidgetThemePreset,
+    light_mode: bool,
+    backdrop: wallpaper_core::WidgetBackdrop,
+    auto_theme: bool,
+    eg_ctx: egui::Context,
+}
+
+#[cfg(windows)]
+fn ensure_widget_preview_worker(
+    state: &mut WidgetsTabState,
+) -> std::sync::mpsc::Sender<WidgetPreviewJob> {
+    if let Some(tx) = &state.widget_preview_tx {
+        return tx.clone();
+    }
+    let (job_tx, job_rx) = std::sync::mpsc::channel::<WidgetPreviewJob>();
+    let (res_tx, res_rx) = std::sync::mpsc::channel();
+    let fonts = std::sync::Arc::clone(&state.overlay_fonts);
+    std::thread::Builder::new()
+        .name("widget-preview-worker".to_string())
+        .spawn(move || {
+            while let Ok(job) = job_rx.recv() {
+                let wp_accent = if job.auto_theme {
+                    Some([122, 162, 247])
+                } else {
+                    None
+                };
+                let buf = wallpaper_windows::widget_overlay::render_widget_buffer_studio(
+                    &job.cfg,
+                    &job.stats,
+                    &fonts,
+                    job.preset,
+                    job.light_mode,
+                    job.backdrop,
+                    wp_accent,
+                    job.auto_theme,
+                    None,
+                );
+                if res_tx.send((job.kind, job.key, buf)).is_err() {
+                    break;
+                }
+                job.eg_ctx.request_repaint();
+            }
+        })
+        .ok();
+    state.widget_preview_tx = Some(job_tx.clone());
+    state.widget_preview_rx = Some(res_rx);
+    job_tx
+}
+
+#[cfg(windows)]
+fn refresh_custom_widget_mtimes(state: &mut WidgetsTabState) {
+    if state
+        .custom_mtime_checked
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+    {
+        return;
+    }
+    state.custom_mtime_checked = Some(Instant::now());
+    let dir = wallpaper_core::eww_layout::custom_widgets_dir();
+    for kind in [
+        DesktopWidgetKind::TokyoDashboard,
+        DesktopWidgetKind::AxarvaSidebar,
+        DesktopWidgetKind::AdiNordDashboard,
+        DesktopWidgetKind::TokyoRail,
+        DesktopWidgetKind::TokyoTopBox,
+        DesktopWidgetKind::AxarvaTopBar,
+        DesktopWidgetKind::AxarvaCenter,
+        DesktopWidgetKind::AxarvaDock,
+        DesktopWidgetKind::StudioGlass,
+        DesktopWidgetKind::DeskGlazeClock,
+        DesktopWidgetKind::DeskGlazeWorkbench,
+        DesktopWidgetKind::NoctaliaBar,
+        DesktopWidgetKind::MaterialDash,
+        DesktopWidgetKind::AtriumGlass,
+        DesktopWidgetKind::YasbIslands,
+    ] {
+        let mtime = std::fs::metadata(dir.join(format!("{}.json", kind.id())))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        state.custom_widget_mtimes.insert(kind, mtime);
+    }
 }
 
 #[cfg(windows)]
@@ -467,8 +753,12 @@ struct WidgetPreviewCtx<'a> {
     stats: &'a SystemStats,
     preset: WidgetThemePreset,
     light_mode: bool,
-    fonts: &'a wallpaper_windows::widget_overlay::OverlayFonts,
-    cache: &'a mut HashMap<DesktopWidgetKind, (u64, egui::TextureHandle)>,
+    backdrop: wallpaper_core::WidgetBackdrop,
+    auto_theme: bool,
+    cache: &'a HashMap<DesktopWidgetKind, (u64, egui::TextureHandle)>,
+    pending: &'a mut HashSet<DesktopWidgetKind>,
+    mtimes: &'a HashMap<DesktopWidgetKind, u64>,
+    tx: &'a std::sync::mpsc::Sender<WidgetPreviewJob>,
 }
 
 #[cfg(windows)]
@@ -477,6 +767,72 @@ fn draw_widget_preview_box(
     widget: &wallpaper_core::widgets::DesktopWidgetConfig,
     pctx: &mut WidgetPreviewCtx<'_>,
 ) {
+    let rgb = parse_hex_rgb_u8(&widget.accent_hex);
+    let accent = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+    let box_w = ui.available_width().clamp(180.0, 268.0);
+    let box_size = egui::vec2(box_w, 128.0);
+    let rect = paint_preview_backdrop(ui, box_size, pctx.light_mode, accent);
+
+    // Draw existing cached texture immediately (zero flicker, zero UI-thread stall).
+    let cached = pctx.cache.get(&widget.kind);
+    if let Some((_, tex)) = cached {
+        let tex_sz = tex.size_vec2();
+        let inner = rect.shrink(10.0);
+        let fit = (inner.width() / tex_sz.x.max(1.0))
+            .min(inner.height() / tex_sz.y.max(1.0))
+            .min(1.0);
+        let draw_sz = tex_sz * fit;
+        let draw_rect = egui::Rect::from_center_size(inner.center(), draw_sz);
+        ui.painter().image(
+            tex.id(),
+            draw_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    } else {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Rendering…",
+            egui::FontId::proportional(11.5),
+            if pctx.light_mode {
+                egui::Color32::from_rgb(71, 85, 105)
+            } else {
+                egui::Color32::from_rgb(148, 163, 184)
+            },
+        );
+    }
+
+    let (badge_text, badge_bg) = if widget.enabled {
+        (
+            "LIVE",
+            egui::Color32::from_rgba_unmultiplied(34, 197, 94, 215),
+        )
+    } else {
+        (
+            "PREVIEW",
+            egui::Color32::from_rgba_unmultiplied(15, 23, 42, 195),
+        )
+    };
+    let badge_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 8.0, rect.top() + 7.0),
+        egui::vec2(if widget.enabled { 36.0 } else { 54.0 }, 15.0),
+    );
+    ui.painter()
+        .rect_filled(badge_rect, egui::Rounding::same(4.0), badge_bg);
+    ui.painter().text(
+        badge_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        badge_text,
+        egui::FontId::proportional(9.0),
+        egui::Color32::WHITE,
+    );
+
+    // Only compute cache keys & queue background renders for visible cards.
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+
     let mut preview_cfg = widget.clone();
     preview_cfg.enabled = true;
     preview_cfg.locked = false;
@@ -513,101 +869,81 @@ fn draw_widget_preview_box(
             ((pctx.stats.volume_pct.unwrap_or(0) as u64) << 1)
                 | u64::from(pctx.stats.volume_muted.unwrap_or(false))
         }
-        DesktopWidgetKind::TokyoDashboard
-        | DesktopWidgetKind::AxarvaSidebar
-        | DesktopWidgetKind::AdiNordDashboard
-        | DesktopWidgetKind::DeskGlazeClock
-        | DesktopWidgetKind::DeskGlazeWorkbench => {
-            let p = wallpaper_core::eww_layout::custom_widgets_dir()
-                .join(format!("{}.json", widget.kind.id()));
-            std::fs::metadata(p)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-        }
-        _ => 0,
+        other => pctx.mtimes.get(&other).copied().unwrap_or(0),
     };
     let key = hash_preview_key(
         &cfg_bytes,
         pctx.preset,
         pctx.light_mode,
+        pctx.backdrop,
+        pctx.auto_theme,
         minute_bucket,
         stats_bucket,
     );
 
-    let needs_render = pctx
-        .cache
-        .get(&widget.kind)
-        .is_none_or(|(cached_key, _)| *cached_key != key);
-    if needs_render {
-        let buf = wallpaper_windows::widget_overlay::render_widget_buffer_themed(
-            &preview_cfg,
-            pctx.stats,
-            pctx.fonts,
-            pctx.preset,
-            pctx.light_mode,
-            None,
-        );
-        let color_image = pixel_buffer_to_color_image(&buf);
-        let tex = pctx.eg_ctx.load_texture(
-            format!("widget_preview:{:?}", widget.kind),
-            color_image,
-            egui::TextureOptions::LINEAR,
-        );
-        pctx.cache.insert(widget.kind, (key, tex));
+    let needs_render = cached.is_none_or(|(cached_key, _)| *cached_key != key);
+    if needs_render && pctx.pending.insert(widget.kind) {
+        let _ = pctx.tx.send(WidgetPreviewJob {
+            kind: widget.kind,
+            key,
+            cfg: preview_cfg,
+            stats: pctx.stats.clone(),
+            preset: pctx.preset,
+            light_mode: pctx.light_mode,
+            backdrop: pctx.backdrop,
+            auto_theme: pctx.auto_theme,
+            eg_ctx: pctx.eg_ctx.clone(),
+        });
     }
-
-    let rgb = parse_hex_rgb_u8(&widget.accent_hex);
-    let accent = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-    let box_w = ui.available_width().clamp(180.0, 268.0);
-    let box_size = egui::vec2(box_w, 128.0);
-    let rect = paint_preview_backdrop(ui, box_size, pctx.light_mode, accent);
-
-    if let Some((_, tex)) = pctx.cache.get(&widget.kind) {
-        let tex_sz = tex.size_vec2();
-        let inner = rect.shrink(10.0);
-        let fit = (inner.width() / tex_sz.x.max(1.0))
-            .min(inner.height() / tex_sz.y.max(1.0))
-            .min(1.0);
-        let draw_sz = tex_sz * fit;
-        let draw_rect = egui::Rect::from_center_size(inner.center(), draw_sz);
-        ui.painter().image(
-            tex.id(),
-            draw_rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-    }
-
-    let (badge_text, badge_bg) = if widget.enabled {
-        (
-            "LIVE",
-            egui::Color32::from_rgba_unmultiplied(34, 197, 94, 215),
-        )
-    } else {
-        (
-            "PREVIEW",
-            egui::Color32::from_rgba_unmultiplied(15, 23, 42, 195),
-        )
-    };
-    let badge_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 8.0, rect.top() + 7.0),
-        egui::vec2(if widget.enabled { 36.0 } else { 54.0 }, 15.0),
-    );
-    ui.painter()
-        .rect_filled(badge_rect, egui::Rounding::same(4.0), badge_bg);
-    ui.painter().text(
-        badge_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        badge_text,
-        egui::FontId::proportional(9.0),
-        egui::Color32::WHITE,
-    );
 }
 
 impl DesktopApp {
+    /// Applies a full desktop scene: enables exactly its widgets, resolved for
+    /// this monitor, and remembers the daemon RAM baseline for a measured delta.
+    #[cfg(windows)]
+    fn apply_full_scene(
+        &mut self,
+        state: &mut WidgetsTabState,
+        snapshot: &Snapshot,
+        scene: &wallpaper_core::scenes::ScenePreset,
+        mon: (i32, i32, u32, u32),
+    ) {
+        let placements =
+            wallpaper_core::scenes::resolve_scene_in(scene, mon.0, mon.1, mon.2, mon.3);
+        state.settings.theme_preset = scene.preset;
+        state.settings.backdrop = scene.backdrop;
+        state.settings.auto_theme_from_wallpaper = scene.auto_theme;
+        state.settings.light_mode = scene.light_mode;
+        for w in &mut state.settings.widgets {
+            w.enabled = false;
+        }
+        for p in &placements {
+            if let Some(w) = state.settings.widgets.iter_mut().find(|w| w.kind == p.kind) {
+                w.enabled = true;
+                w.locked = true;
+                w.x = p.x;
+                w.y = p.y;
+                w.scale = p.scale;
+                w.opacity = 0.96;
+                w.accent_hex = scene.preset.default_accent_hex().to_string();
+                w.bg_hex = None;
+                w.corner_radius = None;
+                w.border_width = None;
+            }
+        }
+        let _ = state.settings.save();
+        state.last_local_edit = Some(Instant::now());
+        let msg = format!("Applied {} full scene.", scene.name);
+        if snapshot.connected {
+            self.send(Command::SetWidgetsConfig(state.settings.clone()), &msg);
+        }
+        self.notice = msg;
+        state.scene_ram_probe = Some((
+            scene.name.clone(),
+            snapshot.daemon_ram_bytes,
+            Instant::now(),
+        ));
+    }
     pub(super) fn render_widgets(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
 
@@ -618,6 +954,9 @@ impl DesktopApp {
         if !snapshot.connected {
             state.refresh_if_due();
         } else {
+            let local_edit_pending = state
+                .last_local_edit
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(750));
             for remote in &snapshot.widgets_config.widgets {
                 if let Some(local) = state
                     .settings
@@ -628,13 +967,22 @@ impl DesktopApp {
                     local.x = remote.x;
                     local.y = remote.y;
                     local.locked = remote.locked;
+                    if !local_edit_pending {
+                        local.enabled = remote.enabled;
+                        local.scale = remote.scale;
+                    }
                 }
             }
-            state.settings.auto_hide_clock_on_scene_clock =
-                snapshot.widgets_config.auto_hide_clock_on_scene_clock;
-            state.settings.theme_preset = snapshot.widgets_config.theme_preset;
-            state.settings.light_mode = snapshot.widgets_config.light_mode;
-            state.settings.snap_to_grid = snapshot.widgets_config.snap_to_grid;
+            if !local_edit_pending {
+                state.settings.auto_hide_clock_on_scene_clock =
+                    snapshot.widgets_config.auto_hide_clock_on_scene_clock;
+                state.settings.theme_preset = snapshot.widgets_config.theme_preset;
+                state.settings.light_mode = snapshot.widgets_config.light_mode;
+                state.settings.backdrop = snapshot.widgets_config.backdrop;
+                state.settings.auto_theme_from_wallpaper =
+                    snapshot.widgets_config.auto_theme_from_wallpaper;
+                state.settings.snap_to_grid = snapshot.widgets_config.snap_to_grid;
+            }
             for remote_grp in &snapshot.widgets_config.app_groups {
                 if let Some(local_grp) = state
                     .settings
@@ -647,12 +995,51 @@ impl DesktopApp {
                 }
             }
         }
+        #[cfg(windows)]
+        {
+            if let Some(rx) = state.shortcuts_rx.as_ref() {
+                if let Ok(list) = rx.try_recv() {
+                    state.desktop_shortcuts = list;
+                    state.shortcuts_rx = None;
+                }
+            }
+            if !state.shortcuts_loaded {
+                state.shortcuts_loaded = true;
+                let (tx, rx) = std::sync::mpsc::channel();
+                state.shortcuts_rx = Some(rx);
+                let eg_ctx = ui.ctx().clone();
+                std::thread::Builder::new()
+                    .name("shortcuts-scan".to_string())
+                    .spawn(move || {
+                        let list = wallpaper_windows::scan_desktop_shortcuts();
+                        let _ = tx.send(list);
+                        eg_ctx.request_repaint();
+                    })
+                    .ok();
+            }
+            let mut ready_w = Vec::new();
+            if let Some(rx) = state.widget_preview_rx.as_ref() {
+                while let Ok(item) = rx.try_recv() {
+                    ready_w.push(item);
+                }
+            }
+            for (kind, key, buf) in ready_w {
+                let tex = ui.ctx().load_texture(
+                    format!("widget_preview:{kind:?}"),
+                    pixel_buffer_to_color_image(&buf),
+                    egui::TextureOptions::LINEAR,
+                );
+                state.widget_previews.insert(kind, (key, tex));
+                state.widget_preview_pending.remove(&kind);
+            }
+            refresh_custom_widget_mtimes(&mut state);
+            if !state.widget_preview_pending.is_empty() {
+                ui.ctx().request_repaint_after(Duration::from_millis(80));
+            }
+        }
+        #[cfg(not(windows))]
         if !state.shortcuts_loaded {
             state.shortcuts_loaded = true;
-            #[cfg(windows)]
-            {
-                state.desktop_shortcuts = wallpaper_windows::scan_desktop_shortcuts();
-            }
         }
         if !state.packs_loaded
             || state
@@ -680,13 +1067,14 @@ impl DesktopApp {
             ui.vertical(|ui| {
                 ui.heading(self.i18n.t("widgets.heading"));
                 ui.small(
-                    "Native pure-Rust desktop overlays inspired by Eww, Tokyo Night, Axarva, adi1090x, DeskGlaze, Way-Edges & Zebar.",
+                    "Native pure-Rust desktop overlays inspired by Eww, Tokyo Night, Axarva, adi1090x, DeskGlaze, Way-Edges, Zebar, Noctalia, Atrium, Yasb & Caelestia.",
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Reset Positions").clicked() {
                     state.settings.reset_positions();
                     let _ = state.settings.save();
+                    state.last_local_edit = Some(Instant::now());
                     if snapshot.connected {
                         self.send(
                             Command::SetWidgetsConfig(state.settings.clone()),
@@ -699,6 +1087,7 @@ impl DesktopApp {
                     state.settings.reset_defaults();
                     state.sampler.set_weather_city(None);
                     let _ = state.settings.save();
+                    state.last_local_edit = Some(Instant::now());
                     if snapshot.connected {
                         self.send(
                             Command::SetWidgetsConfig(state.settings.clone()),
@@ -719,6 +1108,7 @@ impl DesktopApp {
                         w.locked = target;
                     }
                     let _ = state.settings.save();
+                    state.last_local_edit = Some(Instant::now());
                     if snapshot.connected {
                         self.send(
                             Command::SetWidgetsConfig(state.settings.clone()),
@@ -738,61 +1128,522 @@ impl DesktopApp {
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            let mut global_changed = false;
-            ui.label("Engine:");
-            for eng in [
-                wallpaper_core::WidgetRenderEngine::RustNative,
-                wallpaper_core::WidgetRenderEngine::HtmlCss,
-            ] {
-                if ui
-                    .selectable_label(state.settings.render_engine == eng, eng.label())
-                    .clicked()
-                {
-                    state.settings.render_engine = eng;
-                    global_changed = true;
+        // Scene gallery browser: search, tag chips, RAM badges, preview.
+        // Gallery of composite previews (live wallpaper + every widget of the
+        // scene resolved for this monitor) with search, tag filters, a large
+        // preview window, static-RAM badges and a measured RAM delta on apply.
+        let (mon_x, mon_y, mon_w, mon_h) = primary_work_area(snapshot);
+        let wall = scene_wallpaper_image(snapshot);
+        let preview_stats = build_preview_stats(&stats);
+        let scenes = wallpaper_core::scenes::builtin_scenes();
+        let wall_key: u64 = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            wall.as_ref().map(|(k, _)| k.as_str()).hash(&mut h);
+            (mon_w, mon_h).hash(&mut h);
+            h.finish()
+        };
+        // Drain any completed background scene previews without blocking the UI thread.
+        let mut ready = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = state.scene_rx.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok(item) => ready.push(item),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
             }
-            ui.separator();
-            ui.label("Style:");
-            for preset in WidgetThemePreset::ALL {
-                if ui
-                    .selectable_label(state.settings.theme_preset == preset, preset.label())
-                    .clicked()
-                {
-                    state.settings.theme_preset = preset;
-                    global_changed = true;
-                }
-            }
-            if ui
-                .small_button("Apply Palette")
-                .on_hover_text("Set all widgets' accent colors to match the selected theme preset")
-                .clicked()
+        }
+        for (id, key, buf, mem) in ready {
+            let tex = ui.ctx().load_texture(
+                format!("scene_preview:{id}"),
+                pixel_buffer_to_color_image(&buf),
+                egui::TextureOptions::LINEAR,
+            );
+            state.scene_previews.insert(id.clone(), (key, tex));
+            state.scene_stats.insert(id, mem);
+        }
+        if disconnected {
+            state.scene_rx = None;
+            state.scene_loading = false;
+        }
+
+        // Kick off a background worker whenever wallpaper/monitor changes and previews are stale.
+        let missing_scenes: Vec<wallpaper_core::scenes::ScenePreset> = scenes
+            .iter()
+            .filter(|sc| {
+                let key = scene_preview_key(wall_key, &sc.id);
+                state
+                    .scene_previews
+                    .get(&sc.id)
+                    .is_none_or(|(k, _)| *k != key)
+            })
+            .cloned()
+            .collect();
+        if !missing_scenes.is_empty() && (!state.scene_loading || state.scene_pending_key != wall_key) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            state.scene_rx = Some(rx);
+            state.scene_loading = true;
+            state.scene_pending_key = wall_key;
+            let wall_arc = wall.as_ref().map(|(_, a)| std::sync::Arc::clone(a));
+            let stats_bg = preview_stats.clone();
+            let eg_ctx = ui.ctx().clone();
+            let preview_w = 960u32;
+            let preview_h = ((960.0 * mon_h as f32 / mon_w.max(1) as f32).round() as u32).clamp(360, 720);
+            let fonts_shared = std::sync::Arc::clone(&state.overlay_fonts);
+            std::thread::Builder::new()
+                .name("scene-preview-worker".to_string())
+                .spawn(move || {
+                    let fonts = fonts_shared;
+                    for sc in missing_scenes {
+                        let key = scene_preview_key(wall_key, &sc.id);
+                        let (buf, mut mem) = wallpaper_windows::widget_overlay::render_scene_preview(
+                            &sc,
+                            (preview_w, preview_h),
+                            &stats_bg,
+                            &fonts,
+                            wall_arc.as_deref(),
+                            None,
+                            480,
+                        );
+                        // Scale reported static widget/backdrop RAM back up to actual monitor size.
+                        let area_ratio = ((mon_w as f64 * mon_h as f64)
+                            / (preview_w as f64 * preview_h as f64))
+                            .max(1.0);
+                        mem.widget_bytes = (mem.widget_bytes as f64 * area_ratio).round() as u64;
+                        mem.backdrop_bytes = (mem.backdrop_bytes as f64 * area_ratio).round() as u64;
+                        if tx.send((sc.id, key, buf, mem)).is_err() {
+                            break;
+                        }
+                        eg_ctx.request_repaint();
+                    }
+                })
+                .ok();
+        }
+        if state.scene_loading {
+            ui.ctx().request_repaint_after(Duration::from_millis(120));
+        }
+        let applied: Option<String> = scenes
+            .iter()
+            .find(|sc| {
+                let (on, total) = scene_enabled_kinds(&state.settings, sc);
+                on == total && total > 0
+            })
+            .map(|sc| sc.id.clone());
+
+        // Measured RAM delta of the last apply (daemon working set before/after).
+        if let Some((name, base, at)) = state.scene_ram_probe.clone() {
+            if snapshot.connected
+                && snapshot.daemon_ram_bytes > 0
+                && at.elapsed() >= Duration::from_secs(3)
             {
-                let hex = state.settings.theme_preset.default_accent_hex().to_string();
-                for w in &mut state.settings.widgets {
-                    w.accent_hex = hex.clone();
-                    w.bg_hex = None;
-                    w.corner_radius = None;
-                    w.border_width = None;
+                let after = snapshot.daemon_ram_bytes;
+                state.scene_ram_probe = None;
+                if base > 0 {
+                    let delta = after as i64 - base as i64;
+                    self.notice = format!(
+                        "Applied {name}: daemon RAM {:.1} MB → {:.1} MB ({}{:.1} MB measured).",
+                        base as f64 / 1048576.0,
+                        after as f64 / 1048576.0,
+                        if delta >= 0 { "+" } else { "" },
+                        delta as f64 / 1048576.0
+                    );
                 }
-                global_changed = true;
             }
+        }
+
+        let mut tags: Vec<String> = scenes.iter().flat_map(|s| s.tags.clone()).collect();
+        tags.sort();
+        tags.dedup();
+        let query = state.scene_search.trim().to_lowercase();
+        let tag_filter = state.scene_tag.clone();
+        let visible: Vec<usize> = scenes
+            .iter()
+            .enumerate()
+            .filter(|(_, sc)| {
+                let tag_ok = tag_filter.as_ref().is_none_or(|t| sc.tags.contains(t));
+                let text_ok = query.is_empty()
+                    || format!(
+                        "{} {} {} {}",
+                        sc.name,
+                        sc.description,
+                        sc.source,
+                        sc.tags.join(" ")
+                    )
+                    .to_lowercase()
+                    .contains(&query);
+                tag_ok && text_ok
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        let mut apply_scene: Option<wallpaper_core::scenes::ScenePreset> = None;
+        let mut cleared = false;
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+        let max_page_w = ui.available_width().max(240.0);
+        ui.set_max_width(max_page_w);
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Scene Gallery").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.scene_search)
+                        .hint_text("Search scenes, tags or projects…")
+                        .desired_width(240.0),
+                );
+                if ui.small_button("Clear All").on_hover_text("Hide all floating desktop widgets").clicked() {
+                    cleared = true;
+                }
+                if let Some(name) = applied
+                    .as_ref()
+                    .and_then(|id| scenes.iter().find(|s| &s.id == id))
+                    .map(|s| s.name.clone())
+                {
+                    ui.label(egui::RichText::new(format!("Active: {name}")).color(accent));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.selectable_label(tag_filter.is_none(), "All").clicked() {
+                    state.scene_tag = None;
+                }
+                for t in &tags {
+                    let sel = tag_filter.as_deref() == Some(t.as_str());
+                    if ui.selectable_label(sel, t).clicked() {
+                        state.scene_tag = if sel { None } else { Some(t.clone()) };
+                    }
+                }
+                ui.small("· RAM = memory kept by the scene's widgets + blurred wallpaper");
+            });
             ui.separator();
-            global_changed |= ui
-                .checkbox(&mut state.settings.light_mode, "Light Mode")
-                .changed();
-            global_changed |= ui
-                .checkbox(&mut state.settings.snap_to_grid, "Snap to Grid (16px)")
-                .changed();
-            global_changed |= ui
-                .checkbox(
-                    &mut state.settings.auto_hide_clock_on_scene_clock,
-                    "Auto-hide Clock on 4K Scene",
-                )
-                .changed();
+            let avail_w = ui.available_width().max(220.0);
+            let gap = 10.0_f32;
+            let cols = ((avail_w + gap) / 290.0).floor().clamp(1.0, 4.0) as usize;
+            let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32 - 18.0)
+                .clamp(180.0, 320.0);
+            if visible.is_empty() {
+                ui.label("No scenes match the search.");
+            } else {
+                for row in visible.chunks(cols) {
+                    ui.horizontal_top(|ui| {
+                        for &i in row {
+                            let sc = scenes[i].clone();
+                            let tex_opt = state.scene_previews.get(&sc.id).map(|(_, t)| t.clone());
+                            let mem = state.scene_stats.get(&sc.id).copied().unwrap_or_default();
+                            let is_applied = applied.as_deref() == Some(sc.id.as_str());
+                            egui::Frame::none()
+                                .inner_margin(egui::Margin::same(8.0))
+                                .rounding(egui::Rounding::same(10.0))
+                                .stroke(egui::Stroke::new(
+                                    if is_applied { 2.0_f32 } else { 1.0 },
+                                    if is_applied {
+                                        accent
+                                    } else {
+                                        egui::Color32::from_rgba_unmultiplied(148, 163, 184, 50)
+                                    },
+                                ))
+                                .show(ui, |ui| {
+                                    // Explicit vertical layout: `Frame::show` inside `horizontal_*`
+                                    // otherwise inherits LeftToRight and stacks card text over images.
+                                    ui.vertical(|ui| {
+                                        ui.set_width(card_w);
+                                        ui.set_max_width(card_w);
+                                        let size =
+                                            egui::vec2(card_w, (card_w * 9.0 / 16.0).round());
+                                        if let Some(tex) = tex_opt {
+                                            let resp = ui.add(
+                                                egui::Image::new((tex.id(), size))
+                                                    .rounding(8.0)
+                                                    .sense(egui::Sense::click()),
+                                            );
+                                            resp.clone()
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            if resp.clicked() {
+                                                state.scene_focus = Some(sc.id.clone());
+                                            }
+                                        } else {
+                                            let (rect, _) =
+                                                ui.allocate_exact_size(size, egui::Sense::hover());
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                8.0,
+                                                egui::Color32::from_rgba_unmultiplied(
+                                                    30, 34, 48, 180,
+                                                ),
+                                            );
+                                            ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "Rendering preview…",
+                                                egui::FontId::proportional(12.0),
+                                                egui::Color32::from_rgb(148, 163, 184),
+                                            );
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "≈ {}",
+                                                            format_bytes_short(mem.total_bytes())
+                                                        ))
+                                                        .small()
+                                                        .color(egui::Color32::from_rgb(
+                                                            125, 211, 252,
+                                                        )),
+                                                    )
+                                                    .on_hover_text(format!(
+                                                        "Static RAM while on screen:\n{} widget layers ({} widgets)\n{} blurred wallpaper backdrops",
+                                                        format_bytes_short(mem.widget_bytes),
+                                                        mem.widgets,
+                                                        format_bytes_short(mem.backdrop_bytes)
+                                                    ));
+                                                    ui.with_layout(
+                                                        egui::Layout::left_to_right(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    egui::RichText::new(&sc.name)
+                                                                        .strong(),
+                                                                )
+                                                                .truncate(),
+                                                            )
+                                                            .on_hover_text(&sc.name);
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.small(if sc.source.is_empty() {
+                                            sc.description.clone()
+                                        } else {
+                                            format!("via {}", sc.source)
+                                        });
+                                        ui.horizontal_wrapped(|ui| {
+                                            for t in &sc.tags {
+                                                ui.label(
+                                                    egui::RichText::new(t).small().weak().italics(),
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
+                                            let label =
+                                                if is_applied { "Applied" } else { "Apply scene" };
+                                            if ui
+                                                .add(egui::Button::new(label).fill(if is_applied {
+                                                    accent.gamma_multiply(0.6)
+                                                } else {
+                                                    accent.gamma_multiply(0.35)
+                                                }))
+                                                .clicked()
+                                            {
+                                                apply_scene = Some(sc.clone());
+                                            }
+                                            if ui.button("Preview").clicked() {
+                                                state.scene_focus = Some(sc.id.clone());
+                                            }
+                                        });
+                                    });
+                                });
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            }
+        });
+
+        // Large preview window.
+        if let Some(id) = state.scene_focus.clone() {
+            if let Some(sc) = scenes.iter().find(|s| s.id == id) {
+                let mut open = true;
+                let mem = state.scene_stats.get(&sc.id).copied().unwrap_or_default();
+                let (on, total) = scene_enabled_kinds(&state.settings, sc);
+                let mut do_apply = false;
+                egui::Window::new(format!("{}  ·  scene preview", sc.name))
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_width(1000.0)
+                    .show(ui.ctx(), |ui| {
+                        if let Some((_, tex)) = state.scene_previews.get(&sc.id) {
+                            let avail = ui.available_width().min(1100.0);
+                            let h = avail * 9.0 / 16.0;
+                            ui.add(
+                                egui::Image::new((tex.id(), egui::vec2(avail, h))).rounding(8.0),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(&sc.description);
+                        ui.horizontal_wrapped(|ui| {
+                            if !sc.source.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(format!("Inspired by {}", sc.source))
+                                        .small()
+                                        .weak(),
+                                );
+                            }
+                            for t in &sc.tags {
+                                ui.label(egui::RichText::new(t).small().weak().italics());
+                            }
+                        });
+                        ui.label(format!(
+                            "RAM: ≈ {} ({} widget layers, {} widgets, {} backdrop)",
+                            format_bytes_short(mem.total_bytes()),
+                            format_bytes_short(mem.widget_bytes),
+                            mem.widgets,
+                            format_bytes_short(mem.backdrop_bytes)
+                        ));
+                        ui.label(format!(
+                            "Widgets: {on} of {total} enabled · monitor {}×{}",
+                            mon_w, mon_h
+                        ));
+                        ui.add_space(4.0);
+                        if ui.button("Apply this scene").clicked() {
+                            do_apply = true;
+                        }
+                    });
+                if do_apply {
+                    apply_scene = Some(sc.clone());
+                }
+                if !open {
+                    state.scene_focus = None;
+                }
+            } else {
+                state.scene_focus = None;
+            }
+        }
+
+        if let Some(scene) = apply_scene {
+            self.apply_full_scene(&mut state, snapshot, &scene, (mon_x, mon_y, mon_w, mon_h));
+        }
+        if cleared {
+            for w in &mut state.settings.widgets {
+                w.enabled = false;
+            }
+            let _ = state.settings.save();
+            state.last_local_edit = Some(Instant::now());
+            if snapshot.connected {
+                self.send(
+                    Command::SetWidgetsConfig(state.settings.clone()),
+                    "Cleared all desktop widgets.",
+                );
+            }
+            self.notice = "Cleared all desktop widgets.".to_string();
+        }
+        // Two compact rows instead of one very long row, so the controls never
+        // run past the window edge; the 7 style presets live in a dropdown.
+        ui.vertical(|ui| {
+            let mut global_changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Engine:");
+                for eng in [
+                    wallpaper_core::WidgetRenderEngine::RustNative,
+                    wallpaper_core::WidgetRenderEngine::HtmlCss,
+                ] {
+                    if ui
+                        .selectable_label(state.settings.render_engine == eng, eng.label())
+                        .clicked()
+                    {
+                        state.settings.render_engine = eng;
+                        global_changed = true;
+                    }
+                }
+                ui.separator();
+                egui::ComboBox::from_id_salt("widget_style_preset")
+                    .selected_text(format!("Style: {}", state.settings.theme_preset.label()))
+                    .width(190.0)
+                    .show_ui(ui, |ui| {
+                        for preset in WidgetThemePreset::ALL {
+                            if ui
+                                .selectable_label(
+                                    state.settings.theme_preset == preset,
+                                    preset.label(),
+                                )
+                                .clicked()
+                            {
+                                state.settings.theme_preset = preset;
+                                global_changed = true;
+                            }
+                        }
+                    });
+                if ui
+                    .small_button("Apply Palette")
+                    .on_hover_text(
+                        "Set all widgets' accent colors to match the selected theme preset",
+                    )
+                    .clicked()
+                {
+                    let hex = state.settings.theme_preset.default_accent_hex().to_string();
+                    for w in &mut state.settings.widgets {
+                        w.accent_hex = hex.clone();
+                        w.bg_hex = None;
+                        w.corner_radius = None;
+                        w.border_width = None;
+                    }
+                    global_changed = true;
+                }
+                ui.separator();
+                ui.label("Backdrop:");
+                for bd in wallpaper_core::WidgetBackdrop::ALL {
+                    if ui
+                        .selectable_label(state.settings.backdrop == bd, bd.label())
+                        .clicked()
+                    {
+                        state.settings.backdrop = bd;
+                        global_changed = true;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                global_changed |= ui
+                    .checkbox(&mut state.settings.auto_theme_from_wallpaper, "Auto-Theme")
+                    .on_hover_text(
+                        "Automatically harmonize widget accents & Mica tint with the active wallpaper palette",
+                    )
+                    .changed();
+                global_changed |= ui
+                    .checkbox(&mut state.settings.light_mode, "Light Mode")
+                    .changed();
+                global_changed |= ui
+                    .checkbox(&mut state.settings.snap_to_grid, "Snap to Grid (16px)")
+                    .changed();
+                global_changed |= ui
+                    .checkbox(
+                        &mut state.settings.auto_hide_clock_on_scene_clock,
+                        "Auto-hide Clock on Scene Clock",
+                    )
+                    .changed();
+                ui.separator();
+                let icons_btn_lbl = if snapshot.desktop_icons_hidden {
+                    "👁 Show Desktop Icons"
+                } else {
+                    "🙈 Hide Desktop Icons"
+                };
+                if ui.button(icons_btn_lbl).clicked() {
+                    let next = !snapshot.desktop_icons_hidden;
+                    self.send(
+                        Command::SetDesktopIconsHidden { hidden: next },
+                        if next {
+                            "Hiding desktop icons…"
+                        } else {
+                            "Showing desktop icons…"
+                        },
+                    );
+                }
+            });
             if global_changed {
                 let _ = state.settings.save();
+                state.last_local_edit = Some(Instant::now());
                 if snapshot.connected {
                     self.send(
                         Command::SetWidgetsConfig(state.settings.clone()),
@@ -800,28 +1651,10 @@ impl DesktopApp {
                     );
                 }
             }
-            ui.separator();
-            let icons_btn_lbl = if snapshot.desktop_icons_hidden {
-                "👁 Show Desktop Icons"
-            } else {
-                "🙈 Hide Desktop Icons"
-            };
-            if ui.button(icons_btn_lbl).clicked() {
-                let next = !snapshot.desktop_icons_hidden;
-                self.send(
-                    Command::SetDesktopIconsHidden { hidden: next },
-                    if next {
-                        "Hiding desktop icons…"
-                    } else {
-                        "Showing desktop icons…"
-                    },
-                );
-            }
         });
         ui.add_space(10.0);
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            // --- Live Telemetry Summary Cards ---
+        // --- Live Telemetry Summary Cards ---
             ui.label(egui::RichText::new("Live System Telemetry").strong());
             ui.add_space(4.0);
             ui.columns(4, |cols| {
@@ -1010,18 +1843,24 @@ impl DesktopApp {
             let show_previews = state.show_previews;
             let theme_preset = state.settings.theme_preset;
             let light_mode = state.settings.light_mode;
+            let backdrop = state.settings.backdrop;
+            let auto_theme = state.settings.auto_theme_from_wallpaper;
             let html_mode =
                 state.settings.render_engine == wallpaper_core::WidgetRenderEngine::HtmlCss;
             #[cfg(windows)]
             let preview_stats = build_preview_stats(&stats);
+            #[cfg(windows)]
+            let preview_tx = ensure_widget_preview_worker(&mut state);
             let ui_ctx = ui.ctx().clone();
             let WidgetsTabState {
                 settings,
                 cached_audio_vol,
                 #[cfg(windows)]
-                overlay_fonts,
-                #[cfg(windows)]
                 widget_previews,
+                #[cfg(windows)]
+                widget_preview_pending,
+                #[cfg(windows)]
+                custom_widget_mtimes,
                 ..
             } = &mut *state;
 
@@ -1071,8 +1910,12 @@ impl DesktopApp {
                             stats: &preview_stats,
                             preset: theme_preset,
                             light_mode,
-                            fonts: overlay_fonts,
+                            backdrop,
+                            auto_theme,
                             cache: widget_previews,
+                            pending: widget_preview_pending,
+                            mtimes: custom_widget_mtimes,
+                            tx: &preview_tx,
                         };
                         draw_widget_preview_box(ui, widget, &mut pctx);
                         ui.add_space(6.0);
@@ -1807,6 +2650,36 @@ impl DesktopApp {
                         DesktopWidgetKind::DeskGlazeWorkbench => {
                             ui.small("Faithful perfree/deskglaze Workbench styled with theme-paper (#2B2520, #F1E6D6, #B4552D). Editable in Studio below.");
                         }
+                        DesktopWidgetKind::TokyoRail => {
+                            ui.small("Tokyo Night right-hand vertical rail (systray + disk bars + CPU/RAM + tracks). Part of the Tokyo Night full scene.");
+                        }
+                        DesktopWidgetKind::TokyoTopBox => {
+                            ui.small("Tokyo Night floating top box (date, time, uptime, bspwm/weather). Part of the Tokyo Night full scene.");
+                        }
+                        DesktopWidgetKind::AxarvaTopBar => {
+                            ui.small("Axarva/dotfiles-2.0 eww top bar (launcher, workspaces, clock, battery, sys tray, power).");
+                        }
+                        DesktopWidgetKind::AxarvaCenter => {
+                            ui.small("Axarva/dotfiles-2.0 centre column (date, clock, greeting, weather, picture frame, controls).");
+                        }
+                        DesktopWidgetKind::AxarvaDock => {
+                            ui.small("Axarva/dotfiles-2.0 macOS-style icon dock with brand-coloured app icons.");
+                        }
+                        DesktopWidgetKind::StudioGlass => {
+                            ui.small("Studio Glass: Windows 11 fluent acrylic top bar + weather/clock card with live wallpaper backdrop blur.");
+                        }
+                        DesktopWidgetKind::NoctaliaBar => {
+                            ui.small("Noctalia (MIT): floating capsule bar with workspaces, stacked clock, live CPU/RAM meters and a power pill.");
+                        }
+                        DesktopWidgetKind::MaterialDash => {
+                            ui.small("Material You dashboard (original design; layout studied from Caelestia, GPL-3.0): profile, weather, calendar, stacked clock, rings, media.");
+                        }
+                        DesktopWidgetKind::AtriumGlass => {
+                            ui.small("Atrium (MIT): glass weather + calendar card, now playing, system rings and date card over the blurred wallpaper.");
+                        }
+                        DesktopWidgetKind::YasbIslands => {
+                            ui.small("Yasb (MIT): Windows 11 dark islands bar with active window, workspaces, media transport and system tray.");
+                        }
                     }
                     if html_mode
                         && matches!(
@@ -1814,6 +2687,16 @@ impl DesktopApp {
                             DesktopWidgetKind::TokyoDashboard
                                 | DesktopWidgetKind::AxarvaSidebar
                                 | DesktopWidgetKind::AdiNordDashboard
+                                | DesktopWidgetKind::TokyoRail
+                                | DesktopWidgetKind::TokyoTopBox
+                                | DesktopWidgetKind::AxarvaTopBar
+                                | DesktopWidgetKind::AxarvaCenter
+                                | DesktopWidgetKind::AxarvaDock
+                                | DesktopWidgetKind::StudioGlass
+                                | DesktopWidgetKind::NoctaliaBar
+                                | DesktopWidgetKind::MaterialDash
+                                | DesktopWidgetKind::AtriumGlass
+                                | DesktopWidgetKind::YasbIslands
                                 | DesktopWidgetKind::DeskGlazeClock
                                 | DesktopWidgetKind::DeskGlazeWorkbench
                         )
@@ -1871,8 +2754,12 @@ impl DesktopApp {
                                             stats: &preview_stats,
                                             preset: theme_preset,
                                             light_mode,
-                                            fonts: overlay_fonts,
+                                            backdrop,
+                                            auto_theme,
                                             cache: widget_previews,
+                                            pending: widget_preview_pending,
+                                            mtimes: custom_widget_mtimes,
+                                            tx: &preview_tx,
                                         };
                                         draw_widget_preview_box(ui, pw, &mut pctx);
                                     },
@@ -1903,6 +2790,7 @@ impl DesktopApp {
             }
             if changed {
                 let _ = state.settings.save();
+                state.last_local_edit = Some(Instant::now());
                 if snapshot.connected {
                     self.send(
                         Command::SetWidgetsConfig(state.settings.clone()),
@@ -1948,6 +2836,8 @@ impl DesktopApp {
                                 Ok(path) => {
                                     #[cfg(windows)]
                                     state.widget_previews.clear();
+                #[cfg(windows)]
+                state.scene_previews.clear();
                                     state.eww_editor_status =
                                         format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy());
                                 }
@@ -1985,6 +2875,8 @@ impl DesktopApp {
                             .unwrap_or_default();
                         #[cfg(windows)]
                         state.widget_previews.clear();
+                #[cfg(windows)]
+                state.scene_previews.clear();
                         state.eww_editor_status = "Restored original repo layout.".to_string();
                     }
                 });
@@ -2320,62 +3212,6 @@ impl DesktopApp {
                 #[cfg(windows)]
                 if state.show_previews {
                     ui.add_space(8.0);
-                    let bar_bytes = serde_json::to_vec(&state.settings.mac_top_bar).unwrap_or_default();
-                    let dock_bytes = serde_json::to_vec(&state.settings.mac_dock).unwrap_or_default();
-                    let minute_bucket = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs() as i64
-                        / 60;
-                    let bar_stats_bucket = ((preview_stats.cpu_usage_pct as u64) << 16)
-                        | ((preview_stats.ram_pct as u64) << 8)
-                        | (preview_stats.battery_pct.unwrap_or(0) as u64);
-                    let bar_key = hash_preview_key(
-                        &bar_bytes,
-                        theme_preset,
-                        light_mode,
-                        minute_bucket,
-                        bar_stats_bucket,
-                    );
-                    if state
-                        .mac_top_bar_preview
-                        .as_ref()
-                        .is_none_or(|(k, _)| *k != bar_key)
-                    {
-                        let buf = wallpaper_windows::desktop_shell::render_mac_top_bar(
-                            &state.settings.mac_top_bar,
-                            &preview_stats,
-                            &state.overlay_fonts,
-                            1100,
-                            light_mode,
-                        );
-                        let tex = ui_ctx.load_texture(
-                            "mac_top_bar_preview",
-                            pixel_buffer_to_color_image(&buf),
-                            egui::TextureOptions::LINEAR,
-                        );
-                        state.mac_top_bar_preview = Some((bar_key, tex));
-                    }
-                    let dock_key = hash_preview_key(&dock_bytes, theme_preset, light_mode, 0, 0);
-                    if state
-                        .mac_dock_preview
-                        .as_ref()
-                        .is_none_or(|(k, _)| *k != dock_key)
-                    {
-                        let buf = wallpaper_windows::desktop_shell::render_mac_dock(
-                            &state.settings.mac_dock,
-                            &state.overlay_fonts,
-                            light_mode,
-                            Some(1),
-                        );
-                        let tex = ui_ctx.load_texture(
-                            "mac_dock_preview",
-                            pixel_buffer_to_color_image(&buf),
-                            egui::TextureOptions::LINEAR,
-                        );
-                        state.mac_dock_preview = Some((dock_key, tex));
-                    }
-
                     let preview_w = ui.available_width().clamp(200.0, 760.0);
                     let rect = paint_preview_backdrop(
                         ui,
@@ -2383,6 +3219,75 @@ impl DesktopApp {
                         light_mode,
                         accent,
                     );
+                    if ui.is_rect_visible(rect) {
+                        let bar_bytes =
+                            serde_json::to_vec(&state.settings.mac_top_bar).unwrap_or_default();
+                        let dock_bytes =
+                            serde_json::to_vec(&state.settings.mac_dock).unwrap_or_default();
+                        let minute_bucket = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64
+                            / 60;
+                        let bar_stats_bucket = ((preview_stats.cpu_usage_pct as u64) << 16)
+                            | ((preview_stats.ram_pct as u64) << 8)
+                            | (preview_stats.battery_pct.unwrap_or(0) as u64);
+                        let bar_key = hash_preview_key(
+                            &bar_bytes,
+                            theme_preset,
+                            light_mode,
+                            state.settings.backdrop,
+                            state.settings.auto_theme_from_wallpaper,
+                            minute_bucket,
+                            bar_stats_bucket,
+                        );
+                        if state
+                            .mac_top_bar_preview
+                            .as_ref()
+                            .is_none_or(|(k, _)| *k != bar_key)
+                        {
+                            let buf = wallpaper_windows::desktop_shell::render_mac_top_bar(
+                                &state.settings.mac_top_bar,
+                                &preview_stats,
+                                &state.overlay_fonts,
+                                1100,
+                                light_mode,
+                            );
+                            let tex = ui_ctx.load_texture(
+                                "mac_top_bar_preview",
+                                pixel_buffer_to_color_image(&buf),
+                                egui::TextureOptions::LINEAR,
+                            );
+                            state.mac_top_bar_preview = Some((bar_key, tex));
+                        }
+                        let dock_key = hash_preview_key(
+                            &dock_bytes,
+                            theme_preset,
+                            light_mode,
+                            state.settings.backdrop,
+                            state.settings.auto_theme_from_wallpaper,
+                            0,
+                            0,
+                        );
+                        if state
+                            .mac_dock_preview
+                            .as_ref()
+                            .is_none_or(|(k, _)| *k != dock_key)
+                        {
+                            let buf = wallpaper_windows::desktop_shell::render_mac_dock(
+                                &state.settings.mac_dock,
+                                &state.overlay_fonts,
+                                light_mode,
+                                Some(1),
+                            );
+                            let tex = ui_ctx.load_texture(
+                                "mac_dock_preview",
+                                pixel_buffer_to_color_image(&buf),
+                                egui::TextureOptions::LINEAR,
+                            );
+                            state.mac_dock_preview = Some((dock_key, tex));
+                        }
+                    }
                     if let Some((_, bar_tex)) = &state.mac_top_bar_preview {
                         let bh = (state.settings.mac_top_bar.height as f32).clamp(22.0, 32.0);
                         let bar_rect = egui::Rect::from_min_size(
@@ -2879,7 +3784,7 @@ impl DesktopApp {
                                         state.pack_preview_failed.clear();
                                     }
                                     ui.small(format!(
-                                        "Page {} / {} ({}–{} of {})",
+                                        "Page {} / {} (items {}–{} of {})",
                                         state.pack_page + 1,
                                         total_pages,
                                         start + 1,
@@ -3033,7 +3938,7 @@ impl DesktopApp {
                     }
                 }
             });
-
+        // Close Scene Gallery + Widgets ScrollArea
         });
     }
 }

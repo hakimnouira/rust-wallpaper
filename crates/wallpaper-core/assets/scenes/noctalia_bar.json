@@ -1,0 +1,64 @@
+{
+  "id": "noctalia_bar",
+  "name": "Noctalia · Capsule Bar",
+  "source_repo": "https://github.com/noctalia-dev/noctalia",
+  "width": 1896,
+  "height": 44,
+  "builtin_version": 2,
+  "root": {
+    "type": "row",
+    "style": { "spacing": 10, "align_items": "center" },
+    "children": [
+      {
+        "type": "row",
+        "style": { "width": 640, "height": 40, "background": "#1E222AF2", "border_radius": 12, "border_color": "#565B66", "border_width": 1, "padding": 6, "spacing": 6, "align_items": "center" },
+        "children": [
+          { "type": "badge", "text": "", "icon": "terminal", "style": { "width": 28, "height": 28, "background": "#E6B45026", "border_radius": 9, "color": "#E6B450", "action": "open:widgets" } },
+          { "type": "label", "text": "1", "style": { "width": 26, "height": 28, "background": "#E6B450", "border_radius": 9, "color": "#0B0E14", "font_size": 13, "font_weight": 600, "align": "center" } },
+          { "type": "label", "text": "2", "style": { "width": 26, "height": 28, "border_radius": 9, "color": "#8E959E", "font_size": 13, "font_weight": 500, "align": "center" } },
+          { "type": "label", "text": "3", "style": { "width": 26, "height": 28, "border_radius": 9, "color": "#8E959E", "font_size": 13, "font_weight": 500, "align": "center" } },
+          { "type": "label", "text": "4", "style": { "width": 26, "height": 28, "border_radius": 9, "color": "#8E959E", "font_size": 13, "font_weight": 500, "align": "center" } },
+          { "type": "label", "text": "5", "style": { "width": 26, "height": 28, "border_radius": 9, "color": "#8E959E", "font_size": 13, "font_weight": 500, "align": "center" } },
+              { "type": "icon", "name": "globe", "size": 16, "style": { "width": 22, "color": "#39BAE6" } },
+          { "type": "label", "text": "Desktop · RustWallpaper", "style": { "width": 168, "font_size": 13.5, "font_weight": 500, "color": "#D1D1C7" } },
+          { "type": "icon", "name": "music", "size": 15, "style": { "width": 20, "color": "#AAD94C" } },
+          { "type": "label", "text": "{media_title}", "style": { "width": 150, "font_size": 12.5, "font_weight": 500, "color": "#8E959E", "action": "media.play_pause" } }
+        ]
+      },
+      { "type": "spacer", "size": 182 },
+      {
+        "type": "row",
+        "style": { "width": 210, "height": 40, "background": "#1E222AF2", "border_radius": 12, "border_color": "#565B66", "border_width": 1, "padding": 6, "spacing": 8, "align_items": "center", "justify": "center" },
+        "children": [
+          {
+            "type": "column", "style": { "width": 198, "spacing": 0, "justify": "center", "align_items": "center" },
+            "children": [
+              { "type": "label", "text": "{time24}", "style": { "width": 196, "height": 22, "font_family": "inter-display", "font_size": 18, "font_weight": 600, "color": "#D1D1C7", "align": "center" } },
+              { "type": "label", "text": "{weekday_short} {month_day}", "style": { "width": 196, "height": 14, "font_size": 11, "font_weight": 500, "color": "#8E959E", "align": "center" } }
+            ]
+          }
+        ]
+      },
+      { "type": "spacer", "size": 182 },
+      {
+        "type": "row",
+        "style": { "width": 640, "height": 40, "background": "#1E222AF2", "border_radius": 12, "border_color": "#565B66", "border_width": 1, "padding": 6, "spacing": 8, "align_items": "center", "justify": "end" },
+        "children": [
+          { "type": "icon", "name": "cpu", "size": 16, "style": { "width": 20, "color": "#D95757" } },
+          { "type": "label", "text": "{cpu}", "style": { "width": 54, "font_size": 13, "font_weight": 500, "color": "#D1D1C7", "action": "open:monitor" } },
+          { "type": "bar", "metric": "cpu", "style": { "width": 56, "height": 6, "color": "#D95757", "track_color": "#565B66", "border_radius": 3 } },
+          { "type": "icon", "name": "memory", "size": 16, "style": { "width": 20, "color": "#53BDFA" } },
+          { "type": "label", "text": "{ram}", "style": { "width": 54, "font_size": 13, "font_weight": 500, "color": "#D1D1C7", "action": "open:monitor" } },
+          { "type": "bar", "metric": "ram", "style": { "width": 56, "height": 6, "color": "#53BDFA", "track_color": "#565B66", "border_radius": 3 } },
+          { "type": "icon", "name": "wifi", "size": 16, "style": { "width": 20, "color": "#8E959E" } },
+          { "type": "icon", "name": "volume", "size": 16, "style": { "width": 20, "color": "#E6B450", "action": "media.mute" } },
+          { "type": "label", "text": "{vol}", "style": { "width": 46, "font_size": 13, "font_weight": 500, "color": "#D1D1C7" } },
+          { "type": "icon", "name": "battery", "size": 16, "style": { "width": 20, "color": "#AAD94C" } },
+          { "type": "label", "text": "{bat}", "style": { "width": 44, "font_size": 13, "font_weight": 500, "color": "#D1D1C7" } },
+          { "type": "badge", "text": "", "icon": "sliders", "style": { "width": 28, "height": 28, "background": "#39BAE626", "border_radius": 9, "color": "#39BAE6", "action": "open:settings" } },
+          { "type": "badge", "text": "", "icon": "power", "style": { "width": 28, "height": 28, "background": "#D9575726", "border_radius": 9, "color": "#D95757", "action": "power.lock" } }
+        ]
+      }
+    ]
+  }
+}

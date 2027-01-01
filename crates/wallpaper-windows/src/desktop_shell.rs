@@ -1,9 +1,9 @@
 //! Native macOS-inspired desktop shell overlays:
-//! 1. **macOS Glass Dock (`RustWallpaperMacDock`)** — bottom-center frosted glass dock
+//! 1. **macOS Glass Dock (`RustWallpaperMacDock`)** ??? bottom-center frosted glass dock
 //!    with real extracted app icons, running dot indicators, hover magnification & tooltips.
-//! 2. **macOS Top Menu Bar (`RustWallpaperMacTopBar`)** — top-edge frosted bar showing
+//! 2. **macOS Top Menu Bar (`RustWallpaperMacTopBar`)** ??? top-edge frosted bar showing
 //!    active window title, quick actions (`RustWallpaper`, `Hide Icons`), CPU/RAM, Battery & Clock.
-//! 3. **Custom App Group Widgets (`RustWallpaperAppGroup`)** — Fences / macOS App Library
+//! 3. **Custom App Group Widgets (`RustWallpaperAppGroup`)** ??? Fences / macOS App Library
 //!    floating folders on the desktop with real extracted icons & click-to-launch.
 //! 4. Safe Windows Taskbar hide/restore helper (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`).
 
@@ -210,7 +210,7 @@ pub fn render_mac_top_bar(
             if stats.on_battery == Some(true) {
                 if let Some(secs) = stats.battery_time_remaining_secs {
                     btxt.push_str(&format!(
-                        " · {}",
+                        " ?? {}",
                         wallpaper_core::telemetry::format_duration_hm(secs)
                     ));
                 }
@@ -233,7 +233,7 @@ pub fn render_mac_top_bar(
     }
     if cfg.show_cpu_ram {
         let sys_txt = format!(
-            "CPU {:.0}%  ·  RAM {:.0}%",
+            "CPU {:.0}%  ??  RAM {:.0}%",
             stats.cpu_usage_pct, stats.ram_pct
         );
         let sw = sys_txt.len() as f32 * 6.4 + 8.0;
@@ -1153,9 +1153,7 @@ mod platform {
                     let want_reserve = settings.mac_top_bar.reserve_work_area;
                     let bar_h = buf.height.max(1);
                     if want_reserve {
-                        if self.top_bar_appbar.is_none()
-                            || self.top_bar_appbar_height != bar_h
-                        {
+                        if self.top_bar_appbar.is_none() || self.top_bar_appbar_height != bar_h {
                             self.top_bar_appbar = None; // drop old reservation first
                             let rect = crate::app_bar::AppBarRect {
                                 x: 0,
@@ -1802,10 +1800,7 @@ mod tests {
 
     #[test]
     fn renders_mac_dock_top_bar_and_app_group_without_panic() {
-        let fonts = OverlayFonts {
-            regular: None,
-            bold: None,
-        };
+        let fonts = OverlayFonts::none();
         let stats = SystemStats {
             cpu_usage_pct: 12.0,
             ram_pct: 42.0,

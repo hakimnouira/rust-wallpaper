@@ -1,0 +1,39 @@
+{
+  "id": "tokyo_topbox",
+  "name": "Tokyo Night · Terminal Box",
+  "source_repo": "https://github.com/rxyhn/tokyo",
+  "width": 470,
+  "height": 46,
+  "builtin_version": 2,
+  "root": {
+    "type": "row",
+    "style": {
+      "background": "#16161EF0",
+      "border_color": "#414868",
+      "border_width": 1,
+      "border_radius": 10,
+      "padding": 9,
+      "spacing": 10,
+      "align_items": "center"
+    },
+    "children": [
+      {
+        "type": "badge",
+        "text": "",
+        "icon": "terminal",
+        "style": { "width": 28, "height": 28, "tile_bg": "#7AA2F7", "tile_bg2": "#7DCFFF", "color": "#16161E", "border_radius": 8, "action": "open:widgets" }
+      },
+      {
+        "type": "label",
+        "text": "{user}@{host}",
+        "style": { "width": 190, "height": 24, "font_family": "mono", "font_size": 12.5, "font_weight": 600, "color": "#7AA2F7" }
+      },
+      {
+        "type": "label",
+        "text": "~ / Tokyo Night",
+        "style": { "width": 150, "height": 24, "font_family": "mono", "font_size": 12.5, "font_weight": 700, "color": "#BB9AF7" }
+      },
+      { "type": "spacer" }
+    ]
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "id": "axarva_center",
+  "name": "Axarva · Center",
+  "source_repo": "https://github.com/Axarva/dotfiles-2.0",
+  "width": 760,
+  "height": 260,
+  "builtin_version": 2,
+  "root": {
+    "type": "row",
+    "style": { "spacing": 16 },
+    "children": [
+      {
+        "type": "column",
+        "style": { "width": 360, "background": "#1E1E2EE6", "border_radius": 18, "padding": 18, "spacing": 12, "border_color": "#313244", "border_width": 1, "justify": "center", "action": "open:monitor" },
+        "children": [
+          { "type": "label", "text": "SYSTEM INFO", "style": { "height": 18, "font_size": 10.5, "font_weight": 700, "color": "#6C7086", "tracking": 0.14 } },
+          {
+            "type": "row", "style": { "height": 28, "spacing": 10, "align_items": "center" },
+            "children": [
+              { "type": "icon", "name": "cpu", "size": 16, "style": { "width": 22, "color": "#F38BA8" } },
+              { "type": "label", "text": "CPU", "style": { "font_size": 12.5, "font_weight": 500, "color": "#9399B2" } },
+              { "type": "bar", "metric": "cpu", "style": { "width": 150, "height": 6, "color": "#F38BA8", "track_color": "#313244" } },
+              { "type": "label", "text": "{cpu}", "style": { "width": 50, "font_size": 12, "font_weight": 700, "color": "#CDD6F4", "align": "right" } }
+            ]
+          },
+          {
+            "type": "row", "style": { "height": 28, "spacing": 10, "align_items": "center" },
+            "children": [
+              { "type": "icon", "name": "memory", "size": 16, "style": { "width": 22, "color": "#CBA6F7" } },
+              { "type": "label", "text": "MEM", "style": { "font_size": 12.5, "font_weight": 500, "color": "#9399B2" } },
+              { "type": "bar", "metric": "ram", "style": { "width": 150, "height": 6, "color": "#CBA6F7", "track_color": "#313244" } },
+              { "type": "label", "text": "{ram}", "style": { "width": 50, "font_size": 12, "font_weight": 700, "color": "#CDD6F4", "align": "right" } }
+            ]
+          },
+          {
+            "type": "row", "style": { "height": 28, "spacing": 10, "align_items": "center" },
+            "children": [
+              { "type": "icon", "name": "disk", "size": 16, "style": { "width": 22, "color": "#89B4FA" } },
+              { "type": "label", "text": "DISK", "style": { "font_size": 12.5, "font_weight": 500, "color": "#9399B2" } },
+              { "type": "bar", "metric": "disk", "style": { "width": 150, "height": 6, "color": "#89B4FA", "track_color": "#313244" } },
+              { "type": "label", "text": "{disk}", "style": { "width": 50, "font_size": 12, "font_weight": 700, "color": "#CDD6F4", "align": "right" } }
+            ]
+          },
+          {
+            "type": "row", "style": { "height": 28, "spacing": 10, "align_items": "center" },
+            "children": [
+              { "type": "icon", "name": "battery", "size": 16, "style": { "width": 22, "color": "#A6E3A1" } },
+              { "type": "label", "text": "BAT", "style": { "font_size": 12.5, "font_weight": 500, "color": "#9399B2" } },
+              { "type": "bar", "metric": "bat", "style": { "width": 150, "height": 6, "color": "#A6E3A1", "track_color": "#313244" } },
+              { "type": "label", "text": "{bat}", "style": { "width": 50, "font_size": 12, "font_weight": 700, "color": "#CDD6F4", "align": "right" } }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "style": { "background": "#1E1E2EE6", "border_radius": 18, "padding": 16, "spacing": 6, "align_items": "end", "justify": "center", "border_color": "#CBA6F7", "border_width": 2 },
+        "children": [
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 18, "background": "#F38BA8", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 34, "background": "#F38BA8", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 52, "background": "#F38BA8", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 40, "background": "#F38BA8", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 66, "background": "#F38BA8", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 84, "background": "#F38BA8", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 58, "background": "#F38BA8", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 96, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 70, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 112, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 88, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 124, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 92, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 104, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 74, "background": "#F5C2E7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 118, "background": "#CBA6F7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 86, "background": "#CBA6F7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 64, "background": "#CBA6F7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 98, "background": "#CBA6F7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 72, "background": "#CBA6F7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 56, "background": "#CBA6F7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 40, "background": "#CBA6F7", "border_radius": 5 } },
+          { "type": "badge", "text": "", "style": { "width": 9, "height": 22, "background": "#CBA6F7", "border_radius": 5 } }
+        ]
+      }
+    ]
+  }
+}
