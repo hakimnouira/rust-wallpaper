@@ -343,7 +343,7 @@ pub struct NativeScenePlayer {
     alive: Arc<AtomicBool>,
     has_clock: bool,
     audio_urls: Vec<PathBuf>,
-    audio_child: Mutex<Option<Child>>,
+    audio_child: Mutex<Option<SceneAudio>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -616,17 +616,16 @@ impl NativeScenePlayer {
 
     fn stop_audio(&self) {
         if let Ok(mut guard) = self.audio_child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Some(audio) = guard.take() {
+                audio.kill();
             }
         }
     }
 
     fn sync_audio(&self) {
-        if self.audio_urls.is_empty() {
+        let Some(track) = self.audio_urls.first() else {
             return;
-        }
+        };
         let (paused, muted, volume) = match self.control.state.lock() {
             Ok(g) => (g.paused, g.muted, g.volume),
             Err(_) => return,
@@ -635,33 +634,90 @@ impl NativeScenePlayer {
             self.stop_audio();
             return;
         }
-        if let Ok(mut guard) = self.audio_child.lock() {
-            if let Some(child) = guard.as_mut() {
-                if matches!(child.try_wait(), Ok(None)) {
+        let percent = (volume * 100.0).round() as i32;
+        let Ok(mut guard) = self.audio_child.lock() else {
+            return;
+        };
+        if let Some(audio) = guard.as_mut() {
+            if matches!(audio.child.try_wait(), Ok(None)) {
+                // Change the volume in place so the track does not start over.
+                if audio.volume == percent {
+                    return;
+                }
+                if send_ipc(&audio.pipe, &volume_command(percent)).is_ok() {
+                    audio.volume = percent;
                     return;
                 }
             }
-            if let Ok(mpv_exe) = find_mpv_executable() {
-                if let Some(first_audio) = self.audio_urls.first() {
-                    let vol_arg = format!("--volume={}", (volume * 100.0).round() as i32);
-                    if let Ok(child) = Command::new(mpv_exe)
-                        .arg("--no-video")
-                        .arg("--no-terminal")
-                        .arg("--loop-file=inf")
-                        .arg(vol_arg)
-                        .arg(first_audio)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .creation_flags(CREATE_NO_WINDOW.0)
-                        .spawn()
-                    {
-                        *guard = Some(child);
-                    }
-                }
-            }
+        }
+        // Not running, or it did not accept the command: (re)start it.
+        if let Some(old) = guard.take() {
+            old.kill();
+        }
+        let Ok(mpv_exe) = find_mpv_executable() else {
+            return;
+        };
+        static NEXT_PIPE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let pipe = format!(
+            r"\\.\pipe\rustwallpaper-scene-audio-{}-{}",
+            std::process::id(),
+            NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+        );
+        if let Ok(child) = Command::new(mpv_exe)
+            .args(audio_args(&pipe, percent))
+            .arg("--")
+            .arg(track)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+        {
+            *guard = Some(SceneAudio {
+                child,
+                pipe,
+                volume: percent,
+            });
         }
     }
+}
+
+/// The mpv process playing a scene's audio track.
+struct SceneAudio {
+    child: Child,
+    pipe: String,
+    volume: i32,
+}
+
+impl SceneAudio {
+    fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// mpv options for scene audio. User config and scripts are never loaded.
+fn audio_args(pipe: &str, percent: i32) -> [String; 7] {
+    [
+        "--no-config".into(),
+        "--load-scripts=no".into(),
+        "--no-video".into(),
+        "--no-terminal".into(),
+        "--loop-file=inf".into(),
+        format!("--volume={percent}"),
+        format!("--input-ipc-server={pipe}"),
+    ]
+}
+
+fn volume_command(percent: i32) -> String {
+    format!("{{\"command\":[\"set_property\",\"volume\",{percent}]}}\n")
+}
+
+fn send_ipc(pipe: &str, command: &str) -> std::io::Result<()> {
+    std::io::Write::write_all(
+        &mut fs::OpenOptions::new().read(true).write(true).open(pipe)?,
+        command.as_bytes(),
+    )
 }
 
 impl Drop for NativeScenePlayer {
@@ -1731,8 +1787,42 @@ impl ShaderBank {
     }
 }
 
+/// Remembers uniform locations so the driver is asked only once per shader.
+struct UniformCache<P, L> {
+    locations: std::cell::RefCell<HashMap<(P, &'static str), Option<L>>>,
+}
+
+impl<P: Copy + Eq + std::hash::Hash, L: Clone> UniformCache<P, L> {
+    fn new() -> Self {
+        Self {
+            locations: Default::default(),
+        }
+    }
+
+    fn get(&self, program: P, name: &'static str, query: impl FnOnce() -> Option<L>) -> Option<L> {
+        self.locations
+            .borrow_mut()
+            .entry((program, name))
+            .or_insert_with(query)
+            .clone()
+    }
+}
+
+type GlUniforms = UniformCache<glow::Program, glow::UniformLocation>;
+
+unsafe fn uniform(
+    gl: &glow::Context,
+    cache: &GlUniforms,
+    program: glow::Program,
+    name: &'static str,
+) -> Option<glow::UniformLocation> {
+    cache.get(program, name, || gl.get_uniform_location(program, name))
+}
+
+#[allow(clippy::too_many_arguments)]
 unsafe fn set_common_uniforms(
     gl: &glow::Context,
+    cache: &GlUniforms,
     prog: glow::Program,
     rect: [f32; 4],
     angle: f32,
@@ -1740,41 +1830,42 @@ unsafe fn set_common_uniforms(
     cover: [f32; 2],
     parallax: [f32; 2],
 ) {
-    if let Some(loc) = gl.get_uniform_location(prog, "u_rect") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_rect") {
         gl.uniform_4_f32(Some(&loc), rect[0], rect[1], rect[2], rect[3]);
     }
-    if let Some(loc) = gl.get_uniform_location(prog, "u_angle") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_angle") {
         gl.uniform_1_f32(Some(&loc), angle);
     }
-    if let Some(loc) = gl.get_uniform_location(prog, "u_scene") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_scene") {
         gl.uniform_2_f32(Some(&loc), scene[0], scene[1]);
     }
-    if let Some(loc) = gl.get_uniform_location(prog, "u_cover") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_cover") {
         gl.uniform_2_f32(Some(&loc), cover[0], cover[1]);
     }
-    if let Some(loc) = gl.get_uniform_location(prog, "u_parallax") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_parallax") {
         gl.uniform_2_f32(Some(&loc), parallax[0], parallax[1]);
     }
 }
 
 unsafe fn set_post_uniforms(
     gl: &glow::Context,
+    cache: &GlUniforms,
     prog: glow::Program,
     saturation: f32,
     contrast: f32,
     fade: f32,
     audio_energy: f32,
 ) {
-    if let Some(loc) = gl.get_uniform_location(prog, "u_saturation") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_saturation") {
         gl.uniform_1_f32(Some(&loc), saturation);
     }
-    if let Some(loc) = gl.get_uniform_location(prog, "u_contrast") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_contrast") {
         gl.uniform_1_f32(Some(&loc), contrast);
     }
-    if let Some(loc) = gl.get_uniform_location(prog, "u_fade") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_fade") {
         gl.uniform_1_f32(Some(&loc), fade);
     }
-    if let Some(loc) = gl.get_uniform_location(prog, "u_audio_energy") {
+    if let Some(loc) = uniform(gl, cache, prog, "u_audio_energy") {
         gl.uniform_1_f32(Some(&loc), audio_energy);
     }
 }
@@ -1965,6 +2056,7 @@ fn run_gl_render_loop(
             .map(|(i, o)| (o.id, i))
             .collect();
 
+        let uniforms = GlUniforms::new();
         gl.enable(glow::BLEND);
         let _ = init_tx.send(Ok(()));
 
@@ -2149,6 +2241,7 @@ fn run_gl_render_loop(
                         gl.use_program(Some(shaders.waterripple));
                         set_common_uniforms(
                             &gl,
+                            &uniforms,
                             shaders.waterripple,
                             rect,
                             angle,
@@ -2158,6 +2251,7 @@ fn run_gl_render_loop(
                         );
                         set_post_uniforms(
                             &gl,
+                            &uniforms,
                             shaders.waterripple,
                             effective_saturation,
                             effective_contrast,
@@ -2166,7 +2260,7 @@ fn run_gl_render_loop(
                         );
                         gl.active_texture(glow::TEXTURE0);
                         gl.bind_texture(glow::TEXTURE_2D, Some(tex0));
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_tex0") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_tex0") {
                             gl.uniform_1_i32(Some(&loc), 0);
                         }
                         let mask_tex = wr
@@ -2179,17 +2273,17 @@ fn run_gl_render_loop(
                             gl.active_texture(glow::TEXTURE1);
                             gl.bind_texture(glow::TEXTURE_2D, Some(mt));
                             if let Some(loc) =
-                                gl.get_uniform_location(shaders.waterripple, "u_mask")
+                                uniform(&gl, &uniforms, shaders.waterripple, "u_mask")
                             {
                                 gl.uniform_1_i32(Some(&loc), 1);
                             }
                             if let Some(loc) =
-                                gl.get_uniform_location(shaders.waterripple, "u_hasMask")
+                                uniform(&gl, &uniforms, shaders.waterripple, "u_hasMask")
                             {
                                 gl.uniform_1_f32(Some(&loc), 1.0);
                             }
                         } else if let Some(loc) =
-                            gl.get_uniform_location(shaders.waterripple, "u_hasMask")
+                            uniform(&gl, &uniforms, shaders.waterripple, "u_hasMask")
                         {
                             gl.uniform_1_f32(Some(&loc), 0.0);
                         }
@@ -2203,49 +2297,49 @@ fn run_gl_render_loop(
                             gl.active_texture(glow::TEXTURE2);
                             gl.bind_texture(glow::TEXTURE_2D, Some(nt));
                             if let Some(loc) =
-                                gl.get_uniform_location(shaders.waterripple, "u_normal")
+                                uniform(&gl, &uniforms, shaders.waterripple, "u_normal")
                             {
                                 gl.uniform_1_i32(Some(&loc), 2);
                             }
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_time") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_time") {
                             gl.uniform_1_f32(Some(&loc), elapsed);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_speed") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_speed") {
                             gl.uniform_1_f32(Some(&loc), param_f32(wr, "ripple_speed", 0.08));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_scale") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_scale") {
                             gl.uniform_1_f32(Some(&loc), param_f32(wr, "ripple_scale", 3.5));
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.waterripple, "u_strength")
+                            uniform(&gl, &uniforms, shaders.waterripple, "u_strength")
                         {
                             gl.uniform_1_f32(
                                 Some(&loc),
                                 param_f32(wr, "ripple_strength", 0.14) * settings.effect_intensity,
                             );
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_ratio") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_ratio") {
                             gl.uniform_1_f32(Some(&loc), param_f32(wr, "ripple_ratio", 1.0));
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.waterripple, "u_scrollSpeed")
+                            uniform(&gl, &uniforms, shaders.waterripple, "u_scrollSpeed")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(wr, "scroll_speed", 0.0));
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.waterripple, "u_direction")
+                            uniform(&gl, &uniforms, shaders.waterripple, "u_direction")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(wr, "scroll_direction", 0.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_res0") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_res0") {
                             let res = obj.texture_size.unwrap_or([bundle.width, bundle.height]);
                             gl.uniform_2_f32(Some(&loc), res[0] as f32, res[1] as f32);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_color") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_color") {
                             gl.uniform_3_f32(Some(&loc), eff_color[0], eff_color[1], eff_color[2]);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.waterripple, "u_alpha") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.waterripple, "u_alpha") {
                             gl.uniform_1_f32(Some(&loc), obj.alpha);
                         }
                         gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
@@ -2261,6 +2355,7 @@ fn run_gl_render_loop(
                         gl.use_program(Some(prog));
                         set_common_uniforms(
                             &gl,
+                            &uniforms,
                             prog,
                             rect,
                             angle,
@@ -2270,6 +2365,7 @@ fn run_gl_render_loop(
                         );
                         set_post_uniforms(
                             &gl,
+                            &uniforms,
                             prog,
                             effective_saturation,
                             effective_contrast,
@@ -2278,31 +2374,31 @@ fn run_gl_render_loop(
                         );
                         gl.active_texture(glow::TEXTURE0);
                         gl.bind_texture(glow::TEXTURE_2D, Some(tex0));
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_tex0") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_tex0") {
                             gl.uniform_1_i32(Some(&loc), 0);
                         }
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_color") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_color") {
                             gl.uniform_3_f32(Some(&loc), eff_color[0], eff_color[1], eff_color[2]);
                         }
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_alpha") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_alpha") {
                             gl.uniform_1_f32(Some(&loc), obj.alpha);
                         }
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_time") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_time") {
                             gl.uniform_1_f32(Some(&loc), elapsed);
                         }
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_speed") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_speed") {
                             gl.uniform_1_f32(Some(&loc), param_f32(eff, "speed", 1.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_strength") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_strength") {
                             gl.uniform_1_f32(
                                 Some(&loc),
                                 param_f32(eff, "strength", 1.0) * settings.effect_intensity,
                             );
                         }
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_scale") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_scale") {
                             gl.uniform_1_f32(Some(&loc), param_f32(eff, "scale", 1.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(prog, "u_scrollVel") {
+                        if let Some(loc) = uniform(&gl, &uniforms, prog, "u_scrollVel") {
                             gl.uniform_2_f32(
                                 Some(&loc),
                                 param_f32(eff, "speedx", 0.05),
@@ -2314,6 +2410,7 @@ fn run_gl_render_loop(
                         gl.use_program(Some(shaders.quad));
                         set_common_uniforms(
                             &gl,
+                            &uniforms,
                             shaders.quad,
                             rect,
                             angle,
@@ -2323,6 +2420,7 @@ fn run_gl_render_loop(
                         );
                         set_post_uniforms(
                             &gl,
+                            &uniforms,
                             shaders.quad,
                             effective_saturation,
                             effective_contrast,
@@ -2331,13 +2429,13 @@ fn run_gl_render_loop(
                         );
                         gl.active_texture(glow::TEXTURE0);
                         gl.bind_texture(glow::TEXTURE_2D, Some(tex0));
-                        if let Some(loc) = gl.get_uniform_location(shaders.quad, "u_tex0") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.quad, "u_tex0") {
                             gl.uniform_1_i32(Some(&loc), 0);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.quad, "u_color") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.quad, "u_color") {
                             gl.uniform_3_f32(Some(&loc), eff_color[0], eff_color[1], eff_color[2]);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.quad, "u_alpha") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.quad, "u_alpha") {
                             gl.uniform_1_f32(Some(&loc), obj.alpha);
                         }
                         gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
@@ -2398,6 +2496,7 @@ fn run_gl_render_loop(
                     gl.use_program(Some(shaders.text_fx));
                     set_common_uniforms(
                         &gl,
+                        &uniforms,
                         shaders.text_fx,
                         rect,
                         angle,
@@ -2407,6 +2506,7 @@ fn run_gl_render_loop(
                     );
                     set_post_uniforms(
                         &gl,
+                        &uniforms,
                         shaders.text_fx,
                         effective_saturation,
                         effective_contrast,
@@ -2415,68 +2515,68 @@ fn run_gl_render_loop(
                     );
                     gl.active_texture(glow::TEXTURE0);
                     gl.bind_texture(glow::TEXTURE_2D, Some(*text_tex));
-                    if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_tex0") {
+                    if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_tex0") {
                         gl.uniform_1_i32(Some(&loc), 0);
                     }
-                    if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_color") {
+                    if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_color") {
                         gl.uniform_3_f32(Some(&loc), obj.color[0], obj.color[1], obj.color[2]);
                     }
-                    if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_alpha") {
+                    if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_alpha") {
                         gl.uniform_1_f32(Some(&loc), obj.alpha);
                     }
 
                     if let Some(grad) = obj.effects.iter().find(|e| e.kind == "color_gradient") {
                         let c0 = param_vec3(grad, &["起始颜色", "colorstart"], [1.0, 1.0, 1.0]);
                         let c1 = param_vec3(grad, &["结束颜色", "colorend"], [0.8, 0.9, 1.0]);
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_hasGrad") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_hasGrad") {
                             gl.uniform_1_f32(Some(&loc), 1.0);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_gradStart") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_gradStart") {
                             gl.uniform_3_f32(Some(&loc), c0[0], c0[1], c0[2]);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_gradEnd") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_gradEnd") {
                             gl.uniform_3_f32(Some(&loc), c1[0], c1[1], c1[2]);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_gradAngle") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_gradAngle") {
                             gl.uniform_1_f32(Some(&loc), param_f32(grad, "渐变角度", 90.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_gradScale") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_gradScale") {
                             gl.uniform_1_f32(Some(&loc), param_f32(grad, "渐变缩放", 1.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_gradOffset")
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_gradOffset")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(grad, "中心偏移", 0.5));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_gradOpacity")
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_gradOpacity")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(grad, "效果不透明度", 1.0));
                         }
-                    } else if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_hasGrad")
+                    } else if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_hasGrad")
                     {
                         gl.uniform_1_f32(Some(&loc), 0.0);
                     }
 
                     if let Some(fade) = obj.effects.iter().find(|e| e.kind == "gradient_fade") {
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_hasFade") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_hasFade") {
                             gl.uniform_1_f32(Some(&loc), 1.0);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_fadeAngle") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_fadeAngle") {
                             gl.uniform_1_f32(Some(&loc), param_f32(fade, "angle", 90.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_fadeStart") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_fadeStart") {
                             gl.uniform_1_f32(Some(&loc), param_f32(fade, "fadeStart", 0.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_fadeEnd") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_fadeEnd") {
                             gl.uniform_1_f32(Some(&loc), param_f32(fade, "fadeEnd", 1.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_startAlpha")
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_startAlpha")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(fade, "startAlpha", 1.0));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_endAlpha") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_endAlpha") {
                             gl.uniform_1_f32(Some(&loc), param_f32(fade, "endAlpha", 0.0));
                         }
-                    } else if let Some(loc) = gl.get_uniform_location(shaders.text_fx, "u_hasFade")
+                    } else if let Some(loc) = uniform(&gl, &uniforms, shaders.text_fx, "u_hasFade")
                     {
                         gl.uniform_1_f32(Some(&loc), 0.0);
                     }
@@ -2493,6 +2593,7 @@ fn run_gl_render_loop(
                         gl.use_program(Some(shaders.lightshafts));
                         set_common_uniforms(
                             &gl,
+                            &uniforms,
                             shaders.lightshafts,
                             rect,
                             angle,
@@ -2502,6 +2603,7 @@ fn run_gl_render_loop(
                         );
                         set_post_uniforms(
                             &gl,
+                            &uniforms,
                             shaders.lightshafts,
                             effective_saturation,
                             effective_contrast,
@@ -2511,40 +2613,40 @@ fn run_gl_render_loop(
                         let c0 = param_vec3(ls, &["colorastart"], [1.0, 1.0, 1.0]);
                         let c1 = param_vec3(ls, &["colorend"], [0.44, 0.89, 1.0]);
                         let ray_mode = ls.combos.get("RAYMODE").copied().unwrap_or(1) as i32;
-                        if let Some(loc) = gl.get_uniform_location(shaders.lightshafts, "u_time") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.lightshafts, "u_time") {
                             gl.uniform_1_f32(Some(&loc), elapsed);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.lightshafts, "u_rayMode")
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.lightshafts, "u_rayMode")
                         {
                             gl.uniform_1_i32(Some(&loc), ray_mode);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.lightshafts, "u_center")
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.lightshafts, "u_center")
                         {
                             gl.uniform_2_f32(Some(&loc), 0.5, 0.5);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.lightshafts, "u_scale") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.lightshafts, "u_scale") {
                             let sc = param_vec3(ls, &["rayscale"], [0.66, 1.01, 0.0]);
                             gl.uniform_2_f32(Some(&loc), sc[0], sc[1]);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.lightshafts, "u_feather")
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.lightshafts, "u_feather")
                         {
                             let ft = param_vec3(ls, &["rayfeather"], [0.01, 0.07, 0.0]);
                             gl.uniform_2_f32(Some(&loc), ft[0], ft[1]);
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.lightshafts, "u_radius")
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.lightshafts, "u_radius")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(ls, "rayradius", 0.14));
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.lightshafts, "u_smoothness")
+                            uniform(&gl, &uniforms, shaders.lightshafts, "u_smoothness")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(ls, "raysmoothness", 0.6));
                         }
-                        if let Some(loc) = gl.get_uniform_location(shaders.lightshafts, "u_speed") {
+                        if let Some(loc) = uniform(&gl, &uniforms, shaders.lightshafts, "u_speed") {
                             gl.uniform_1_f32(Some(&loc), param_f32(ls, "rayspeed", 0.39));
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.lightshafts, "u_intensity")
+                            uniform(&gl, &uniforms, shaders.lightshafts, "u_intensity")
                         {
                             gl.uniform_1_f32(
                                 Some(&loc),
@@ -2552,27 +2654,27 @@ fn run_gl_render_loop(
                             );
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.lightshafts, "u_exponent")
+                            uniform(&gl, &uniforms, shaders.lightshafts, "u_exponent")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(ls, "colorwexponent", 1.12));
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.lightshafts, "u_colorStart")
+                            uniform(&gl, &uniforms, shaders.lightshafts, "u_colorStart")
                         {
                             gl.uniform_3_f32(Some(&loc), c0[0], c0[1], c0[2]);
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.lightshafts, "u_colorEnd")
+                            uniform(&gl, &uniforms, shaders.lightshafts, "u_colorEnd")
                         {
                             gl.uniform_3_f32(Some(&loc), c1[0], c1[1], c1[2]);
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.lightshafts, "u_startAngle")
+                            uniform(&gl, &uniforms, shaders.lightshafts, "u_startAngle")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(ls, "rayzstartangle", 0.0));
                         }
                         if let Some(loc) =
-                            gl.get_uniform_location(shaders.lightshafts, "u_endAngle")
+                            uniform(&gl, &uniforms, shaders.lightshafts, "u_endAngle")
                         {
                             gl.uniform_1_f32(Some(&loc), param_f32(ls, "rayzzendangle", 1.0));
                         }
@@ -2596,6 +2698,7 @@ fn run_gl_render_loop(
                 gl.use_program(Some(shaders.particle));
                 set_post_uniforms(
                     &gl,
+                    &uniforms,
                     shaders.particle,
                     effective_saturation,
                     effective_contrast,
@@ -2606,16 +2709,16 @@ fn run_gl_render_loop(
                 if let Some(pt) = ptex {
                     gl.active_texture(glow::TEXTURE0);
                     gl.bind_texture(glow::TEXTURE_2D, Some(pt));
-                    if let Some(loc) = gl.get_uniform_location(shaders.particle, "u_tex0") {
+                    if let Some(loc) = uniform(&gl, &uniforms, shaders.particle, "u_tex0") {
                         gl.uniform_1_i32(Some(&loc), 0);
                     }
-                    if let Some(loc) = gl.get_uniform_location(shaders.particle, "u_hasTex") {
+                    if let Some(loc) = uniform(&gl, &uniforms, shaders.particle, "u_hasTex") {
                         gl.uniform_1_f32(Some(&loc), 1.0);
                     }
-                } else if let Some(loc) = gl.get_uniform_location(shaders.particle, "u_hasTex") {
+                } else if let Some(loc) = uniform(&gl, &uniforms, shaders.particle, "u_hasTex") {
                     gl.uniform_1_f32(Some(&loc), 0.0);
                 }
-                if let Some(loc) = gl.get_uniform_location(shaders.particle, "u_color") {
+                if let Some(loc) = uniform(&gl, &uniforms, shaders.particle, "u_color") {
                     gl.uniform_3_f32(Some(&loc), p_cfg.color[0], p_cfg.color[1], p_cfg.color[2]);
                 }
 
@@ -2628,7 +2731,7 @@ fn run_gl_render_loop(
                     } else {
                         1.0
                     };
-                    if let Some(loc) = gl.get_uniform_location(shaders.particle, "u_alpha") {
+                    if let Some(loc) = uniform(&gl, &uniforms, shaders.particle, "u_alpha") {
                         gl.uniform_1_f32(
                             Some(&loc),
                             p_cfg.alpha * fade * settings.effect_intensity,
@@ -2642,6 +2745,7 @@ fn run_gl_render_loop(
                     ];
                     set_common_uniforms(
                         &gl,
+                        &uniforms,
                         shaders.particle,
                         rect,
                         0.0,
@@ -2848,5 +2952,31 @@ mod tests {
         let h2 = fnv1a_64(&[b"GPU", b"4.6", b"vs", b"fs2"]);
         assert_ne!(h1, h2);
         assert_eq!(h1, fnv1a_64(&[b"GPU", b"4.6", b"vs", b"fs"]));
+    }
+}
+
+#[cfg(test)]
+mod audio_and_uniform_tests {
+    use super::*;
+
+    #[test]
+    fn audio_ignores_user_config_and_scripts() {
+        let args = audio_args("pipe", 40);
+        assert!(args.contains(&"--no-config".to_string()));
+        assert!(args.contains(&"--load-scripts=no".to_string()));
+        assert!(args.contains(&"--volume=40".to_string()));
+    }
+
+    #[test]
+    fn uniform_location_is_queried_once_per_program_and_name() {
+        let cache = UniformCache::<u32, i32>::new();
+        let mut queries = 0;
+        for program in [1, 1, 2] {
+            cache.get(program, "u_time", || {
+                queries += 1;
+                None
+            });
+        }
+        assert_eq!(queries, 2);
     }
 }
