@@ -1265,6 +1265,38 @@ impl eframe::App for InstallerApp {
             }
         }
 
+        let dark = ctx.style().visuals.dark_mode;
+        let accent_info = if dark {
+            egui::Color32::from_rgb(100, 200, 255)
+        } else {
+            egui::Color32::from_rgb(29, 78, 216)
+        };
+        let accent_ok = if dark {
+            egui::Color32::from_rgb(0, 255, 160)
+        } else {
+            egui::Color32::from_rgb(21, 128, 61)
+        };
+        let accent_err = if dark {
+            egui::Color32::LIGHT_RED
+        } else {
+            egui::Color32::from_rgb(185, 28, 28)
+        };
+        let card_info_bg = if dark {
+            egui::Color32::from_rgb(24, 34, 44)
+        } else {
+            egui::Color32::from_rgb(232, 241, 250)
+        };
+        let card_bg = if dark {
+            egui::Color32::from_rgb(26, 30, 40)
+        } else {
+            egui::Color32::from_rgb(238, 241, 246)
+        };
+        let card_ok_bg = if dark {
+            egui::Color32::from_rgb(24, 32, 28)
+        } else {
+            egui::Color32::from_rgb(230, 244, 236)
+        };
+
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(10.0);
 
@@ -1284,14 +1316,14 @@ impl eframe::App for InstallerApp {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
-                                .color(egui::Color32::from_rgb(100, 200, 255)),
+                                .color(accent_info),
                         );
                         ui.add_space(16.0);
                     });
 
                     if self.is_update_mode {
                         egui::Frame::group(ui.style())
-                            .fill(egui::Color32::from_rgb(24, 34, 44))
+                            .fill(card_info_bg)
                             .inner_margin(16.0)
                             .show(ui, |ui| {
                                 ui.label(egui::RichText::new("Existing installation detected:").strong());
@@ -1304,7 +1336,7 @@ impl eframe::App for InstallerApp {
                             });
                     } else {
                         egui::Frame::group(ui.style())
-                            .fill(egui::Color32::from_rgb(26, 30, 40))
+                            .fill(card_bg)
                             .inner_margin(16.0)
                             .show(ui, |ui| {
                                 ui.label(egui::RichText::new("✨ Features & Highlights:").strong());
@@ -1358,7 +1390,7 @@ impl eframe::App for InstallerApp {
                     ui.small("Rust Wallpaper will be installed into this directory.");
                     if let Some(ref err) = self.validation_error {
                         ui.add_space(4.0);
-                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                        ui.colored_label(accent_err, err);
                     }
 
                     ui.add_space(16.0);
@@ -1394,7 +1426,7 @@ impl eframe::App for InstallerApp {
                             if ui
                                 .button(
                                     egui::RichText::new(action_label)
-                                        .color(egui::Color32::from_rgb(0, 255, 160))
+                                        .color(accent_ok)
                                         .strong(),
                                 )
                                 .clicked()
@@ -1425,7 +1457,7 @@ impl eframe::App for InstallerApp {
 
                     if self.progress_status.starts_with("ERROR:") {
                         ui.add_space(12.0);
-                        ui.colored_label(egui::Color32::LIGHT_RED, &self.progress_status);
+                        ui.colored_label(accent_err, &self.progress_status);
                         if ui.button("Close").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -1437,13 +1469,13 @@ impl eframe::App for InstallerApp {
                         ui.add_space(20.0);
                         ui.heading(
                             egui::RichText::new("Installation failed")
-                                .color(egui::Color32::LIGHT_RED)
+                                .color(accent_err)
                                 .size(22.0)
                                 .strong(),
                         );
                     });
                     ui.add_space(16.0);
-                    ui.colored_label(egui::Color32::LIGHT_RED, &self.progress_status);
+                    ui.colored_label(accent_err, &self.progress_status);
                     ui.label("One or more required installation steps did not complete.");
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
                         if ui.button("Close").clicked() {
@@ -1457,7 +1489,7 @@ impl eframe::App for InstallerApp {
                         ui.add_space(10.0);
                         ui.heading(
                             egui::RichText::new("✔ Installation Finished Successfully!")
-                                .color(egui::Color32::from_rgb(0, 255, 160))
+                                .color(accent_ok)
                                 .size(22.0)
                                 .strong(),
                         );
@@ -1465,7 +1497,7 @@ impl eframe::App for InstallerApp {
                     });
 
                     egui::Frame::group(ui.style())
-                        .fill(egui::Color32::from_rgb(24, 32, 28))
+                        .fill(card_ok_bg)
                         .inner_margin(16.0)
                         .show(ui, |ui| {
                             ui.label("Rust Wallpaper has been successfully installed on your PC.");

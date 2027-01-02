@@ -134,6 +134,9 @@ impl UiTheme {
         visuals.extreme_bg_color = sunken;
         visuals.code_bg_color = sunken;
         visuals.hyperlink_color = accent;
+        visuals.warn_fg_color = warning_color(self);
+        visuals.error_fg_color = danger_color(self);
+        let _ = muted;
         visuals.selection.bg_fill = if dark {
             shade(accent, -0.30)
         } else {
@@ -144,7 +147,7 @@ impl UiTheme {
         visuals.widgets.noninteractive.bg_fill = raised;
         visuals.widgets.noninteractive.weak_bg_fill = raised;
         visuals.widgets.noninteractive.bg_stroke.color = border;
-        visuals.widgets.noninteractive.fg_stroke.color = muted;
+        visuals.widgets.noninteractive.fg_stroke.color = text;
 
         visuals.widgets.inactive.weak_bg_fill = raised;
         visuals.widgets.inactive.bg_fill = raised;

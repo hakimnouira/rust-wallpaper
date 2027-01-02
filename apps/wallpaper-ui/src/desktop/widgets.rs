@@ -1400,9 +1400,11 @@ impl DesktopApp {
                                                             format_bytes_short(mem.total_bytes())
                                                         ))
                                                         .small()
-                                                        .color(egui::Color32::from_rgb(
-                                                            125, 211, 252,
-                                                        )),
+                                                        .color(if self.theme.colors().2 {
+                                                            egui::Color32::from_rgb(125, 211, 252)
+                                                        } else {
+                                                            egui::Color32::from_rgb(2, 132, 199)
+                                                        }),
                                                     )
                                                     .on_hover_text(format!(
                                                         "Static RAM while on screen:\n{} widget layers ({} widgets)\n{} blurred wallpaper backdrops",

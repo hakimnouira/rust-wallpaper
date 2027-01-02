@@ -716,9 +716,9 @@ impl DesktopApp {
                                             if let Some(enabled) = installed_state {
                                                 ui.colored_label(
                                                     if enabled {
-                                                        egui::Color32::from_rgb(74, 222, 128)
+                                                        success_color(&self.theme)
                                                     } else {
-                                                        egui::Color32::from_rgb(251, 191, 36)
+                                                        warning_color(&self.theme)
                                                     },
                                                     if enabled { "●" } else { "○" },
                                                 )

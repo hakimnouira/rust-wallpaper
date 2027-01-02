@@ -747,6 +747,23 @@ impl eframe::App for UninstallApp {
             ui.add_space(10.0);
             match self.step {
                 UninstallStep::Confirm => {
+                    let dark = ctx.style().visuals.dark_mode;
+                    let card_bg = if dark {
+                        egui::Color32::from_rgb(26, 30, 40)
+                    } else {
+                        egui::Color32::from_rgb(238, 241, 246)
+                    };
+                    let accent_err = if dark {
+                        egui::Color32::LIGHT_RED
+                    } else {
+                        egui::Color32::from_rgb(185, 28, 28)
+                    };
+                    let uninstall_btn_col = if dark {
+                        egui::Color32::from_rgb(255, 110, 110)
+                    } else {
+                        egui::Color32::from_rgb(185, 28, 28)
+                    };
+
                     ui.heading(
                         egui::RichText::new("Uninstall Rust Wallpaper")
                             .size(22.0)
@@ -757,7 +774,7 @@ impl eframe::App for UninstallApp {
                     ui.add_space(10.0);
 
                     egui::Frame::group(ui.style())
-                        .fill(egui::Color32::from_rgb(26, 30, 40))
+                        .fill(card_bg)
                         .inner_margin(12.0)
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new("Install directory:").strong());
@@ -766,7 +783,7 @@ impl eframe::App for UninstallApp {
 
                     if let Some(ref err) = self.dir_validation_error {
                         ui.add_space(8.0);
-                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                        ui.colored_label(accent_err, err);
                     }
 
                     ui.add_space(14.0);
@@ -782,7 +799,7 @@ impl eframe::App for UninstallApp {
                             }
                             let uninstall_btn = egui::Button::new(
                                 egui::RichText::new("Uninstall")
-                                    .color(egui::Color32::from_rgb(255, 110, 110))
+                                    .color(uninstall_btn_col)
                                     .strong(),
                             );
                             if ui
@@ -823,11 +840,16 @@ impl eframe::App for UninstallApp {
                     ui.label(&self.progress_status);
                 }
                 UninstallStep::Finished => {
+                    let accent_ok = if ctx.style().visuals.dark_mode {
+                        egui::Color32::from_rgb(0, 255, 160)
+                    } else {
+                        egui::Color32::from_rgb(21, 128, 61)
+                    };
                     ui.vertical_centered(|ui| {
                         ui.add_space(12.0);
                         ui.heading(
                             egui::RichText::new("✔ Rust Wallpaper Uninstalled")
-                                .color(egui::Color32::from_rgb(0, 255, 160))
+                                .color(accent_ok)
                                 .size(22.0)
                                 .strong(),
                         );
@@ -848,15 +870,20 @@ impl eframe::App for UninstallApp {
                     });
                 }
                 UninstallStep::Failed => {
+                    let accent_err = if ctx.style().visuals.dark_mode {
+                        egui::Color32::LIGHT_RED
+                    } else {
+                        egui::Color32::from_rgb(185, 28, 28)
+                    };
                     ui.heading(
                         egui::RichText::new("Uninstall Failed")
-                            .color(egui::Color32::LIGHT_RED)
+                            .color(accent_err)
                             .size(22.0)
                             .strong(),
                     );
                     ui.add_space(12.0);
                     if let Some(ref err) = self.error_message {
-                        ui.colored_label(egui::Color32::LIGHT_RED, err);
+                        ui.colored_label(accent_err, err);
                     }
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::RIGHT), |ui| {
                         if ui.button("Close").clicked() {
