@@ -28,6 +28,7 @@ pub mod scenes;
 pub mod setup_export;
 pub mod storage_cleanup;
 pub mod supervisor;
+pub mod system;
 pub mod telemetry;
 pub mod typography;
 pub mod updater;
@@ -89,6 +90,7 @@ pub use setup_export::{
 use std::fmt;
 use std::str::FromStr;
 pub use storage_cleanup::{inspect_and_clean_storage, StorageCleanupReport};
+pub use system::{expand_env_vars, is_web_url, system_tool};
 pub use telemetry::{DriveUsage, MediaNowPlaying, SystemStats, TelemetrySampler, WeatherStats};
 use thiserror::Error;
 pub use updater::{

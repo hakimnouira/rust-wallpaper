@@ -1886,7 +1886,7 @@ impl DesktopApp {
                                 if ui.button("📂 Open Folder").clicked() {
                                     let p = std::path::PathBuf::from(wp.source());
                                     if let Some(parent) = p.parent() {
-                                        let _ = std::process::Command::new("explorer.exe")
+                                        let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                                             .arg(parent)
                                             .spawn();
                                     }
@@ -2326,7 +2326,7 @@ impl DesktopApp {
                                         if ui.button("Open File Location").clicked() {
                                             let p = std::path::PathBuf::from(wallpaper.source());
                                             if let Some(f) = p.parent() {
-                                                let _ = std::process::Command::new("explorer.exe")
+                                                let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                                                     .arg(f)
                                                     .spawn();
                                             }

@@ -1785,20 +1785,15 @@ pub(super) fn dispatch_ipc(
         Command::SetExtensionEnabled { enabled } => {
             cache.extension_status = None;
             if enabled {
-                match wallpaper_windows::enable_extension() {
-                    Ok(count) => {
-                        let _ = library.set_setting("extension_enabled", "1");
-                        info!("Browser extension enabled ({count} browsers registered)");
-                        Response::Accepted
-                    }
-                    Err(e) => {
-                        return failure(ErrorCode::RuntimeFailure, e);
-                    }
+                // Explicit user action: open the browser's extensions page so the
+                // user can load the extension themselves.
+                match wallpaper_windows::browser_extension::open_browser_extensions_page() {
+                    Ok(_) => Response::Accepted,
+                    Err(e) => return failure(ErrorCode::RuntimeFailure, e),
                 }
             } else {
-                wallpaper_windows::disable_extension();
-                let _ = library.set_setting("extension_enabled", "0");
-                info!("Browser extension disabled (unregistered from all browsers)");
+                wallpaper_windows::unregister_browser_extension();
+                info!("Removed browser extension registry entries");
                 Response::Accepted
             }
         }

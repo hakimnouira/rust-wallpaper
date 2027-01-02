@@ -454,7 +454,7 @@ struct SelfCleanupPaths {
 
 impl SelfCleanupPaths {
     fn spawn_cleanup(&self) {
-        let mut del_cmd = std::process::Command::new("cmd.exe");
+        let mut del_cmd = std::process::Command::new(wallpaper_windows::system_tool("cmd.exe"));
         del_cmd.args([
             "/c",
             &format!(
@@ -483,7 +483,7 @@ fn resolve_validated_install_dir() -> Result<PathBuf, String> {
 }
 
 fn stop_running_processes(install_dir: &Path) {
-    let mut kill_cmd = std::process::Command::new("taskkill");
+    let mut kill_cmd = std::process::Command::new(wallpaper_windows::system_tool("taskkill"));
     kill_cmd.args([
         "/F",
         "/IM",
@@ -510,7 +510,7 @@ fn stop_running_processes(install_dir: &Path) {
             "Get-CimInstance Win32_Process -Filter \"Name='mpv.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
             escaped_dir
         );
-        let mut mpv_cmd = std::process::Command::new("powershell");
+        let mut mpv_cmd = std::process::Command::new(wallpaper_windows::system_tool("powershell"));
         mpv_cmd.args([
             "-NoProfile",
             "-NonInteractive",

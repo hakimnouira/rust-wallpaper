@@ -69,7 +69,7 @@ pub fn detect_windhawk() -> WindhawkStatus {
 fn is_windhawk_uri_registered() -> bool {
     use std::os::windows::process::CommandExt;
     for key in [r"HKCR\windhawk", r"HKCU\Software\Classes\windhawk"] {
-        if let Ok(out) = std::process::Command::new("reg.exe")
+        if let Ok(out) = std::process::Command::new(wallpaper_core::system_tool("reg.exe"))
             .args(["query", key])
             .creation_flags(0x0800_0000)
             .output()
@@ -91,7 +91,7 @@ fn query_windhawk_registry_install() -> Option<(PathBuf, Option<String>)> {
         r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Windhawk",
     ];
     for key in keys {
-        let Ok(output) = std::process::Command::new("reg.exe")
+        let Ok(output) = std::process::Command::new(wallpaper_core::system_tool("reg.exe"))
             .args(["query", key])
             .creation_flags(0x0800_0000)
             .output()
@@ -150,11 +150,8 @@ pub fn list_installed_mods(status: &WindhawkStatus) -> HashMap<String, bool> {
                             .or_else(|| val.get("mods").and_then(|m| m.as_array()))
                         {
                             for item in arr {
-                                let id = item
-                                    .get("id")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .trim();
+                                let id =
+                                    item.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
                                 if is_valid_mod_id(id) {
                                     let enabled = item
                                         .get("enabled")
@@ -177,7 +174,7 @@ pub fn list_installed_mods(status: &WindhawkStatus) -> HashMap<String, bool> {
             }
         }
         // Fallback: read-only registry inspection (Windhawk 1.x / missing CLI)
-        if let Ok(res) = std::process::Command::new("reg.exe")
+        if let Ok(res) = std::process::Command::new(wallpaper_core::system_tool("reg.exe"))
             .args(["query", r"HKLM\SOFTWARE\Windhawk\Engine\Mods"])
             .creation_flags(0x0800_0000)
             .output()
@@ -189,21 +186,22 @@ pub fn list_installed_mods(status: &WindhawkStatus) -> HashMap<String, bool> {
                     if let Some(id) = trimmed.rsplit('\\').next() {
                         let clean = id.trim();
                         if is_valid_mod_id(clean) && trimmed.contains("Engine\\Mods\\") {
-                            let disabled = std::process::Command::new("reg.exe")
-                                .args([
-                                    "query",
-                                    &format!(r"HKLM\SOFTWARE\Windhawk\Engine\Mods\{clean}"),
-                                    "/v",
-                                    "Disabled",
-                                ])
-                                .creation_flags(0x0800_0000)
-                                .output()
-                                .ok()
-                                .map(|o| {
-                                    let s = String::from_utf8_lossy(&o.stdout);
-                                    s.contains("0x1")
-                                })
-                                .unwrap_or(false);
+                            let disabled =
+                                std::process::Command::new(wallpaper_core::system_tool("reg.exe"))
+                                    .args([
+                                        "query",
+                                        &format!(r"HKLM\SOFTWARE\Windhawk\Engine\Mods\{clean}"),
+                                        "/v",
+                                        "Disabled",
+                                    ])
+                                    .creation_flags(0x0800_0000)
+                                    .output()
+                                    .ok()
+                                    .map(|o| {
+                                        let s = String::from_utf8_lossy(&o.stdout);
+                                        s.contains("0x1")
+                                    })
+                                    .unwrap_or(false);
                             out.insert(clean.to_string(), !disabled);
                         }
                     }
@@ -221,7 +219,7 @@ pub fn list_installed_mods(status: &WindhawkStatus) -> HashMap<String, bool> {
 pub fn launch_windhawk_winget_install() -> Result<(), String> {
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd.exe")
+        std::process::Command::new(wallpaper_core::system_tool("cmd.exe"))
             .args([
                 "/C",
                 "start",
@@ -248,13 +246,12 @@ pub fn download_and_launch_windhawk_2_installer() -> Result<String, String> {
         const FALLBACK_URL: &str = "https://github.com/ramensoftware/windhawk/releases/download/2.0.0-beta.1/windhawk_setup.exe";
         const RELEASES_API: &str =
             "https://api.github.com/repos/ramensoftware/windhawk/releases?per_page=10";
-        const ALLOWED_PREFIX: &str =
-            "https://github.com/ramensoftware/windhawk/releases/download/";
+        const ALLOWED_PREFIX: &str = "https://github.com/ramensoftware/windhawk/releases/download/";
 
         let mut setup_url = FALLBACK_URL.to_string();
         let mut tag_label = "2.0.0-beta.1".to_string();
 
-        if let Ok(api_out) = std::process::Command::new("curl.exe")
+        if let Ok(api_out) = std::process::Command::new(wallpaper_core::system_tool("curl.exe"))
             .args([
                 "-fsSL",
                 "--max-time",
@@ -309,7 +306,7 @@ pub fn download_and_launch_windhawk_2_installer() -> Result<String, String> {
             .map_err(|e| format!("Failed to create temp directory: {e}"))?;
         let installer_path = tmp_dir.join("windhawk_2_setup.exe");
 
-        let dl = std::process::Command::new("curl.exe")
+        let dl = std::process::Command::new(wallpaper_core::system_tool("curl.exe"))
             .args([
                 "-fSL",
                 "--max-time",
@@ -363,7 +360,7 @@ pub fn open_mod_in_windhawk(mod_id: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let uri = format!("windhawk://mods/{mod_id}");
-        std::process::Command::new("cmd.exe")
+        std::process::Command::new(wallpaper_core::system_tool("cmd.exe"))
             .args(["/C", "start", "", &uri])
             .spawn()
             .map_err(|e| format!("Failed to open {uri}: {e}"))?;
@@ -392,7 +389,7 @@ pub fn install_mod(status: &WindhawkStatus, mod_id: &str) -> Result<String, Stri
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let dl = std::process::Command::new("curl.exe")
+        let dl = std::process::Command::new(wallpaper_core::system_tool("curl.exe"))
             .args([
                 "-fsSL",
                 "--max-time",
@@ -410,7 +407,10 @@ pub fn install_mod(status: &WindhawkStatus, mod_id: &str) -> Result<String, Stri
                 String::from_utf8_lossy(&dl.stderr).trim()
             ));
         }
-        run_cli_elevated(cli, &["mod", "install", "--file", &cpp_path.to_string_lossy()])?;
+        run_cli_elevated(
+            cli,
+            &["mod", "install", "--file", &cpp_path.to_string_lossy()],
+        )?;
         Ok(format!("Requested install of '{mod_id}' via Windhawk CLI."))
     }
     #[cfg(not(windows))]
@@ -421,11 +421,7 @@ pub fn install_mod(status: &WindhawkStatus, mod_id: &str) -> Result<String, Stri
 }
 
 /// Runs `windhawk-cli.exe mod enable|disable|remove <mod_id>` with explicit UAC elevation.
-pub fn manage_mod(
-    status: &WindhawkStatus,
-    action: &str,
-    mod_id: &str,
-) -> Result<String, String> {
+pub fn manage_mod(status: &WindhawkStatus, action: &str, mod_id: &str) -> Result<String, String> {
     if !is_valid_mod_id(mod_id) {
         return Err("Invalid Windhawk mod id".into());
     }
@@ -438,7 +434,9 @@ pub fn manage_mod(
     #[cfg(windows)]
     {
         run_cli_elevated(cli, &["mod", action, mod_id])?;
-        Ok(format!("Requested '{action}' for '{mod_id}' via Windhawk CLI."))
+        Ok(format!(
+            "Requested '{action}' for '{mod_id}' via Windhawk CLI."
+        ))
     }
     #[cfg(not(windows))]
     {
@@ -461,7 +459,7 @@ fn run_cli_elevated(cli: &Path, args: &[&str]) -> Result<(), String> {
         ps_quote(&cli.to_string_lossy()),
         arg_list
     );
-    let out = std::process::Command::new("powershell.exe")
+    let out = std::process::Command::new(wallpaper_core::system_tool("powershell.exe"))
         .args(["-NoProfile", "-Command", &script])
         .output()
         .map_err(|e| format!("Failed to invoke Windhawk CLI: {e}"))?;

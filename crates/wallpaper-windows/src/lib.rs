@@ -24,6 +24,7 @@ pub mod mpv;
 pub mod pace;
 pub mod policy;
 pub mod scene_player;
+pub mod shell;
 pub mod single_instance;
 pub mod static_wallpaper;
 pub mod studio_gfx;
@@ -45,13 +46,10 @@ pub use autostart::{
     set_autostart_for, set_autostart_with_options,
 };
 pub use browser_extension::{
-    copy_extension_path_hint, disable_extension, enable_browser_shortcut_integration,
-    enable_extension, ensure_canonical_crx, ensure_canonical_unpacked, find_crx_candidate,
-    find_installed_browser, find_unpacked_candidate, get_extension_status,
-    is_browser_extension_registered, is_canonical_extension_up_to_date,
-    launch_browser_with_extension, launch_browser_with_extension_url, register_browser_extension,
-    register_browser_extension_elevated, unregister_browser_extension, BrowserDetection,
-    ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION, UPDATE_URL,
+    copy_extension_path_hint, ensure_canonical_unpacked, find_installed_browser,
+    find_unpacked_candidate, get_extension_status, is_browser_extension_registered,
+    launch_browser_with_extension_url, unregister_browser_extension, BrowserDetection,
+    ExtensionStatus, EXTENSION_ID, EXTENSION_VERSION,
 };
 pub use desktop_icons::{
     are_desktop_icons_hidden, restore_desktop_icon_positions, set_desktop_icons_hidden,
@@ -78,6 +76,8 @@ pub use icon_customizer::{
 };
 pub use media_session::{MediaSessionMonitor, MediaSessionSnapshot};
 pub use pace::wait_compositor_tick;
+pub use shell::{confirm_and_shell_open, open_web_url, shell_open};
+pub use wallpaper_core::system_tool;
 
 pub use desktop_host::{ensure_desktop_host, DesktopHost, DesktopHostDiagnostics, DesktopHostKind};
 pub use events::{query_power_status, ListenerPoll, SystemEventListener, SystemPlatformEvent};

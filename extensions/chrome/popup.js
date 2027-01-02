@@ -42,8 +42,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     hoverBadgesEnabled: true,
     disabledHosts: [],
     targetMonitor: "all",
-    autoImportZipDownloads: true,
-    autoImportIconPacks: true,
+    autoImportZipDownloads: false,
+    autoImportIconPacks: false,
     deleteZipAfterImport: false,
   };
 

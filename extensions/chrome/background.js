@@ -16,11 +16,11 @@ const DEFAULT_SETTINGS = {
   hoverBadgesEnabled: true,
   disabledHosts: [],
   targetMonitor: "all",
-  autoImportZipDownloads: true,
+  autoImportZipDownloads: false,
   autoApplyZipDownloads: true,
   deleteZipAfterImport: false,
-  autoImportIconPacks: true,
-  autoImportWidgetPacks: true,
+  autoImportIconPacks: false,
+  autoImportWidgetPacks: false,
 };
 
 const RESTRICTED_URL_RE = /^(chrome|brave|edge|opera|vivaldi|about|chrome-extension|devtools|view-source):/i;
@@ -590,9 +590,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
       try {
+        const token = await getAuthToken();
         const resp = await fetch(`${API_BASE}/api/status`, {
           cache: "no-store",
           signal: controller.signal,
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
@@ -954,7 +956,6 @@ const WALLPAPER_ZIP_HOSTS = [
   "wallhaven.cc",
   "pixabay.com",
   "pexels.com",
-  "wallpaperengine",
 ];
 
 const TRUSTED_VIDEO_DOWNLOAD_HOSTS = [
@@ -970,20 +971,32 @@ const TRUSTED_VIDEO_DOWNLOAD_HOSTS = [
 
 const WALLPAPER_MEDIA_DOWNLOAD_RE = /\.(zip|mp4|webm|mkv|mov|png|jpe?g|webp|bmp)$/i;
 
+const ICON_PACK_HOSTS = [
+  "vsthemes.org",
+  "icon-icons.com",
+  "icons8.com",
+  "flaticon.com",
+  "deviantart.com",
+];
+
+// True only when a URL's hostname is a listed host or a subdomain of it.
+function isFromHost(item, hosts) {
+  return [item.finalUrl, item.url, item.referrer].some((value) => {
+    try {
+      const name = new URL(value).hostname.toLowerCase();
+      return hosts.some((host) => name === host || name.endsWith(`.${host}`));
+    } catch (_) {
+      return false;
+    }
+  });
+}
+
 function isLikelyWallpaperZipDownload(item) {
   if (!item || !item.filename) return false;
   const filenameLower = item.filename.toLowerCase();
   if (!filenameLower.endsWith(".zip")) return false;
 
-  const sources = [item.finalUrl || "", item.url || "", item.referrer || ""]
-    .join(" ")
-    .toLowerCase();
-
-  if (WALLPAPER_ZIP_HOSTS.some((host) => sources.includes(host))) {
-    return true;
-  }
-
-  return /wallpaper|live[-_ ]?wallpaper|scene[-_ ]?pkg/i.test(`${filenameLower} ${sources}`);
+  return isFromHost(item, WALLPAPER_ZIP_HOSTS);
 }
 
 function isLikelyTrustedVideoDownload(item) {
@@ -991,35 +1004,15 @@ function isLikelyTrustedVideoDownload(item) {
   const filenameLower = item.filename.toLowerCase();
   if (!/\.(mp4|webm|mkv|mov)$/i.test(filenameLower)) return false;
 
-  const sources = [item.finalUrl || "", item.url || "", item.referrer || ""]
-    .join(" ")
-    .toLowerCase();
-  return TRUSTED_VIDEO_DOWNLOAD_HOSTS.some((host) => sources.includes(host));
+  return isFromHost(item, TRUSTED_VIDEO_DOWNLOAD_HOSTS);
 }
 
 const ICON_PACK_ARCHIVE_RE = /\.(zip|rar|7z)$/i;
 
 function isLikelyIconPackDownload(item) {
   if (!item || !item.filename) return false;
-  const filenameLower = item.filename.toLowerCase();
-  if (!ICON_PACK_ARCHIVE_RE.test(filenameLower)) return false;
-
-  const sources = [item.finalUrl || "", item.url || "", item.referrer || ""]
-    .join(" ")
-    .toLowerCase();
-
-  if (
-    sources.includes("vsthemes.org/en/icon") ||
-    /vsthemes\.org\/[^/]+\/icon\//i.test(sources) ||
-    sources.includes("icon-icons.com") ||
-    sources.includes("icons8.com") ||
-    sources.includes("flaticon.com") ||
-    sources.includes("deviantart.com")
-  ) {
-    return true;
-  }
-
-  return /(?:icon|ico|pack|curs)/i.test(filenameLower);
+  if (!ICON_PACK_ARCHIVE_RE.test(item.filename)) return false;
+  return isFromHost(item, ICON_PACK_HOSTS);
 }
 
 function deriveTitleFromDownload(item, fallback = "Web Wallpaper") {

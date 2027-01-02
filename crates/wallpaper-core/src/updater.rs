@@ -1,5 +1,6 @@
 //! GitHub Releases self-updater support for RustWallpaper.
 
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -25,6 +26,48 @@ const READ_TIMEOUT_SECS: u64 = 60;
 
 /// Maximum number of HTTP redirects followed when downloading an update asset.
 const MAX_REDIRECTS: usize = 5;
+
+/// Minisign public key that release installers must be signed with, set at build time.
+const UPDATE_PUBLIC_KEY: Option<&str> = option_env!("RUSTWALLPAPER_UPDATE_PUBKEY");
+
+/// Page shown to users when this build cannot verify updates itself.
+pub const RELEASES_PAGE_URL: &str = "https://github.com/hakimnouira/rust-wallpaper/releases/latest";
+
+/// Largest accepted detached signature file.
+const MAX_SIGNATURE_BYTES: u64 = 16 * 1024;
+
+/// True when this build carries a signing key and may install updates itself.
+pub fn in_app_updates_enabled() -> bool {
+    UPDATE_PUBLIC_KEY.is_some_and(|key| PublicKey::from_base64(key.trim()).is_ok())
+}
+
+/// Checks a detached minisign signature and that it was made for a newer version.
+///
+/// The version comes from the signed trusted comment (`rustwallpaper <version>`),
+/// so an old, correctly signed installer cannot be replayed as an update.
+fn verify_signature(
+    data: &[u8],
+    signature: &str,
+    public_key: &str,
+    current_version: &str,
+) -> Result<(), String> {
+    let key = PublicKey::from_base64(public_key.trim())
+        .map_err(|e| format!("Invalid update public key: {e}"))?;
+    let signature =
+        Signature::decode(signature).map_err(|e| format!("Invalid update signature: {e}"))?;
+    key.verify(data, &signature, false)
+        .map_err(|e| format!("Update signature verification failed: {e}"))?;
+    let signed_version = signature
+        .trusted_comment()
+        .strip_prefix("rustwallpaper ")
+        .ok_or_else(|| "Update signature does not name a version".to_string())?;
+    if !is_newer_version(current_version, signed_version) {
+        return Err(format!(
+            "Signed update {signed_version} is not newer than {current_version}"
+        ));
+    }
+    Ok(())
+}
 
 /// Metadata for a GitHub release and its downloadable Windows assets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,11 +282,8 @@ fn part_path_for(dest_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Downloads an update asset from an allowlisted GitHub URL to `dest_path`.
-///
-/// Streams in 64 KiB chunks, enforces a 512 MiB cap, and writes via a `.part` temporary file
-/// before atomically renaming to `dest_path`.
-pub fn download_update_asset(url: &str, dest_path: &Path) -> Result<u64, String> {
+/// Opens an allowlisted update URL, following only allowlisted redirects.
+fn open_update_url(url: &str) -> Result<ureq::Response, String> {
     if !is_allowed_update_url(url) {
         return Err(format!(
             "Refusing update download from disallowed URL: {url}"
@@ -293,6 +333,35 @@ pub fn download_update_asset(url: &str, dest_path: &Path) -> Result<u64, String>
     }
 
     let resp = response.ok_or_else(|| "Too many redirects downloading update asset".to_string())?;
+
+    Ok(resp)
+}
+
+fn fetch_signature(asset_url: &str) -> Result<String, String> {
+    let mut text = String::new();
+    open_update_url(&format!("{}.minisig", asset_url.trim()))?
+        .into_reader()
+        .take(MAX_SIGNATURE_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("Failed to read update signature: {e}"))?;
+    Ok(text)
+}
+
+/// Downloads an update asset from an allowlisted GitHub URL to `dest_path`.
+///
+/// The installer is kept only if `<url>.minisig` verifies against the built-in key.
+/// Streams in 64 KiB chunks, enforces a 512 MiB cap, and writes via a `.part` temporary file
+/// before atomically renaming to `dest_path`.
+pub fn download_update_asset(url: &str, dest_path: &Path) -> Result<u64, String> {
+    let public_key = UPDATE_PUBLIC_KEY
+        .ok_or_else(|| "This build has no update signing key; install manually".to_string())?;
+    if !is_allowed_update_url(url) {
+        return Err(format!(
+            "Refusing update download from disallowed URL: {url}"
+        ));
+    }
+
+    let resp = open_update_url(url)?;
 
     if let Some(len_str) = resp.header("Content-Length") {
         if let Ok(len) = len_str.trim().parse::<u64>() {
@@ -353,6 +422,15 @@ pub fn download_update_asset(url: &str, dest_path: &Path) -> Result<u64, String>
     }
     drop(writer);
 
+    let verified = fetch_signature(url).and_then(|signature| {
+        let data = fs::read(&part_path).map_err(|e| format!("Failed to read update: {e}"))?;
+        verify_signature(&data, &signature, public_key, env!("CARGO_PKG_VERSION"))
+    });
+    if let Err(e) = verified {
+        let _ = fs::remove_file(&part_path);
+        return Err(e);
+    }
+
     if let Err(e) = fs::rename(&part_path, dest_path) {
         let _ = fs::remove_file(&part_path);
         return Err(format!("Failed to finalize update file: {e}"));
@@ -364,6 +442,19 @@ pub fn download_update_asset(url: &str, dest_path: &Path) -> Result<u64, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Throwaway key pair generated for this test only.
+    const TEST_KEY: &str = "RWRzF2Y2Dyiehfm0FPYsfeQopHLQO2kwWduvVm/e60MNPI144+KFVKiq";
+    const TEST_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRURzF2Y2DyiehR8Rj6jQeib7Rfaf87UDeo1f9vgAJrIWPGdM+Adr+LfLK+UXr/hcmAmQ5MHk6waKrW4yEaBFgPPI9LbzEqwH/Qc=\ntrusted comment: rustwallpaper 9.9.9\ngzB6Klu5mgL6VWtWwofeNjUWvQ5lwcLRUSKXi97D+20YdAIVPMd5XASW9VpVYetlj7Ourps9oVkym8Q4Zf3UAQ==\n";
+
+    #[test]
+    fn signature_must_match_data_and_be_newer() {
+        let check =
+            |data: &[u8], current| verify_signature(data, TEST_SIGNATURE, TEST_KEY, current);
+        assert_eq!(check(b"test payload", "2.1.0"), Ok(()));
+        assert!(check(b"tampered payload", "2.1.0").is_err());
+        assert!(check(b"test payload", "9.9.9").is_err());
+    }
 
     #[test]
     fn semver_comparison_handles_prefixes_and_prereleases() {

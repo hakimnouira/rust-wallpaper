@@ -79,7 +79,7 @@ const BROWSE_SITES: &[BrowseSite] = &[
 ];
 
 impl DesktopApp {
-    pub(super) fn render_browse(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    pub(super) fn render_browse(&mut self, ui: &mut egui::Ui, _snapshot: &Snapshot) {
         let dark = self.theme.dark_mode;
         let accent = accent_color(&self.theme);
         let muted = muted_color(&self.theme);
@@ -93,11 +93,6 @@ impl DesktopApp {
                     .clicked()
                 {
                     self.page = Page::Extension;
-                }
-                if snapshot.extension_status.registered {
-                    ui.colored_label(success_color(&self.theme), "● Extension Ready");
-                } else {
-                    ui.colored_label(warning_color(&self.theme), "● Extension Not Registered");
                 }
             });
         });

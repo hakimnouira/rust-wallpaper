@@ -850,7 +850,7 @@ pub fn set_shortcut_icon(lnk_path: &Path, image_or_ico: &Path) -> Result<(), Str
         let read_ps = format!(
             "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{lnk_esc}'); Write-Output $s.IconLocation"
         );
-        if let Ok(read_out) = std::process::Command::new("powershell")
+        if let Ok(read_out) = std::process::Command::new(wallpaper_core::system_tool("powershell"))
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &read_ps])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -885,7 +885,7 @@ pub fn set_shortcut_icon(lnk_path: &Path, image_or_ico: &Path) -> Result<(), Str
     let ps = format!(
         "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{lnk_esc}'); $s.IconLocation = '{ico_esc},0'; $s.Save()"
     );
-    let out = std::process::Command::new("powershell")
+    let out = std::process::Command::new(wallpaper_core::system_tool("powershell"))
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -982,10 +982,11 @@ pub fn restore_all_icons(widgets: &mut WidgetOverlaySettings) -> Result<(usize, 
                     let ps = format!(
                         "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{lnk_esc}'); $s.IconLocation = '{loc_esc}'; $s.Save()"
                     );
-                    if let Ok(out) = std::process::Command::new("powershell")
-                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output()
+                    if let Ok(out) =
+                        std::process::Command::new(wallpaper_core::system_tool("powershell"))
+                            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .output()
                     {
                         if out.status.success() {
                             shortcuts_restored += 1;

@@ -122,12 +122,14 @@ impl WindhawkTabState {
         }
         self.busy_action = Some("upgrade:windhawk2".into());
         self.status_line =
-            "Downloading official Windhawk 2.0 installer from GitHub (ramensoftware/windhawk)…".into();
+            "Downloading official Windhawk 2.0 installer from GitHub (ramensoftware/windhawk)…"
+                .into();
         let tx = self.ensure_channel();
         std::thread::Builder::new()
             .name("windhawk-upgrade".into())
             .spawn(move || {
-                let result = wallpaper_windows::windhawk::download_and_launch_windhawk_2_installer();
+                let result =
+                    wallpaper_windows::windhawk::download_and_launch_windhawk_2_installer();
                 let updated = wallpaper_windows::windhawk::detect_windhawk();
                 let _ = tx.send(WindhawkMsg::ActionDone {
                     result,
@@ -205,7 +207,10 @@ impl WindhawkTabState {
                     };
                     let rgba = resized.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
-                    Ok(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+                    Ok(egui::ColorImage::from_rgba_unmultiplied(
+                        size,
+                        rgba.as_raw(),
+                    ))
                 });
                 let _ = tx.send(WindhawkMsg::ImageLoaded {
                     url: url_owned,
@@ -289,11 +294,7 @@ fn tab_state() -> &'static Mutex<WindhawkTabState> {
 }
 
 fn is_static_preview_image(url: &str) -> bool {
-    let base = url
-        .split('?')
-        .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase();
+    let base = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
     base.ends_with(".png")
         || base.ends_with(".jpg")
         || base.ends_with(".jpeg")
@@ -311,11 +312,7 @@ fn format_users(n: u64) -> String {
 }
 
 fn open_url_in_browser(url: &str) {
-    if url.starts_with("https://") || url.starts_with("http://") {
-        let _ = std::process::Command::new("cmd.exe")
-            .args(["/C", "start", "", url])
-            .spawn();
-    }
+    wallpaper_windows::open_web_url(url);
 }
 
 fn render_pagination_bar(
