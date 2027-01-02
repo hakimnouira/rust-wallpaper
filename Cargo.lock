@@ -2919,7 +2919,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-cli"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -2930,7 +2930,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-core"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -2950,7 +2950,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-daemon"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "image",
@@ -2970,7 +2970,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-installer"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "eframe",
  "image",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-protocol"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2993,7 +2993,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-ui"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "eframe",
  "image",
@@ -3012,7 +3012,7 @@ dependencies = [
 
 [[package]]
 name = "wallpaper-windows"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "ab_glyph",
  "chrono",
