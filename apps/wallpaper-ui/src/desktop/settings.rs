@@ -5,7 +5,9 @@ fn open_folder(path: Option<std::path::PathBuf>) {
         return;
     };
     let _ = std::fs::create_dir_all(&path);
-    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+    let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
+        .arg(path)
+        .spawn();
 }
 
 fn sanitize_hotkey_input(value: &mut String) {
@@ -868,9 +870,11 @@ impl DesktopApp {
                             )
                             .clicked()
                     {
-                        let _ = std::process::Command::new("explorer.exe")
-                            .arg(html_url)
-                            .spawn();
+                        let _ = std::process::Command::new(wallpaper_windows::system_tool(
+                            "explorer.exe",
+                        ))
+                        .arg(html_url)
+                        .spawn();
                     }
                 }
             });

@@ -96,9 +96,6 @@ $DistExtUnpackedDir = Join-Path $DistExtDir "unpacked"
 New-Item -ItemType Directory -Force -Path $DistExtDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DistExtUnpackedDir | Out-Null
 Copy-Item (Join-Path $RootDir "extensions\chrome\*") $DistExtUnpackedDir -Recurse -Force
-if (Test-Path (Join-Path $RootDir "extensions\chrome.crx")) {
-    Copy-Item (Join-Path $RootDir "extensions\chrome.crx") (Join-Path $DistExtDir "chrome.crx") -Force
-}
 Compress-Archive -Path "$DistExtUnpackedDir\*" -DestinationPath (Join-Path $DistDir "RustWallpaper-Extension.zip") -Force
 
 # 4. Summary, validation and release archive
@@ -116,7 +113,6 @@ $RequiredFiles = @(
     "assets\icon.png",
     "assets\wallpapers\sample-nature.mp4",
     "assets\wallpapers\sample-abstract.webm",
-    "extension\chrome.crx",
     "extension\unpacked\manifest.json",
     "extension\unpacked\icons\icon-16.png",
     $CwsZipName

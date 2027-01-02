@@ -4,7 +4,6 @@
 //! userscripts, and local web applications to set online wallpapers, query
 //! active monitors, and control playback.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -28,7 +27,6 @@ pub const PAIRING_MAX_FAILURES: u32 = 5;
 pub const PAIRING_BASE_BACKOFF: Duration = Duration::from_secs(1);
 pub const PAIRING_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
 pub const REGISTER_NONCE_TTL: Duration = Duration::from_secs(300);
-const MAX_REGISTER_NONCES: usize = 64;
 
 const WEB_ASSET_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob: http://127.0.0.1:24242; worker-src blob: http://127.0.0.1:24242; style-src 'unsafe-inline' http://127.0.0.1:24242; img-src data: blob: http://127.0.0.1:24242; media-src data: blob: http://127.0.0.1:24242; font-src data: http://127.0.0.1:24242; connect-src 'none'; form-action 'none';";
 
@@ -114,8 +112,6 @@ struct WebApiState {
     pairing_max_failures: u32,
     pairing_base_backoff: Duration,
     pairing_lockout: Duration,
-    register_nonces: Arc<Mutex<HashMap<String, tokio::time::Instant>>>,
-    register_nonce_ttl: Duration,
     max_connections: usize,
     header_timeout: Duration,
     body_timeout: Duration,
@@ -131,57 +127,10 @@ impl WebApiState {
             pairing_max_failures: PAIRING_MAX_FAILURES,
             pairing_base_backoff: Duration::ZERO,
             pairing_lockout: PAIRING_LOCKOUT_DURATION,
-            register_nonces: Arc::new(Mutex::new(HashMap::new())),
-            register_nonce_ttl: REGISTER_NONCE_TTL,
             max_connections: MAX_CONCURRENT_CONNECTIONS,
             header_timeout: HEADER_READ_TIMEOUT,
             body_timeout: BODY_READ_TIMEOUT,
             body_idle_timeout: BODY_IDLE_TIMEOUT,
-        }
-    }
-
-    fn issue_register_nonce(&self) -> String {
-        let nonce = format!("{:032x}", uuid::Uuid::new_v4().as_u128());
-        let now = tokio::time::Instant::now();
-        let expires_at = now + self.register_nonce_ttl;
-        let mut map = match self.register_nonces.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        map.retain(|_, exp| *exp > now);
-        if map.len() >= MAX_REGISTER_NONCES {
-            if let Some(oldest_key) = map
-                .iter()
-                .min_by_key(|(_, exp)| *exp)
-                .map(|(k, _)| k.clone())
-            {
-                map.remove(&oldest_key);
-            }
-        }
-        map.insert(nonce.clone(), expires_at);
-        nonce
-    }
-
-    fn consume_register_nonce(&self, candidate: &str) -> bool {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let now = tokio::time::Instant::now();
-        let mut map = match self.register_nonces.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        map.retain(|_, exp| *exp > now);
-        let matched = map
-            .keys()
-            .find(|k| constant_time_eq(trimmed.as_bytes(), k.as_bytes()))
-            .cloned();
-        if let Some(key) = matched {
-            map.remove(&key);
-            true
-        } else {
-            false
         }
     }
 
@@ -364,8 +313,8 @@ fn requires_auth(method: &str, route_path: &str) -> bool {
         || route_path.starts_with("/api/import-local")
         || route_path.starts_with("/api/icon-pack")
         || route_path.starts_with("/api/widget-pack")
-        || route_path == "/extension/register"
-        || route_path == "/extension/register/"
+        || route_path == "/api/system-stats"
+        || route_path == "/api/system-stats/"
     {
         return true;
     }
@@ -566,55 +515,35 @@ async fn handle_connection(
 
     // Require Bearer or X-RustWallpaper-Token header with constant-time comparison
     // on all mutating / privileged routes. Never trust Origin or query-parameter tokens.
-    // `POST /extension/register` also accepts a short-lived, single-use nonce issued by `/extension/install`.
-    if requires_auth(method, route_path) {
-        let expected = state.api_token.as_bytes();
-        let auth_header = header_str.lines().find_map(|line| {
-            line.split_once(':')
-                .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
-                .map(|(_, value)| value.trim().to_owned())
-        });
-        let token_header = header_str.lines().find_map(|line| {
-            line.split_once(':')
-                .filter(|(name, _)| name.trim().eq_ignore_ascii_case("x-rustwallpaper-token"))
-                .map(|(_, value)| value.trim().to_owned())
-        });
-        let is_register_route = method.eq_ignore_ascii_case("POST")
-            && (route_path == "/extension/register" || route_path == "/extension/register/");
-        let nonce_header = if is_register_route {
-            header_str.lines().find_map(|line| {
-                line.split_once(':')
-                    .filter(|(name, _)| {
-                        name.trim()
-                            .eq_ignore_ascii_case("x-rustwallpaper-register-nonce")
-                    })
-                    .map(|(_, value)| value.trim().to_owned())
-            })
-        } else {
-            None
-        };
-        let is_authed = auth_header.as_deref().is_some_and(|h| {
-            h.strip_prefix("Bearer ")
-                .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected))
-        }) || token_header
-            .as_deref()
-            .is_some_and(|h| constant_time_eq(h.as_bytes(), expected))
-            || nonce_header
-                .as_deref()
-                .is_some_and(|nonce| state.consume_register_nonce(nonce));
+    let expected = state.api_token.as_bytes();
+    let auth_header = header_str.lines().find_map(|line| {
+        line.split_once(':')
+            .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.trim().to_owned())
+    });
+    let token_header = header_str.lines().find_map(|line| {
+        line.split_once(':')
+            .filter(|(name, _)| name.trim().eq_ignore_ascii_case("x-rustwallpaper-token"))
+            .map(|(_, value)| value.trim().to_owned())
+    });
+    let is_authed = auth_header.as_deref().is_some_and(|h| {
+        h.strip_prefix("Bearer ")
+            .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected))
+    }) || token_header
+        .as_deref()
+        .is_some_and(|h| constant_time_eq(h.as_bytes(), expected));
 
-        if !is_authed {
-            warn!(
-                path = route_path,
-                "Rejected Web API request: missing or invalid bearer token"
-            );
-            let json = serde_json::json!({
-                "error": "Unauthorized",
-                "message": "Missing or invalid Bearer authorization token"
-            });
-            send_json_response(&mut stream, 401, "Unauthorized", &json, allowed_origin).await?;
-            return Ok(());
-        }
+    if requires_auth(method, route_path) && !is_authed {
+        warn!(
+            path = route_path,
+            "Rejected Web API request: missing or invalid bearer token"
+        );
+        let json = serde_json::json!({
+            "error": "Unauthorized",
+            "message": "Missing or invalid Bearer authorization token"
+        });
+        send_json_response(&mut stream, 401, "Unauthorized", &json, allowed_origin).await?;
+        return Ok(());
     }
 
     match (method, route_path) {
@@ -623,7 +552,7 @@ async fn handle_connection(
             handle_auth_pair(&mut stream, &state, &body_str, allowed_origin).await?;
         }
         ("GET", "/api/status") | ("GET", "/api/status/") => {
-            handle_status(&mut stream, &tx, allowed_origin).await?;
+            handle_status(&mut stream, &tx, is_authed, allowed_origin).await?;
         }
         ("GET", "/api/system-stats") | ("GET", "/api/system-stats/") => {
             handle_system_stats(&mut stream, &stats, allowed_origin).await?;
@@ -748,19 +677,8 @@ Connection: close\r\n\r\n",
             let body_str = String::from_utf8_lossy(&body_bytes);
             handle_action(&mut stream, &tx, &body_str, allowed_origin).await?;
         }
-        ("GET", "/extension/update.xml") => {
-            handle_extension_update_manifest(&mut stream).await?;
-        }
-        ("GET", "/extension/rust-wallpaper.crx")
-        | ("GET", "/extension/chrome.crx")
-        | ("GET", "/extension/extension.crx") => {
-            handle_extension_crx_download(&mut stream, allowed_origin).await?;
-        }
-        ("POST", "/extension/register") | ("POST", "/extension/register/") => {
-            handle_extension_register(&mut stream, allowed_origin).await?;
-        }
         ("GET", "/extension/install") | ("GET", "/extension/install/") => {
-            handle_extension_install_page(&mut stream, &state).await?;
+            handle_extension_install_page(&mut stream).await?;
         }
         _ => {
             let json = serde_json::json!({
@@ -856,8 +774,18 @@ async fn handle_auth_pair(
 async fn handle_status(
     stream: &mut TcpStream,
     tx: &SyncSender<PendingRequest>,
+    is_authed: bool,
     allowed_origin: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Unauthenticated callers only learn that the daemon is running.
+    if !is_authed {
+        let payload = serde_json::json!({
+            "status": "online",
+            "version": env!("CARGO_PKG_VERSION"),
+            "app": "Rust Wallpaper",
+        });
+        return send_json_response(stream, 200, "OK", &payload, allowed_origin).await;
+    }
     let monitors_res = dispatch_command(tx, Command::ListMonitors).await;
     let players_res = dispatch_command(tx, Command::GetStatus { monitor: None }).await;
 
@@ -2693,112 +2621,9 @@ async fn handle_action(
     }
 }
 
-async fn handle_extension_update_manifest(
-    stream: &mut TcpStream,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let xml = format!(
-        "<?xml version='1.0' encoding='UTF-8'?>\n\
-<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>\n  \
-  <app appid='{}'>\n    \
-    <updatecheck codebase='http://127.0.0.1:24242/extension/rust-wallpaper.crx' version='{}' />\n  \
-  </app>\n\
-</gupdate>\n",
-        wallpaper_windows::EXTENSION_ID,
-        wallpaper_windows::EXTENSION_VERSION
-    );
-
-    let response = format!(
-        "HTTP/1.1 200 OK\r\n\
-Content-Type: application/xml; charset=utf-8\r\n\
-Content-Length: {}\r\n\
-Connection: close\r\n\r\n\
-{}",
-        xml.len(),
-        xml
-    );
-    stream.write_all(response.as_bytes()).await?;
-    stream.flush().await?;
-    Ok(())
-}
-
-async fn handle_extension_crx_download(
-    stream: &mut TcpStream,
-    allowed_origin: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let crx_path = match wallpaper_windows::find_crx_candidate() {
-        Some(p) => p,
-        None => {
-            let json = serde_json::json!({
-                "error": "Not Found",
-                "message": "Packaged chrome.crx file not found on disk"
-            });
-            send_json_response(stream, 404, "Not Found", &json, allowed_origin).await?;
-            return Ok(());
-        }
-    };
-
-    let bytes = match tokio::fs::read(&crx_path).await {
-        Ok(b) => b,
-        Err(e) => {
-            let json = serde_json::json!({
-                "error": "Read Error",
-                "message": format!("Failed to read CRX file: {e}")
-            });
-            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
-            return Ok(());
-        }
-    };
-
-    let header = format!(
-        "HTTP/1.1 200 OK\r\n\
-Content-Type: application/x-chrome-extension\r\n\
-Content-Disposition: attachment; filename=\"rust-wallpaper.crx\"\r\n\
-Content-Length: {}\r\n\
-Connection: close\r\n\r\n",
-        bytes.len()
-    );
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(&bytes).await?;
-    stream.flush().await?;
-    Ok(())
-}
-
-async fn handle_extension_register(
-    stream: &mut TcpStream,
-    allowed_origin: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match wallpaper_windows::register_browser_extension(None) {
-        Ok(()) => {
-            let json = serde_json::json!({
-                "success": true,
-                "registered": true,
-                "extension_id": wallpaper_windows::EXTENSION_ID,
-                "message": "Browser extension registered in Windows Registry"
-            });
-            send_json_response(stream, 200, "OK", &json, allowed_origin).await?;
-        }
-        Err(e) => {
-            let json = serde_json::json!({
-                "success": false,
-                "error": e
-            });
-            send_json_response(stream, 500, "Internal Server Error", &json, allowed_origin).await?;
-        }
-    }
-    Ok(())
-}
-
 async fn handle_extension_install_page(
     stream: &mut TcpStream,
-    state: &WebApiState,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let register_nonce = state.issue_register_nonce();
-    let is_reg = wallpaper_windows::is_browser_extension_registered();
-    let status_html = if is_reg {
-        r#"<span class="pill pill-ok">Active &amp; Registered</span>"#
-    } else {
-        r#"<span class="pill pill-warn">Not Registered</span>"#
-    };
     let unpacked_path = wallpaper_windows::copy_extension_path_hint();
     let unpacked_display = unpacked_path
         .to_string_lossy()
@@ -2931,7 +2756,6 @@ async fn handle_extension_install_page(
 
     <div class="section">
       <h2>Status</h2>
-      <div class="kv"><span>Registry</span><span>{}</span></div>
       <div class="kv"><span>Local Extension ID</span><code>{}</code></div>
       <div class="kv"><span>Version</span><code>v{}</code></div>
       <div class="kv"><span>Unpacked Path</span><code>{}</code></div>
@@ -2950,15 +2774,10 @@ async fn handle_extension_install_page(
       <p style="margin-bottom:6px;">Both local unpacked builds and Chrome Web Store installs connect automatically to <code>127.0.0.1:24242</code> via Bearer token auth.</p>
       <div class="links">
         <a href="/api/status" target="_blank">Test /api/status</a>
-        <a href="/api/system-stats" target="_blank">Test /api/system-stats</a>
         <a href="https://chrome.google.com/webstore/devconsole" target="_blank">Chrome Developer Console</a>
       </div>
     </div>
 
-    <div class="actions">
-      <a href="/extension/rust-wallpaper.crx" class="btn">Download .CRX</a>
-      <button onclick="register()" class="btn btn-ghost">Re-register Registry</button>
-    </div>
   </div>
   <script>
     async function checkDaemon() {{
@@ -2967,37 +2786,20 @@ async fn handle_extension_install_page(
         const res = await fetch('/api/status');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        const count = Array.isArray(data.monitors) ? data.monitors.length : 0;
         badge.className = 'pill pill-ok';
-        badge.textContent = 'Daemon Online Â· v' + (data.version || '?') + ' Â· ' + count + ' monitor(s)';
+        badge.textContent = 'Daemon Online · v' + (data.version || '?');
       }} catch (e) {{
         badge.className = 'pill pill-err';
         badge.textContent = 'Daemon Offline';
-      }}
-    }}
-    async function register() {{
-      const res = await fetch('/extension/register', {{
-        method: 'POST',
-        headers: {{
-          'X-RustWallpaper-Register-Nonce': '{}'
-        }}
-      }});
-      const data = await res.json().catch(() => ({{}}));
-      if (res.ok && data.success) {{
-        location.reload();
-      }} else {{
-        alert('Registration failed: ' + (data.error || data.message || ('HTTP ' + res.status)));
       }}
     }}
     checkDaemon();
   </script>
 </body>
 </html>"#,
-        status_html,
         wallpaper_windows::EXTENSION_ID,
         env!("CARGO_PKG_VERSION"),
         unpacked_display,
-        register_nonce,
     );
 
     let response = format!(
@@ -3233,8 +3035,6 @@ mod security_tests {
             pairing_max_failures: PAIRING_MAX_FAILURES,
             pairing_base_backoff: Duration::ZERO,
             pairing_lockout: PAIRING_LOCKOUT_DURATION,
-            register_nonces: Arc::new(Mutex::new(HashMap::new())),
-            register_nonce_ttl: REGISTER_NONCE_TTL,
             max_connections,
             header_timeout,
             body_timeout: Duration::from_secs(5),
@@ -3310,7 +3110,7 @@ mod security_tests {
                 ("POST", "/api/widget-pack/import-local"),
                 ("POST", "/api/widget-pack/delete"),
                 ("GET", "/api/widget-packs"),
-                ("POST", "/extension/register"),
+                ("GET", "/api/system-stats"),
             ] {
                 let req = format!(
                 "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {expected_ext}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
@@ -3711,8 +3511,6 @@ mod security_tests {
             pairing_max_failures: 3,
             pairing_base_backoff: Duration::from_millis(200),
             pairing_lockout: Duration::from_secs(2),
-            register_nonces: Arc::new(Mutex::new(HashMap::new())),
-            register_nonce_ttl: Duration::from_secs(60),
             max_connections: 64,
             header_timeout: Duration::from_secs(2),
             body_timeout: Duration::from_secs(5),
@@ -3737,88 +3535,6 @@ mod security_tests {
             server_loop_with_listener(listener, tx, stats, state).await;
         });
         (addr, handle, rx)
-    }
-
-    #[test]
-    fn extension_install_page_issues_single_use_route_scoped_nonce() {
-        run_async(async {
-            let temp_dir =
-                std::env::temp_dir().join(format!("rw_webapi_nonce_{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&temp_dir).unwrap();
-            let state = test_state(temp_dir.clone());
-            let expected_token = state.api_token.clone();
-            let (addr, handle, _rx) = spawn_test_server_with_state(state).await;
-            let port = addr.port();
-
-            let page_resp = send_raw_http(
-                addr,
-                &format!("GET /extension/install HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
-            )
-            .await;
-            assert!(page_resp.starts_with("HTTP/1.1 200 OK"), "{page_resp}");
-            assert!(
-                !page_resp.contains(&expected_token),
-                "install page must never embed the long-lived API token"
-            );
-            let marker = "'X-RustWallpaper-Register-Nonce': '";
-            let start = page_resp
-                .find(marker)
-                .expect("nonce header missing in page")
-                + marker.len();
-            let end = start + page_resp[start..].find('\'').unwrap();
-            let nonce = &page_resp[start..end];
-            assert_eq!(nonce.len(), 32);
-
-            // Unauthenticated POST /extension/register is rejected
-            let unauthed = send_raw_http(
-                addr,
-                &format!("POST /extension/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
-            )
-            .await;
-            assert!(
-                unauthed.starts_with("HTTP/1.1 401 Unauthorized"),
-                "{unauthed}"
-            );
-
-            // The install-page nonce must NOT authenticate other routes
-            let wrong_route = send_raw_http(
-                addr,
-                &format!(
-                    "POST /api/action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RustWallpaper-Register-Nonce: {nonce}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-                ),
-            )
-            .await;
-            assert!(
-                wrong_route.starts_with("HTTP/1.1 401 Unauthorized"),
-                "{wrong_route}"
-            );
-
-            // Valid nonce on POST /extension/register passes auth (reaches handler, not 401)
-            let first_reg = send_raw_http(
-                addr,
-                &format!(
-                    "POST /extension/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RustWallpaper-Register-Nonce: {nonce}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                ),
-            )
-            .await;
-            assert!(
-                !first_reg.starts_with("HTTP/1.1 401"),
-                "valid install-page nonce was rejected: {first_reg}"
-            );
-
-            // Replay of the same nonce is rejected
-            let replay = send_raw_http(
-                addr,
-                &format!(
-                    "POST /extension/register HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-RustWallpaper-Register-Nonce: {nonce}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                ),
-            )
-            .await;
-            assert!(replay.starts_with("HTTP/1.1 401 Unauthorized"), "{replay}");
-
-            handle.abort();
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
     }
 
     #[test]

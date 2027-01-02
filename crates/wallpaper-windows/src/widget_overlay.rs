@@ -4948,12 +4948,8 @@ pub(crate) mod platform {
                     // Interactive buttons/sliders/actions work BOTH locked and unlocked!
                     let mut hit = resolve_native_hit(ptr, lx, ly);
                     if hit.is_none() && !(*ptr).hits.is_empty() {
-                        if let Some((idx, h)) = (*ptr)
-                            .hits
-                            .iter()
-                            .enumerate()
-                            .rev()
-                            .find(|(_, h)| {
+                        if let Some((idx, h)) =
+                            (*ptr).hits.iter().enumerate().rev().find(|(_, h)| {
                                 lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h
                             })
                         {

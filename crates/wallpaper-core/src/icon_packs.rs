@@ -807,8 +807,8 @@ fn extract_with_tar_to_staging(
     archive_path: &Path,
     staging_dir: &Path,
 ) -> Result<(), IconPackImportError> {
-    let tar_bin = if cfg!(windows) { "tar.exe" } else { "tar" };
-    let mut list_cmd = std::process::Command::new(tar_bin);
+    let tar_bin = crate::system_tool("tar");
+    let mut list_cmd = std::process::Command::new(&tar_bin);
     list_cmd.arg("-tvf").arg(archive_path);
     #[cfg(windows)]
     {
@@ -824,7 +824,7 @@ fn extract_with_tar_to_staging(
     )?;
     validate_tar_listing_output(&listing)?;
 
-    let mut extract_cmd = std::process::Command::new(tar_bin);
+    let mut extract_cmd = std::process::Command::new(&tar_bin);
     extract_cmd
         .arg("-xf")
         .arg(archive_path)
@@ -1574,7 +1574,7 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
         fs::create_dir_all(&temp_base).unwrap();
         let done_marker = temp_base.join("completed.txt");
 
-        let mut cmd = std::process::Command::new("powershell");
+        let mut cmd = std::process::Command::new(crate::system_tool("powershell"));
         cmd.args([
             "-NoProfile",
             "-Command",
@@ -1611,7 +1611,7 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
         let temp_base = std::env::temp_dir().join(format!("rw_tar_timeout_{}", Uuid::new_v4()));
         fs::create_dir_all(&temp_base).unwrap();
 
-        let mut cmd = std::process::Command::new("powershell");
+        let mut cmd = std::process::Command::new(crate::system_tool("powershell"));
         cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
         let limits = ExtractionLimits {
             timeout: std::time::Duration::from_millis(250),
@@ -1633,7 +1633,7 @@ drwxr-xr-x  0 0      0           0 Dec 12 09:00 icons/
     #[cfg(windows)]
     #[test]
     fn bounded_listing_kills_process_exceeding_output_limit() {
-        let mut cmd = std::process::Command::new("powershell");
+        let mut cmd = std::process::Command::new(crate::system_tool("powershell"));
         cmd.args([
             "-NoProfile",
             "-Command",

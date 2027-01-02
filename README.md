@@ -4,7 +4,7 @@
 
 ### *Ultra-Low Overhead, Multi-Monitor Windows Live Wallpaper Engine written in pure Rust.*
 
-[![Rust](https://img.shields.io/badge/Rust-1.78%2B-orange.svg?style=for-the-badge&logo=rust)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange.svg?style=for-the-badge&logo=rust)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6.svg?style=for-the-badge&logo=windows)](https://microsoft.com/windows)
 [![Engine](https://img.shields.io/badge/Engine-MPV%20%2B%20GPU%20Decoders-purple.svg?style=for-the-badge)](https://mpv.io)
 [![UI](https://img.shields.io/badge/GUI-egui%200.29%20%2B%20OpenGL-blueviolet.svg?style=for-the-badge)](https://github.com/emilk/egui)
@@ -13,7 +13,7 @@
 
 <br/>
 
-**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` / `Progman` hooks—including full **Windows 11 24H2/25H2 Raised Desktop** support—and applies static images natively via Windows `IDesktopWallpaper` (`0 MB` daemon RAM, `0%` GPU). It delivers butter-smooth 60+ FPS video playback with minimal RAM (`11.96 MB` daemon / `39.12 MB` `--tray` UI), a lean **9-tab control panel** (`Overview`, `Library`, `Browse`, `Monitors`, `Widgets`, `Windhawk`, `Extension`, `Appearance`, `Settings`), a **studio-grade `tiny-skia` + `resvg` vector widget engine** with **13 declarative scene packs** and **non-blocking background preview workers**, a **paginated Windhawk Mods browser** (`Ctrl+9`) ranked like windhawk.net, **macOS Desktop Layout Mode**, and a **v1.5.3** browser companion extension with **VisualSkins & GitHub widget pack auto-import**.
+**RustWallpaper** is a high-performance Windows desktop wallpaper engine built from the ground up in Rust. It re-parents hardware-accelerated video streams directly behind Windows desktop icons using native Win32 `WorkerW` / `Progman` hooks—including full **Windows 11 24H2/25H2 Raised Desktop** support—and applies static images natively via Windows `IDesktopWallpaper` (`0 MB` daemon RAM, `0%` GPU). It delivers butter-smooth 60+ FPS video playback with minimal RAM (`11.96 MB` daemon / `39.12 MB` `--tray` UI), a lean **9-tab control panel** (`Overview`, `Library`, `Browse`, `Monitors`, `Widgets`, `Windhawk`, `Extension`, `Appearance`, `Settings`), a **studio-grade `tiny-skia` + `resvg` vector widget engine** with **13 declarative scene packs** and **non-blocking background preview workers**, a **paginated Windhawk Mods browser** (`Ctrl+9`) ranked like windhawk.net, **macOS Desktop Layout Mode**, and a **v1.5.4** browser companion extension with **VisualSkins & GitHub widget pack import**.
 
 [Home Page](https://hakimnouira.github.io/rust-wallpaper/) • [Installation Guide](INSTALLATION.md) • [Web Install Page](https://hakimnouira.github.io/rust-wallpaper/install.html) • [Latest Release](https://github.com/hakimnouira/rust-wallpaper/releases/latest) • [Features](#-key-features) • [Screenshots](#-screenshots) • [Architecture](#-architecture) • [Quick Start](#-quick-start) • [Browser Extension](#-browser-companion-extension) • [Building](#-building-from-source)
 
@@ -68,7 +68,7 @@
 - **Per-Monitor Customization (`Monitor 1` vs `Monitor 2`):** Assign completely different wallpapers to each screen via the **Assign Target** pill bar and **`M1`/`M2` hover pills** in Library, or pick directly from the inline **Wallpaper** dropdown and mini-preview on every display card in **Monitors**.
 - **Wallpaper-Audio-Free Widgets:** The **Audio Visualizer** uses Windows WASAPI process-tree exclusion (`PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`) and **Media Now Playing** filters out embedded `mpv.exe` / daemon sessions — so widgets react only to your music/browser/game audio, never wallpaper loops.
 - **Zero-RAM `Browse` Site Launcher:** Dedicated **Browse** tab listing verified extension-ready sources (**DesktopHut**, **MotionBGs**, **MyLiveWallpapers**, **MoeWalls**, **Wallhaven**, **Pixabay**, and **VSThemes Icon Packs**) — opens your default browser (or isolated extension browser) with **0 MB** embedded WebView overhead.
-- **Fast Cold Boot & Safe Storage Cleanup:** Parallel daemon boot, deferred extension registration check, lazy disk/network/GPU telemetry, and immediate `--tray` working-set trim (`8.72 MB` daemon / `31.42 MB` `--tray` UI), plus 1-click **Clean Temp & Orphaned Files** in Settings to purge unreferenced downloads, orphaned thumbnails, stale streams, and old logs without touching active library wallpapers.
+- **Fast Cold Boot & Safe Storage Cleanup:** Parallel daemon boot, lazy disk/network/GPU telemetry, and immediate `--tray` working-set trim (`8.72 MB` daemon / `31.42 MB` `--tray` UI), plus 1-click **Clean Temp & Orphaned Files** in Settings to purge unreferenced downloads, orphaned thumbnails, stale streams, and old logs without touching active library wallpapers.
 - **37 Native Floating Widgets with Live Previews & `Rust Native` / `HTML+CSS` Toggle:**
   - **Core Suite (17):** `Clock & Date`, `System Monitor`, `Weather`, `Uptime & Battery` (enriched with ETA, charge rate watts, and battery saver status), **Apple Music-style `Media Now Playing`** (adaptive album-art glow, click-to-seek, vector transport icons, animated equalizer, expanded/compact pill modes), `Audio Visualizer`, `Mini Calendar`, `Quick Notes & To-Do`, `Pomodoro Timer`, `Drives & Network`, `Greeting`, `Quick Search`, `Stocks Ticker`, `Custom JSON API` (with Eww-style `| round` / `| upper` / `| pct` pipes), `Service Monitor`, `RSS / News Feed`, and `Calendar Events (iCal)`.
   - **Open-Source Inspired Suite (+20):**
@@ -102,9 +102,9 @@
 - **Intelligent Fullscreen Automation:** Auto-pauses video playback when 3D games or full-screen applications are focused, freeing up 100% GPU/CPU power.
 - **System Event Awareness:** Automatically pauses on Windows Lock (`Win+L`), display sleep, or system suspend.
 
-### 🌐 Browser Companion Extension v1.5.3 (Chrome, Edge, Brave)
-- **VisualSkins & GitHub Widget Pack Auto-Import:** Detects direct `.rmskin` downloads on **VisualSkins** (`visualskins.com/skin/*`, reading `href` directly to avoid ad overlays) and `.rmskin`/`.zip` release assets or widget repos (**Rainmeter**, **Zebar**, `zpack.json`, `desktop-widget`) on **GitHub**, forwarding them to auth-gated `/api/widget-pack` endpoints. Completed `.rmskin` downloads are auto-imported via `chrome.downloads.onChanged`.
-- **Full-Quality 4K/HD Direct Capture + Browser Fallback:** Extracts real 4K/HD download links on **MotionBGs** (`/dl/4k/`, `/dl/hd/`) and **MyLiveWallpapers** (`data-downloadurl` desktop `.zip` / mobile `.mp4`), plus DesktopHut-style **"Set in RustWallpaper"** buttons on **Pixabay** and **Wallhaven** detail pages, with automatic browser-download fallback and auto-import for `.zip` and `.mp4`/`.webm` downloads from trusted wallpaper hosts.
+### 🌐 Browser Companion Extension v1.5.4 (Chrome, Edge, Brave)
+- **VisualSkins & GitHub Widget Pack Import:** Detects direct `.rmskin` downloads on **VisualSkins** (`visualskins.com/skin/*`, reading `href` directly to avoid ad overlays) and `.rmskin`/`.zip` release assets or widget repos (**Rainmeter**, **Zebar**, `zpack.json`, `desktop-widget`) on **GitHub**, forwarding them to auth-gated `/api/widget-pack` endpoints. Completed With auto-import turned on in the popup (it is off by default), completed `.rmskin` downloads are imported via `chrome.downloads.onChanged`.
+- **Full-Quality 4K/HD Direct Capture + Browser Fallback:** Extracts real 4K/HD download links on **MotionBGs** (`/dl/4k/`, `/dl/hd/`) and **MyLiveWallpapers** (`data-downloadurl` desktop `.zip` / mobile `.mp4`), plus DesktopHut-style **"Set in RustWallpaper"** buttons on **Pixabay** and **Wallhaven** detail pages, with automatic browser-download fallback and optional auto-import (off by default) for `.zip` and `.mp4`/`.webm` downloads from trusted wallpaper hosts.
 - **Automatic Wallpaper & Icon Pack Import + Optional Cleanup:** When you download a live wallpaper `.zip`/`.mp4` (DesktopHut, MotionBGs, MyLiveWallpapers, MoeWalls, Pixabay) or an icon pack archive (`.zip`/`.rar`/`.7z` from VSThemes, icon-icons, Icons8, Flaticon, DeviantArt), the extension automatically detects the download or offers a 1-click **Import Icon Pack to RustWallpaper** button, imports it locally, and optionally deletes the source archive after import.
 - **Page Media Scanner & 1-Click Buttons:** Detects videos, animated GIFs, `.zip`/`.mp4` wallpaper downloads, and HD images across **DesktopHut, MotionBGs, MyLiveWallpapers, MoeWalls, Wallhaven, Pixabay, TikTok, Instagram, Reddit, and YouTube**.
 - **Toolbar Playback Controls:** Pause/Resume, Mute/Unmute, Next Wallpaper, and target monitor selection (`All` / `Primary`) directly from the extension popup.
@@ -167,19 +167,19 @@ graph TD
 
 ### Option 1: One-Click Windows Installer (Recommended)
 
-1. Download [**`RustWallpaper-1.0.1-Setup.exe`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.1/RustWallpaper-1.0.1-Setup.exe) from [GitHub Releases](https://github.com/hakimnouira/rust-wallpaper/releases/tag/v1.0.1).
-2. Double-click `RustWallpaper-1.0.1-Setup.exe`, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard (automatically installs MPV, FFmpeg, and the unpacked/registered browser extension).
+1. Download `RustWallpaper-<version>-Setup.exe` from the [latest release](https://github.com/hakimnouira/rust-wallpaper/releases/latest).
+2. Double-click the installer, choose your installation directory (defaults to `%LOCALAPPDATA%\Programs\RustWallpaper`), and finish the setup wizard (automatically installs MPV, FFmpeg, and the unpacked browser extension (load it yourself from your browser’s extensions page)).
 3. Launch **Rust Wallpaper** from your Start Menu or Desktop shortcut!
 
 ### Option 2: Portable Mode
 
-Download and extract [**`RustWallpaper-1.0.1-windows-x64.zip`**](https://github.com/hakimnouira/rust-wallpaper/releases/download/v1.0.1/RustWallpaper-1.0.1-windows-x64.zip) anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
+Download `RustWallpaper-<version>-windows-x64.zip` from the same page, extract it anywhere and run `RustWallpaper.exe` directly without modifying Start Menu shortcuts.
 
 ---
 
 ## 🌐 Browser Companion Extension
 
-The **v1.5.3** companion extension (`extensions/chrome/`) enables one-click wallpaper capture, **VisualSkins `.rmskin` & GitHub widget pack auto-import**, automatic live-wallpaper & icon pack `.zip`/`.rar`/`.7z` import, active-tab media scanning, and desktop playback controls from **Brave, Chrome, Edge, Opera, and Vivaldi**.
+The **v1.5.4** companion extension (`extensions/chrome/`) enables one-click wallpaper capture, **VisualSkins `.rmskin` & GitHub widget pack import**, optional auto-import of live-wallpaper & icon pack archives (off by default), active-tab media scanning, and desktop playback controls from **Brave, Chrome, Edge, Opera, and Vivaldi**.
 
 ### Setup Options in Brave, Chrome, or Edge
 
@@ -193,7 +193,7 @@ The **v1.5.3** companion extension (`extensions/chrome/`) enables one-click wall
 
 ### Prerequisites
 
-- **Rust:** Stable toolchain 1.78+ (`rustup default stable`)
+- **Rust:** Stable toolchain 1.89+ (`rustup default stable`)
 - **Windows:** Windows 10 or 11 (64-bit)
 - **C++ Build Tools:** Visual Studio C++ Build Tools or MinGW-w64
 - **MPV Binaries:** Extract `mpv.exe` and `mpv-2.dll` to `%USERPROFILE%\.mpv` or beside the binaries.
@@ -215,7 +215,7 @@ cargo run --release -p wallpaper-ui
 
 ### Automated Production Build & Packaging
 
-To compile optimized binaries, strip symbols, bundle MPV, package the browser extension into `.crx`, and generate the setup executable:
+To compile optimized binaries, strip symbols, bundle MPV, package the browser extension, and generate the setup executable:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-production.ps1
@@ -265,3 +265,7 @@ at your option.
 <div align="center">
 <sub>Crafted with ❤️ in Rust for Windows enthusiasts.</sub>
 </div>
+
+## Privacy
+
+If a weather widget is enabled without a city, the app sends a request to `get.geojs.io`, which sees your IP address, to estimate your location. Set a city to avoid this.

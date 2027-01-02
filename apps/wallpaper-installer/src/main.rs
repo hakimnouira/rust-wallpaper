@@ -260,7 +260,7 @@ fn extract_embedded_payload(exe_path: &Path) -> Result<Option<PayloadExtractGuar
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-        let mut tar_cmd = std::process::Command::new("tar.exe");
+        let mut tar_cmd = std::process::Command::new(wallpaper_windows::system_tool("tar.exe"));
         tar_cmd.arg("-xf").arg(&zip_path).arg("-C").arg(&pkg_dir);
         tar_cmd.creation_flags(CREATE_NO_WINDOW);
         let tar_ok = tar_cmd.status().map(|s| s.success()).unwrap_or(false);
@@ -271,7 +271,8 @@ fn extract_embedded_payload(exe_path: &Path) -> Result<Option<PayloadExtractGuar
             let ps_script = format!(
                 "Expand-Archive -LiteralPath '{escaped_zip}' -DestinationPath '{escaped_dst}' -Force"
             );
-            let mut ps_cmd = std::process::Command::new("powershell");
+            let mut ps_cmd =
+                std::process::Command::new(wallpaper_windows::system_tool("powershell"));
             ps_cmd.args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -722,7 +723,7 @@ fn create_shortcut(
         }
     );
 
-    let mut cmd = std::process::Command::new("powershell");
+    let mut cmd = std::process::Command::new(wallpaper_windows::system_tool("powershell"));
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
@@ -898,7 +899,7 @@ fn stop_running_app_processes(target_dir: &Path) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-        let mut kill_cmd = std::process::Command::new("taskkill");
+        let mut kill_cmd = std::process::Command::new(wallpaper_windows::system_tool("taskkill"));
         kill_cmd.args([
             "/F",
             "/IM",
@@ -917,7 +918,7 @@ fn stop_running_app_processes(target_dir: &Path) {
             "Get-CimInstance Win32_Process -Filter \"Name='mpv.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
             escaped_dir
         );
-        let mut mpv_cmd = std::process::Command::new("powershell");
+        let mut mpv_cmd = std::process::Command::new(wallpaper_windows::system_tool("powershell"));
         mpv_cmd.args([
             "-NoProfile",
             "-NonInteractive",
@@ -1213,24 +1214,11 @@ fn execute_installation(
             copy_dir_recursive(&ext_unpacked_dir, &canonical_unpacked, &[])?;
         }
 
-        let crx_candidate = find_file_candidate(
-            &[
-                "extension/chrome.crx",
-                "chrome.crx",
-                "RustWallpaper-Extension.crx",
-            ],
-            extra_root,
-        )
-        .ok_or_else(|| {
-            "Release package is missing the signed browser extension package".to_string()
-        })?;
-        let target_crx = ext_dir.join("chrome.crx");
-        copy_required(&crx_candidate, &target_crx, "browser extension")?;
         owned_dirs.insert("extension".into());
         owned_dirs.insert(r"extension\unpacked".into());
         collect_relative_entries(&target_dir, &ext_dir, &mut owned_files, &mut owned_dirs)?;
-        wallpaper_windows::register_browser_extension(Some(&target_crx))
-            .map_err(|error| format!("Could not register the browser extension: {error}"))?;
+        // Clean up what earlier versions registered automatically.
+        wallpaper_windows::unregister_browser_extension();
     }
 
     owned_files.insert(INSTALL_MANIFEST_FILE.into());

@@ -282,7 +282,11 @@ pub fn sort_mods(mods: &mut [WindhawkMod], sort: WindhawkSort) {
             });
         }
         WindhawkSort::Recent => {
-            mods.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| a.name.cmp(&b.name)));
+            mods.sort_by(|a, b| {
+                b.updated_ms
+                    .cmp(&a.updated_ms)
+                    .then_with(|| a.name.cmp(&b.name))
+            });
         }
         WindhawkSort::Name => {
             mods.sort_by_key(|a| a.name.to_ascii_lowercase());
@@ -327,9 +331,7 @@ pub fn extract_readme_from_source(source: &str) -> Option<String> {
 
 /// Validates that a remote preview image URL uses HTTPS and has no whitespace/control chars.
 pub fn is_safe_https_url(url: &str) -> bool {
-    url.starts_with("https://")
-        && url.len() <= 512
-        && !url.bytes().any(|b| b <= b' ' || b == 0x7F)
+    url.starts_with("https://") && url.len() <= 512 && !url.bytes().any(|b| b <= b' ' || b == 0x7F)
 }
 
 /// Parses Windhawk README Markdown into lightweight blocks + deduplicated screenshot URLs.
@@ -560,7 +562,7 @@ fn curl_fetch_bytes(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<Ve
     #[cfg(windows)]
     let output = {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("curl.exe")
+        std::process::Command::new(crate::system_tool("curl.exe"))
             .args([
                 "-fsSL",
                 "--max-time",
@@ -576,7 +578,7 @@ fn curl_fetch_bytes(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<Ve
             .map_err(|e| format!("Failed to invoke curl.exe: {e}"))?
     };
     #[cfg(not(windows))]
-    let output = std::process::Command::new("curl")
+    let output = std::process::Command::new(crate::system_tool("curl"))
         .args([
             "-fsSL",
             "--max-time",
@@ -622,7 +624,7 @@ pub fn fetch_catalog() -> Result<Vec<WindhawkMod>, String> {
     #[cfg(windows)]
     let output = {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("curl.exe")
+        std::process::Command::new(crate::system_tool("curl.exe"))
             .args([
                 "-fsSL",
                 "--max-time",
@@ -636,7 +638,7 @@ pub fn fetch_catalog() -> Result<Vec<WindhawkMod>, String> {
             .map_err(|e| format!("Failed to invoke curl.exe: {e}"))?
     };
     #[cfg(not(windows))]
-    let output = std::process::Command::new("curl")
+    let output = std::process::Command::new(crate::system_tool("curl"))
         .args(["-fsSL", "--max-time", "15", WINDHAWK_CATALOG_URL])
         .output()
         .map_err(|e| format!("Failed to invoke curl: {e}"))?;

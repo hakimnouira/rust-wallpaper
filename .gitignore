@@ -7,3 +7,6 @@
 
 # Browser extension signing key (private)
 /extensions/chrome.pem
+
+# Built extension package; never commit
+extensions/chrome.crx

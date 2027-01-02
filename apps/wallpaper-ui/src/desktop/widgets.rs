@@ -1184,7 +1184,9 @@ impl DesktopApp {
             })
             .cloned()
             .collect();
-        if !missing_scenes.is_empty() && (!state.scene_loading || state.scene_pending_key != wall_key) {
+        if !missing_scenes.is_empty()
+            && (!state.scene_loading || state.scene_pending_key != wall_key)
+        {
             let (tx, rx) = std::sync::mpsc::channel();
             state.scene_rx = Some(rx);
             state.scene_loading = true;
@@ -1193,7 +1195,8 @@ impl DesktopApp {
             let stats_bg = preview_stats.clone();
             let eg_ctx = ui.ctx().clone();
             let preview_w = 960u32;
-            let preview_h = ((960.0 * mon_h as f32 / mon_w.max(1) as f32).round() as u32).clamp(360, 720);
+            let preview_h =
+                ((960.0 * mon_h as f32 / mon_w.max(1) as f32).round() as u32).clamp(360, 720);
             let fonts_shared = std::sync::Arc::clone(&state.overlay_fonts);
             std::thread::Builder::new()
                 .name("scene-preview-worker".to_string())
@@ -1201,21 +1204,23 @@ impl DesktopApp {
                     let fonts = fonts_shared;
                     for sc in missing_scenes {
                         let key = scene_preview_key(wall_key, &sc.id);
-                        let (buf, mut mem) = wallpaper_windows::widget_overlay::render_scene_preview(
-                            &sc,
-                            (preview_w, preview_h),
-                            &stats_bg,
-                            &fonts,
-                            wall_arc.as_deref(),
-                            None,
-                            480,
-                        );
+                        let (buf, mut mem) =
+                            wallpaper_windows::widget_overlay::render_scene_preview(
+                                &sc,
+                                (preview_w, preview_h),
+                                &stats_bg,
+                                &fonts,
+                                wall_arc.as_deref(),
+                                None,
+                                480,
+                            );
                         // Scale reported static widget/backdrop RAM back up to actual monitor size.
                         let area_ratio = ((mon_w as f64 * mon_h as f64)
                             / (preview_w as f64 * preview_h as f64))
                             .max(1.0);
                         mem.widget_bytes = (mem.widget_bytes as f64 * area_ratio).round() as u64;
-                        mem.backdrop_bytes = (mem.backdrop_bytes as f64 * area_ratio).round() as u64;
+                        mem.backdrop_bytes =
+                            (mem.backdrop_bytes as f64 * area_ratio).round() as u64;
                         if tx.send((sc.id, key, buf, mem)).is_err() {
                             break;
                         }
@@ -2707,7 +2712,7 @@ impl DesktopApp {
                                     widget.kind.id(),
                                     &preview_stats,
                                 ) {
-                                    let _ = std::process::Command::new("explorer.exe")
+                                    let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                                         .arg(&path)
                                         .spawn();
                                 }
@@ -2854,7 +2859,7 @@ impl DesktopApp {
                         let id = state.eww_editor_id.clone();
                         match wallpaper_core::eww_layout::export_eww_pack_html(&id, &stats) {
                             Ok(path) => {
-                                let _ = std::process::Command::new("explorer.exe")
+                                let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                                     .arg(&path)
                                     .spawn();
                                 state.eww_editor_status = format!(
@@ -2943,7 +2948,7 @@ impl DesktopApp {
                     if ui.button("Open Folder").clicked() {
                         let dir = wallpaper_core::widget_packs::imported_widgets_dir();
                         let _ = std::fs::create_dir_all(&dir);
-                        let _ = std::process::Command::new("explorer.exe")
+                        let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                             .arg(&dir)
                             .spawn();
                     }
@@ -2992,7 +2997,7 @@ impl DesktopApp {
                             }
                             if ui.small_button("Open").clicked() {
                                 let target = pack.entry_file.as_ref().unwrap_or(&pack.root_dir);
-                                let _ = std::process::Command::new("explorer.exe")
+                                let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                                     .arg(target)
                                     .spawn();
                             }
@@ -3600,7 +3605,7 @@ impl DesktopApp {
                     egui::RichText::new("Imported Icon Pack Library (VSThemes / .zip / .rar / .7z)")
                         .strong(),
                 );
-                ui.small("Tip: Download icon packs from vsthemes.org with the Browser Companion Extension — .zip, .rar, and .7z icon packs are auto-imported here.");
+                ui.small("Tip: Download icon packs from vsthemes.org with the Browser Companion Extension — .zip, .rar, and .7z icon packs can be imported here (turn on auto-import in the extension).");
                 ui.add_space(4.0);
 
                 ui.horizontal_wrapped(|ui| {

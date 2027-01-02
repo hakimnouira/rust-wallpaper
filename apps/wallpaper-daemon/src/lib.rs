@@ -664,7 +664,7 @@ pub fn run_daemon_with_options(
                             {
                                 let url =
                                     wallpaper_core::widgets::build_search_url(&q.search_engine, "");
-                                let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+                                let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe")).arg(url).spawn();
                             }
                         }
                         wallpaper_windows::widget_overlay::WidgetInteraction::HabitIncrement(idx) => {
@@ -722,7 +722,7 @@ pub fn run_daemon_with_options(
                         wallpaper_windows::widget_overlay::WidgetInteraction::QuickAction(idx) => {
                             match idx {
                                 0 => {
-                                    let _ = std::process::Command::new("rundll32.exe")
+                                    let _ = std::process::Command::new(wallpaper_windows::system_tool("rundll32.exe"))
                                         .args(["user32.dll,LockWorkStation"])
                                         .spawn();
                                 }
@@ -732,7 +732,7 @@ pub fn run_daemon_with_options(
                                     }
                                 }
                                 2 => {
-                                    let _ = std::process::Command::new("explorer.exe")
+                                    let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                                         .arg("ms-screenclip:")
                                         .spawn();
                                 }

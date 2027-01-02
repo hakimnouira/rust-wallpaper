@@ -18,7 +18,7 @@ fn browser_exe_name(browser_name: &str) -> &'static str {
 }
 
 pub(super) fn open_url_in_default_browser(url: &str) {
-    let mut cmd = std::process::Command::new("rundll32");
+    let mut cmd = std::process::Command::new(wallpaper_windows::system_tool("rundll32"));
     cmd.args(["url.dll,FileProtocolHandler", url]);
     #[cfg(windows)]
     {
@@ -85,55 +85,24 @@ impl DesktopApp {
             return;
         }
 
-        // --- 1. Status Header Card ---
-        let enabled = ext.registered;
-        let toggle_label = if enabled {
-            "Disable Extension"
-        } else {
-            "Enable Extension"
-        };
-        let toggle_color = if enabled {
-            danger_color(&self.theme)
-        } else {
-            accent
-        };
-
+        // --- 1. Detected Browsers Card ---
         card_frame(&self.theme).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (dot_color, status_text) = if enabled {
-                    (success_color(&self.theme), "Extension Active")
-                } else {
-                    (secondary_text(&self.theme), "Extension Disabled")
-                };
-                let (dot_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(dot_rect.center(), 4.0, dot_color);
-                ui.label(egui::RichText::new(status_text).strong());
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new(toggle_label).color(egui::Color32::WHITE),
-                            )
-                            .fill(toggle_color),
-                        )
-                        .clicked()
-                    {
-                        let msg = if enabled {
-                            "Disabling browser extension..."
-                        } else {
-                            "Enabling browser extension..."
-                        };
-                        self.send(Command::SetExtensionEnabled { enabled: !enabled }, msg);
+            if ext.registered {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        warning_color(&self.theme),
+                        "An earlier version registered the extension automatically.",
+                    );
+                    if ui.button("Remove That Registration").clicked() {
+                        self.send(
+                            Command::SetExtensionEnabled { enabled: false },
+                            "Removing old registry entries...",
+                        );
                     }
                 });
-            });
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
+                ui.add_space(4.0);
+                ui.separator();
+            }
 
             ui.label(
                 egui::RichText::new("Detected Browsers")
@@ -161,13 +130,6 @@ impl DesktopApp {
                         if is_running {
                             ui.separator();
                             ui.colored_label(accent, "● Running");
-                        }
-
-                        ui.separator();
-                        if browser.registered {
-                            ui.colored_label(success_color(&self.theme), "Registered");
-                        } else {
-                            ui.colored_label(warning_color(&self.theme), "Not registered");
                         }
                     });
                 }
@@ -209,7 +171,10 @@ impl DesktopApp {
                     )
                     .clicked()
                 {
-                    match wallpaper_windows::launch_browser_with_extension(None) {
+                    match wallpaper_windows::launch_browser_with_extension_url(
+                        None,
+                        "http://127.0.0.1:24242/extension/install",
+                    ) {
                         Ok(()) => {
                             self.notice =
                                 "Launched isolated browser with RustWallpaper Companion loaded!"
@@ -285,7 +250,7 @@ impl DesktopApp {
                     .clicked()
                 {
                     let unpacked_dir = wallpaper_windows::copy_extension_path_hint();
-                    let _ = std::process::Command::new("explorer.exe")
+                    let _ = std::process::Command::new(wallpaper_windows::system_tool("explorer.exe"))
                         .arg(&unpacked_dir)
                         .spawn();
                 }
@@ -418,9 +383,11 @@ impl DesktopApp {
                 {
                     if let Some(zip_path) = &cws_zip {
                         if let Some(parent) = zip_path.parent() {
-                            let _ = std::process::Command::new("explorer.exe")
-                                .arg(parent)
-                                .spawn();
+                            let _ = std::process::Command::new(wallpaper_windows::system_tool(
+                                "explorer.exe",
+                            ))
+                            .arg(parent)
+                            .spawn();
                         }
                     }
                 }
@@ -445,13 +412,6 @@ impl DesktopApp {
                     ui.colored_label(success_color(&self.theme), "Unpacked Ready");
                 } else {
                     ui.colored_label(warning_color(&self.theme), "Unpacked Missing");
-                }
-
-                ui.separator();
-                if ext.crx_available {
-                    ui.colored_label(success_color(&self.theme), "CRX Ready");
-                } else {
-                    ui.colored_label(muted, "CRX Missing");
                 }
 
                 ui.separator();

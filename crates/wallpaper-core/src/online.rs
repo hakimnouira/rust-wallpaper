@@ -756,14 +756,14 @@ fn fetch_html_content_with_policy(
 
     // Fallback to system curl if ureq encountered 403 or TLS JA3 fingerprinting.
     // Never pass -L; hop redirects manually with URL + DNS validation and --resolve pinning.
-    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let curl_bin = crate::system_tool("curl");
     let mut current_url = url.to_string();
     for _ in 0..=MAX_REDIRECT_HOPS {
         if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return None;
         }
         let target = validate_and_resolve_url(&current_url, allow_local).ok()?;
-        let mut cmd = std::process::Command::new(curl_bin);
+        let mut cmd = std::process::Command::new(&curl_bin);
         cmd.args([
             "-s",
             "-i",
@@ -2075,7 +2075,7 @@ fn download_via_curl<F>(opts: &CurlDownloadOptions<'_>, mut progress: F) -> Resu
 where
     F: FnMut(u64, Option<u64>),
 {
-    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let curl_bin = crate::system_tool("curl");
     let hdr_temp_path = opts.temp_path.with_extension("part.hdr");
     let mut current_url = opts.target_url.to_string();
     let started = Instant::now();
@@ -2089,7 +2089,7 @@ where
         let _ = fs::remove_file(opts.temp_path);
         let _ = fs::remove_file(&hdr_temp_path);
 
-        let mut cmd = std::process::Command::new(curl_bin);
+        let mut cmd = std::process::Command::new(&curl_bin);
         cmd.args([
             "-s",
             "--max-filesize",
@@ -2389,6 +2389,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs live network access"]
     fn test_steam_real_online() {
         let res = resolve_web_media_info(
             "https://steamcommunity.com/sharedfiles/filedetails/?id=3830732662",
@@ -2984,6 +2985,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs live network access"]
     fn test_direct_motionbgs_dl_and_wpdm_urls_skip_html_parse() {
         let cancel = AtomicBool::new(false);
         let m =

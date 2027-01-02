@@ -1,11 +1,10 @@
-//! Browser extension registry integration for Chromium browsers (Chrome, Edge, Brave, Opera, Vivaldi).
+//! Browser companion extension support for Chromium browsers.
 //!
-//! Configures the Windows Registry so that when users launch their browser,
-//! Chromium detects the external extension and displays the native prompt:
-//! "'RustWallpaper Companion' was added by another program on your computer. [Enable extension]"
+//! The application never installs the extension on the user's behalf. The user loads
+//! it from the browser's own extensions page. The registry code here only *removes*
+//! entries written by earlier versions.
 
 use std::path::{Path, PathBuf};
-use tracing::{info, warn};
 
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
@@ -19,12 +18,9 @@ use windows::Win32::System::Registry::{
 };
 
 pub const EXTENSION_ID: &str = "gemjknbkapmdcopknokbikcneknbpoij";
-pub const EXTENSION_VERSION: &str = "1.5.3";
-/// The update URL used in HKCU/HKLM External Extensions keys.
-/// NOTE: for the policy ExtensionInstallForcelist we use a file:// URL that points
-/// directly to the CRX so Chrome/Brave accept it without a live HTTP server.
-pub const UPDATE_URL: &str = "http://127.0.0.1:24242/extension/update.xml";
-pub const UPDATE_URL_FALLBACK: &str = "https://clients2.google.com/service/update2/crx";
+pub const EXTENSION_VERSION: &str = "1.5.4";
+/// Current ID plus the retired one that early builds registered.
+const OWNED_EXTENSION_IDS: [&str; 2] = [EXTENSION_ID, "lobmbbgchbehnkpnoljbllnnngbchjgk"];
 
 const BROWSER_REG_KEYS: &[&str] = &[
     r"Software\Google\Chrome\Extensions",
@@ -47,79 +43,8 @@ const BROWSER_POLICY_ROOTS: &[&str] = &[
     r"Software\Policies\BraveSoftware\Brave-Browser",
 ];
 
-/// Copies the CRX to canonical LocalAppData and prepares the local update.xml manifest.
-/// Returns the canonical CRX path.
-pub fn ensure_canonical_crx(source_crx: &Path) -> Result<PathBuf, String> {
-    let local_app_data = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs_fallback().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"))
-        });
-
-    let target_dir = local_app_data.join("RustWallpaper").join("extension");
-    if let Err(e) = std::fs::create_dir_all(&target_dir) {
-        warn!(%e, "Could not create canonical extension directory, using source directly");
-        return Ok(source_crx.to_path_buf());
-    }
-
-    let target_crx = target_dir.join("chrome.crx");
-    if source_crx != target_crx {
-        if let Err(e) = std::fs::copy(source_crx, &target_crx) {
-            warn!(%e, "Failed to copy CRX to canonical path, falling back to source");
-            return Ok(source_crx.to_path_buf());
-        }
-    }
-
-    // Write local update.xml for the HTTP bridge (used by HKCU External Extensions keys only)
-    let update_xml = format!(
-        "<?xml version='1.0' encoding='UTF-8'?>\n\
-<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>\n  \
-  <app appid='{EXTENSION_ID}'>\n    \
-    <updatecheck codebase='http://127.0.0.1:24242/extension/rust-wallpaper.crx' version='{EXTENSION_VERSION}' />\n  \
-  </app>\n\
-</gupdate>\n"
-    );
-    let target_xml = target_dir.join("update.xml");
-    let _ = std::fs::write(target_xml, update_xml);
-
-    Ok(target_crx)
-}
-
-/// Builds a `file:///` update URL from a CRX path.
-/// Chrome/Brave accept file:// URLs in ExtensionInstallForcelist when no web store is used.
-fn file_update_url(crx_path: &Path) -> String {
-    // Convert Windows path to file:// URI:  C:\foo\bar.crx → file:///C:/foo/bar.crx
-    let forward = crx_path.to_string_lossy().replace('\\', "/");
-    // Strip \\?\ prefix added by canonicalize
-    let forward = forward.trim_start_matches("//?/");
-    format!("file:///{forward}")
-}
-
 fn dirs_fallback() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local"))
-}
-
-fn next_available_policy_index(existing: &[(String, String)], extra_used: &[String]) -> usize {
-    let mut used = std::collections::HashSet::<usize>::new();
-    for (name, _) in existing {
-        if let Ok(idx) = name.trim().parse::<usize>() {
-            if idx > 0 {
-                used.insert(idx);
-            }
-        }
-    }
-    for name in extra_used {
-        if let Ok(idx) = name.trim().parse::<usize>() {
-            if idx > 0 {
-                used.insert(idx);
-            }
-        }
-    }
-    let mut candidate = 1usize;
-    while used.contains(&candidate) {
-        candidate += 1;
-    }
-    candidate
 }
 
 fn is_owned_forcelist_value(value: &str, extension_id: &str) -> bool {
@@ -130,71 +55,12 @@ fn is_owned_forcelist_value(value: &str, extension_id: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(';'))
 }
 
-fn merge_forcelist_entries(
-    existing: &[(String, String)],
-    extension_id: &str,
-    update_url: &str,
-) -> (Vec<(String, String)>, Vec<String>) {
-    let desired = format!("{extension_id};{update_url}");
-    let mut to_set = Vec::new();
-    let mut to_delete = Vec::new();
-    let mut kept_name: Option<String> = None;
-
-    for (name, val) in existing {
-        if is_owned_forcelist_value(val, extension_id) {
-            if kept_name.is_none() {
-                kept_name = Some(name.clone());
-                if val != &desired {
-                    to_set.push((name.clone(), desired.clone()));
-                }
-            } else {
-                to_delete.push(name.clone());
-            }
-        }
-    }
-
-    if kept_name.is_none() {
-        let idx = next_available_policy_index(existing, &[]);
-        to_set.push((idx.to_string(), desired));
-    }
-
-    (to_set, to_delete)
-}
-
 fn filter_forcelist_removals(existing: &[(String, String)], extension_id: &str) -> Vec<String> {
     existing
         .iter()
         .filter(|(_, val)| is_owned_forcelist_value(val, extension_id))
         .map(|(name, _)| name.clone())
         .collect()
-}
-
-fn scoped_install_sources(policy_update_url: &str) -> Vec<String> {
-    vec![
-        policy_update_url.to_string(),
-        "http://127.0.0.1:24242/*".to_string(),
-    ]
-}
-
-fn merge_install_sources(
-    existing: &[(String, String)],
-    required_sources: &[String],
-) -> Vec<(String, String)> {
-    let mut to_set = Vec::new();
-    let mut extra_used = Vec::new();
-
-    for req in required_sources {
-        let already_present = existing
-            .iter()
-            .any(|(_, val)| val.trim().eq_ignore_ascii_case(req));
-        if !already_present {
-            let idx = next_available_policy_index(existing, &extra_used).to_string();
-            extra_used.push(idx.clone());
-            to_set.push((idx, req.clone()));
-        }
-    }
-
-    to_set
 }
 
 fn is_owned_install_source(value: &str) -> bool {
@@ -210,27 +76,6 @@ fn filter_install_source_removals(existing: &[(String, String)]) -> Vec<String> 
         .filter(|(_, val)| is_owned_install_source(val))
         .map(|(name, _)| name.clone())
         .collect()
-}
-
-fn merge_extension_settings(
-    existing_json: Option<&str>,
-    extension_id: &str,
-    update_url: &str,
-) -> String {
-    let mut root = existing_json
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-
-    root.insert(
-        extension_id.to_string(),
-        serde_json::json!({
-            "installation_mode": "normal_installed",
-            "update_url": update_url,
-        }),
-    );
-
-    serde_json::Value::Object(root).to_string()
 }
 
 /// Returns:
@@ -250,226 +95,6 @@ fn remove_from_extension_settings(
         Some(None)
     } else {
         Some(Some(serde_json::Value::Object(root).to_string()))
-    }
-}
-
-/// Registers the RustWallpaper Companion extension in both current user and machine registry.
-pub fn register_browser_extension(custom_crx_path: Option<&Path>) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let raw_crx = match custom_crx_path {
-            Some(p) if p.is_file() => std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
-            _ => find_crx_candidate().ok_or_else(|| {
-                "Could not find chrome.crx package to register with browsers".to_string()
-            })?,
-        };
-
-        let crx_path = ensure_canonical_crx(&raw_crx).unwrap_or(raw_crx);
-        let _ = ensure_canonical_unpacked();
-
-        let mut crx_str = crx_path.to_string_lossy().to_string();
-        if let Some(stripped) = crx_str.strip_prefix(r"\\?\") {
-            crx_str = stripped.to_string();
-        }
-
-        // Build the file:// URL for policy-based forced installation.
-        // Chrome/Brave reject localhost update_urls in ExtensionInstallForcelist;
-        // a file:// pointing directly to the CRX is accepted without a live server.
-        let policy_update_url = file_update_url(&crx_path);
-
-        let mut registered_browsers = 0;
-        let mut errors = Vec::new();
-
-        // 1. Register in standard Chromium External Extensions (both HKCU and HKLM).
-        //    Chromium rejects keys that contain BOTH "path" and "update_url", so write
-        //    ONLY "path" + "version" for local CRX and remove any stale "update_url".
-        for base_key in BROWSER_REG_KEYS {
-            let full_key = format!(r"{base_key}\{EXTENSION_ID}");
-
-            // Try HKCU
-            delete_reg_value(HKEY_CURRENT_USER, &full_key, "update_url");
-            match set_reg_values(
-                HKEY_CURRENT_USER,
-                &full_key,
-                &[("path", &crx_str), ("version", EXTENSION_VERSION)],
-            ) {
-                Ok(()) => {
-                    registered_browsers += 1;
-                    info!(%full_key, "Successfully registered browser external extension in HKCU");
-                }
-                Err(error) => {
-                    warn!(%full_key, %error, "Failed to write browser external extension key in HKCU");
-                    errors.push(format!("HKCU\\{full_key}: {error}"));
-                }
-            }
-
-            // Try HKLM (succeeds when running with Administrator privileges or in installer)
-            delete_reg_value(HKEY_LOCAL_MACHINE, &full_key, "update_url");
-            let _ = set_reg_values(
-                HKEY_LOCAL_MACHINE,
-                &full_key,
-                &[("path", &crx_str), ("version", EXTENSION_VERSION)],
-            );
-        }
-
-        // 2. Configure Chromium Enterprise Policies (ExtensionSettings, Forcelist, Sources)
-        // CRITICAL: Use file:// URL in policy keys — Chrome/Brave reject localhost update URLs
-        // in ExtensionInstallForcelist. file:// points directly to the CRX on disk.
-        let required_sources = scoped_install_sources(&policy_update_url);
-
-        for policy_root in BROWSER_POLICY_ROOTS {
-            for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-                // ExtensionSettings JSON — merge with any existing extension policies
-                let existing_settings = read_reg_sz(root, policy_root, "ExtensionSettings");
-                let merged_settings = merge_extension_settings(
-                    existing_settings.as_deref(),
-                    EXTENSION_ID,
-                    &policy_update_url,
-                );
-                let _ = set_reg_values(
-                    root,
-                    policy_root,
-                    &[("ExtensionSettings", &merged_settings)],
-                );
-
-                // ExtensionInstallForcelist — preserve unrelated entries & existing indices
-                let forcelist_key = format!(r"{policy_root}\ExtensionInstallForcelist");
-                let existing_forcelist = enum_reg_sz_values(root, &forcelist_key);
-                let (to_set, to_delete) =
-                    merge_forcelist_entries(&existing_forcelist, EXTENSION_ID, &policy_update_url);
-                for name in to_delete {
-                    delete_reg_value(root, &forcelist_key, &name);
-                }
-                if !to_set.is_empty() {
-                    let refs: Vec<(&str, &str)> = to_set
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_str()))
-                        .collect();
-                    let _ = set_reg_values(root, &forcelist_key, &refs);
-                }
-
-                // ExtensionInstallSources: whitelist only RustWallpaper's own CRX / local bridge
-                let sources_key = format!(r"{policy_root}\ExtensionInstallSources");
-                let existing_sources = enum_reg_sz_values(root, &sources_key);
-                let sources_to_set = merge_install_sources(&existing_sources, &required_sources);
-                if !sources_to_set.is_empty() {
-                    let refs: Vec<(&str, &str)> = sources_to_set
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_str()))
-                        .collect();
-                    let _ = set_reg_values(root, &sources_key, &refs);
-                }
-            }
-        }
-
-        if registered_browsers == 0 {
-            return Err(format!(
-                "Could not register the extension in any supported browser: {}",
-                errors.join("; ")
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(not(windows))]
-    {
-        Err("Browser extension registration is only supported on Windows".into())
-    }
-}
-
-/// Triggers elevated registration via UAC so machine-wide HKLM keys and enterprise policies are applied.
-pub fn register_browser_extension_elevated() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        // First register current user keys
-        let _ = register_browser_extension(None);
-
-        let crx = find_crx_candidate()
-            .map(|p| ensure_canonical_crx(&p).unwrap_or(p))
-            .ok_or_else(|| "Could not locate chrome.crx package".to_string())?;
-
-        let crx_str = crx.to_string_lossy().replace('\\', "\\\\");
-
-        let script = format!(
-            r#"$extId = '{EXTENSION_ID}'; $crx = '{crx_str}'; $upd = '{UPDATE_URL}';
-$hklmPaths = @('Software\Google\Chrome\Extensions', 'Software\Microsoft\Edge\Extensions', 'Software\BraveSoftware\Brave-Browser\Extensions', 'Software\BraveSoftware\Brave\Extensions', 'Software\WOW6432Node\Google\Chrome\Extensions', 'Software\WOW6432Node\Microsoft\Edge\Extensions', 'Software\WOW6432Node\BraveSoftware\Brave-Browser\Extensions', 'Software\WOW6432Node\BraveSoftware\Brave\Extensions');
-foreach ($p in $hklmPaths) {{
-    $k = "HKLM:\$p\$extId";
-    New-Item -Path $k -Force | Out-Null;
-    Set-ItemProperty -Path $k -Name 'path' -Value $crx;
-    Set-ItemProperty -Path $k -Name 'version' -Value '{EXTENSION_VERSION}';
-    Remove-ItemProperty -Path $k -Name 'update_url' -ErrorAction SilentlyContinue;
-}}
-$policyRoots = @('Software\Policies\Google\Chrome', 'Software\Policies\Microsoft\Edge', 'Software\Policies\BraveSoftware\Brave', 'Software\Policies\BraveSoftware\Brave-Browser');
-foreach ($pr in $policyRoots) {{
-    $fk = "HKLM:\$pr\ExtensionInstallForcelist";
-    New-Item -Path $fk -Force | Out-Null;
-    $existingFk = Get-ItemProperty -Path $fk -ErrorAction SilentlyContinue;
-    $nextFk = 1;
-    $foundFk = $false;
-    if ($existingFk) {{
-        foreach ($prop in $existingFk.PSObject.Properties) {{
-            if ($prop.Name -notmatch '^PS') {{
-                if ($prop.Value -like "$extId;*") {{ Set-ItemProperty -Path $fk -Name $prop.Name -Value "$extId;$upd"; $foundFk = $true; }}
-                if ($prop.Name -match '^\d+$' -and [int]$prop.Name -ge $nextFk) {{ $nextFk = [int]$prop.Name + 1; }}
-            }}
-        }}
-    }}
-    if (-not $foundFk) {{ Set-ItemProperty -Path $fk -Name "$nextFk" -Value "$extId;$upd"; }}
-    $sk = "HKLM:\$pr\ExtensionInstallSources";
-    New-Item -Path $sk -Force | Out-Null;
-    $existingSk = Get-ItemProperty -Path $sk -ErrorAction SilentlyContinue;
-    $hasLocal = $false; $nextSk = 1;
-    if ($existingSk) {{
-        foreach ($prop in $existingSk.PSObject.Properties) {{
-            if ($prop.Name -notmatch '^PS') {{
-                if ($prop.Value -eq 'http://127.0.0.1:24242/*') {{ $hasLocal = $true; }}
-                if ($prop.Name -match '^\d+$' -and [int]$prop.Name -ge $nextSk) {{ $nextSk = [int]$prop.Name + 1; }}
-            }}
-        }}
-    }}
-    if (-not $hasLocal) {{ Set-ItemProperty -Path $sk -Name "$nextSk" -Value 'http://127.0.0.1:24242/*'; }}
-    New-Item -Path "HKLM:\$pr" -Force | Out-Null;
-    $es = (Get-ItemProperty -Path "HKLM:\$pr" -Name 'ExtensionSettings' -ErrorAction SilentlyContinue).ExtensionSettings;
-    $obj = @{{}};
-    if ($es) {{ try {{ $parsed = $es | ConvertFrom-Json -AsHashtable; if ($parsed) {{ $obj = $parsed; }} }} catch {{}} }}
-    $obj[$extId] = @{{ installation_mode = 'normal_installed'; update_url = $upd }};
-    Set-ItemProperty -Path "HKLM:\$pr" -Name 'ExtensionSettings' -Value ($obj | ConvertTo-Json -Compress);
-}}
-"#
-        );
-
-        let mut cmd = std::process::Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &format!(
-                "Start-Process powershell -WindowStyle Hidden -Verb RunAs -ArgumentList '-NoProfile -Command \"{}\"'",
-                script.replace('"', "\\\"")
-            ),
-        ]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("Failed to spawn elevated PowerShell: {e}"))?;
-
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Elevation request was rejected or failed".into())
-        }
-    }
-
-    #[cfg(not(windows))]
-    {
-        Err("Elevated registration is only supported on Windows".into())
     }
 }
 
@@ -522,12 +147,18 @@ pub fn is_browser_extension_registered() -> bool {
     }
 }
 
-/// Unregisters the browser extension from all supported browser registry keys.
+/// Removes registry keys and browser policies written by earlier versions.
+///
+/// Safe to call repeatedly. Keys under HKLM (and, on most PCs, `Software\\Policies`)
+/// can only be removed by an elevated process; failures are ignored.
 pub fn unregister_browser_extension() {
     #[cfg(windows)]
     {
-        for base_key in BROWSER_REG_KEYS {
-            let full_key = format!(r"{base_key}\{EXTENSION_ID}");
+        for (base_key, id) in BROWSER_REG_KEYS
+            .iter()
+            .flat_map(|key| OWNED_EXTENSION_IDS.iter().map(move |id| (key, id)))
+        {
+            let full_key = format!(r"{base_key}\{id}");
             let wide_key: Vec<u16> = std::ffi::OsStr::new(&full_key)
                 .encode_wide()
                 .chain(std::iter::once(0))
@@ -544,8 +175,10 @@ pub fn unregister_browser_extension() {
 
             for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
                 let existing_forcelist = enum_reg_sz_values(root, &forcelist);
-                for name in filter_forcelist_removals(&existing_forcelist, EXTENSION_ID) {
-                    delete_reg_value(root, &forcelist, &name);
+                for id in OWNED_EXTENSION_IDS {
+                    for name in filter_forcelist_removals(&existing_forcelist, id) {
+                        delete_reg_value(root, &forcelist, &name);
+                    }
                 }
 
                 let existing_sources = enum_reg_sz_values(root, &sources);
@@ -553,76 +186,28 @@ pub fn unregister_browser_extension() {
                     delete_reg_value(root, &sources, &name);
                 }
 
-                if let Some(existing_settings) = read_reg_sz(root, policy_root, "ExtensionSettings")
-                {
-                    match remove_from_extension_settings(&existing_settings, EXTENSION_ID) {
-                        Some(None) => {
-                            delete_reg_value(root, policy_root, "ExtensionSettings");
+                for id in OWNED_EXTENSION_IDS {
+                    if let Some(existing_settings) =
+                        read_reg_sz(root, policy_root, "ExtensionSettings")
+                    {
+                        match remove_from_extension_settings(&existing_settings, id) {
+                            Some(None) => {
+                                delete_reg_value(root, policy_root, "ExtensionSettings");
+                            }
+                            Some(Some(updated_json)) => {
+                                let _ = set_reg_values(
+                                    root,
+                                    policy_root,
+                                    &[("ExtensionSettings", &updated_json)],
+                                );
+                            }
+                            None => {}
                         }
-                        Some(Some(updated_json)) => {
-                            let _ = set_reg_values(
-                                root,
-                                policy_root,
-                                &[("ExtensionSettings", &updated_json)],
-                            );
-                        }
-                        None => {}
                     }
                 }
             }
         }
     }
-}
-
-/// Attempts to locate the bundled or installed `chrome.crx` package.
-pub fn find_crx_candidate() -> Option<PathBuf> {
-    // 1. Next to current executable
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            for sub in [
-                "extension/chrome.crx",
-                "chrome.crx",
-                "RustWallpaper-Extension.crx",
-                "extensions/chrome.crx",
-            ] {
-                let p = parent.join(sub);
-                if p.is_file() {
-                    return std::fs::canonicalize(&p).ok().or(Some(p));
-                }
-            }
-        }
-    }
-
-    // 2. Canonical LocalAppData path
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let p = PathBuf::from(local_app_data)
-            .join("RustWallpaper")
-            .join("extension")
-            .join("chrome.crx");
-        if p.is_file() {
-            return std::fs::canonicalize(&p).ok().or(Some(p));
-        }
-    }
-
-    // 3. Relative to working directory (development & test paths)
-    for dir in [
-        "extensions",
-        "../../extensions",
-        "dist/extension",
-        "../../dist/extension",
-        "dist/extensions",
-        "dist",
-        "../../dist",
-        "target/release/extension",
-        "target/debug/extension",
-    ] {
-        let p = PathBuf::from(dir).join("chrome.crx");
-        if p.is_file() {
-            return std::fs::canonicalize(&p).ok().or(Some(p));
-        }
-    }
-
-    None
 }
 
 #[cfg(windows)]
@@ -989,81 +574,6 @@ pub fn find_installed_browser() -> Option<PathBuf> {
     None
 }
 
-/// Injects `--load-extension="<unpacked_path>"` into all user browser shortcuts (Desktop, Taskbar, Start Menu).
-pub fn enable_browser_shortcut_integration() -> Result<usize, String> {
-    #[cfg(windows)]
-    {
-        let unpacked = ensure_canonical_unpacked()?;
-        let unpacked_str = unpacked.to_string_lossy().replace('\'', "''");
-
-        let ps_script = format!(
-            r#"$extPath = '{unpacked_str}';
-$sh = New-Object -ComObject WScript.Shell;
-$count = 0;
-$searchDirs = @(
-    "$([Environment]::GetFolderPath('Desktop'))",
-    "$env:PUBLIC\Desktop",
-    "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
-    "$env:PROGRAMDATA\Microsoft\Windows\Start Menu\Programs",
-    "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
-);
-foreach ($dir in $searchDirs) {{
-    if (Test-Path $dir) {{
-        Get-ChildItem -Path $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {{
-            try {{
-                $sc = $sh.CreateShortcut($_.FullName);
-                $target = $sc.TargetPath;
-                if ($target -match '(brave|chrome|msedge)\.exe$') {{
-                    $args = $sc.Arguments;
-                    if ($args -notmatch '--load-extension') {{
-                        $sc.Arguments = "$args --load-extension=`"$extPath`"".Trim();
-                        $sc.Save();
-                        $count++;
-                    }}
-                }}
-            }} catch {{}}
-        }}
-    }}
-}}
-Write-Output $count
-"#
-        );
-
-        let mut cmd = std::process::Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &ps_script,
-        ]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to execute PowerShell shortcut injector: {e}"))?;
-
-        let out_str = String::from_utf8_lossy(&output.stdout);
-        let count: usize = out_str
-            .trim()
-            .lines()
-            .last()
-            .unwrap_or("0")
-            .parse()
-            .unwrap_or(0);
-        Ok(count)
-    }
-
-    #[cfg(not(windows))]
-    {
-        Err("Shortcut integration is only supported on Windows".into())
-    }
-}
-
 /// Checks whether the given browser executable image is currently running.
 pub fn is_browser_running(exe_path: &Path) -> bool {
     #[cfg(windows)]
@@ -1074,7 +584,7 @@ pub fn is_browser_running(exe_path: &Path) -> bool {
         if image_name.is_empty() {
             return false;
         }
-        let mut cmd = std::process::Command::new("tasklist");
+        let mut cmd = std::process::Command::new(wallpaper_core::system_tool("tasklist"));
         cmd.args(["/FI", &format!("IMAGENAME eq {image_name}"), "/NH"]);
         {
             use std::os::windows::process::CommandExt;
@@ -1117,26 +627,6 @@ pub fn browser_extensions_url(exe_path: &Path) -> &'static str {
     }
 }
 
-/// Returns `true` when the canonical unpacked extension matches `EXTENSION_VERSION`
-/// and the browser extension registry keys are already present.
-pub fn is_canonical_extension_up_to_date() -> bool {
-    if !is_browser_extension_registered() {
-        return false;
-    }
-    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
-        return false;
-    };
-    let manifest_path = PathBuf::from(local_app_data)
-        .join("RustWallpaper")
-        .join("extension")
-        .join("unpacked")
-        .join("manifest.json");
-    let Ok(text) = std::fs::read_to_string(manifest_path) else {
-        return false;
-    };
-    text.contains(&format!("\"{EXTENSION_VERSION}\""))
-}
-
 /// Launches a Chromium browser in an isolated profile with the unpacked extension pre-loaded
 /// and opens `start_url`.
 ///
@@ -1168,11 +658,6 @@ pub fn launch_browser_with_extension_url(
     cmd.spawn()
         .map_err(|e| format!("Failed to spawn browser: {e}"))?;
     Ok(())
-}
-
-/// Launches a Chromium browser in an isolated profile with the unpacked extension pre-loaded.
-pub fn launch_browser_with_extension(browser_exe: Option<&Path>) -> Result<(), String> {
-    launch_browser_with_extension_url(browser_exe, "http://127.0.0.1:24242/extension/install")
 }
 
 /// Syncs the canonical unpacked extension directory and opens the main browser's extensions page.
@@ -1279,9 +764,9 @@ fn find_browser_exe_in_roots(rel_path: &str) -> Option<String> {
 
 /// Returns the current browser companion extension status across supported browsers.
 pub fn get_extension_status() -> ExtensionStatus {
-    let crx = find_crx_candidate();
-    let crx_available = crx.is_some();
-    let crx_path = crx.map(|p| p.to_string_lossy().into_owned());
+    // No CRX package is shipped any more; the fields remain for IPC compatibility.
+    let crx_available = false;
+    let crx_path = None;
     let unpacked_available = find_unpacked_candidate().is_some();
 
     #[cfg(windows)]
@@ -1330,47 +815,9 @@ pub fn get_extension_status() -> ExtensionStatus {
     }
 }
 
-/// Enables and registers the browser companion extension, returning the number of browsers registered.
-pub fn enable_extension() -> Result<usize, String> {
-    register_browser_extension(None)?;
-    let status = get_extension_status();
-    let count = status.browsers.iter().filter(|b| b.registered).count();
-    Ok(count.max(usize::from(status.registered)))
-}
-
-/// Disables and unregisters the browser companion extension from all supported browsers.
-pub fn disable_extension() {
-    unregister_browser_extension();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_browser_extension_lifecycle() {
-        let crx = find_crx_candidate();
-        assert!(crx.is_some(), "CRX candidate should be found in workspace");
-
-        let res = register_browser_extension(None);
-        assert!(res.is_ok(), "Registration should succeed: {:?}", res.err());
-
-        assert!(
-            is_browser_extension_registered(),
-            "Extension should be detected as registered"
-        );
-
-        let unpacked = copy_extension_path_hint();
-        assert!(
-            unpacked.join("manifest.json").is_file(),
-            "copy_extension_path_hint should point to unpacked manifest.json"
-        );
-        let manifest_text = std::fs::read_to_string(unpacked.join("manifest.json")).unwrap();
-        assert!(
-            manifest_text.contains("\"version\""),
-            "Unpacked manifest.json should contain a version field"
-        );
-    }
 
     #[test]
     fn browser_extensions_url_maps_known_chromium_browsers() {
@@ -1455,88 +902,26 @@ mod tests {
     }
 
     #[test]
-    fn forcelist_merge_and_removal_preserves_unrelated_entries() {
-        let existing = vec![
+    fn cleanup_only_selects_entries_owned_by_this_app() {
+        let forcelist = vec![
             (
                 "1".to_string(),
-                "otherext123;https://clients2.google.com/service/update2/crx".to_string(),
+                "otherext;https://example.com/u.xml".to_string(),
             ),
             (
-                "3".to_string(),
-                "anotherext;https://example.com/u".to_string(),
+                "2".to_string(),
+                format!("{EXTENSION_ID};file:///C:/x/chrome.crx"),
             ),
         ];
-
-        let (to_set, to_delete) = merge_forcelist_entries(
-            &existing,
-            EXTENSION_ID,
-            "file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx",
-        );
-        assert!(to_delete.is_empty());
         assert_eq!(
-            to_set,
-            vec![(
-                "2".to_string(),
-                format!(
-                    "{EXTENSION_ID};file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx"
-                )
-            )]
+            filter_forcelist_removals(&forcelist, EXTENSION_ID),
+            vec!["2"]
         );
 
-        let after_register = vec![existing[0].clone(), to_set[0].clone(), existing[1].clone()];
-        let removals = filter_forcelist_removals(&after_register, EXTENSION_ID);
-        assert_eq!(removals, vec!["2".to_string()]);
-    }
-
-    #[test]
-    fn install_sources_merge_and_removal_excludes_all_urls_and_preserves_others() {
-        let existing = vec![
-            ("1".to_string(), "https://corp.example.com/*".to_string()),
-            ("2".to_string(), "<all_urls>".to_string()),
-        ];
-        let required = scoped_install_sources(
-            "file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx",
-        );
-        assert!(!required
-            .iter()
-            .any(|s| s == "<all_urls>" || s == "file:///*"));
-
-        let to_set = merge_install_sources(&existing, &required);
-        assert_eq!(to_set.len(), 2);
-        assert_eq!(to_set[0].0, "3");
-        assert_eq!(to_set[1].0, "4");
-
-        let mut combined = existing.clone();
-        combined.extend(to_set);
-        let removals = filter_install_source_removals(&combined);
-        assert_eq!(removals, vec!["3".to_string(), "4".to_string()]);
-    }
-
-    #[test]
-    fn extension_settings_merge_and_removal_preserves_other_extensions() {
-        let existing = r#"{"otherext":{"installation_mode":"force_installed"}}"#;
-        let merged = merge_extension_settings(
-            Some(existing),
-            EXTENSION_ID,
-            "file:///C:/Users/Alice/AppData/Local/RustWallpaper/extension/chrome.crx",
-        );
-        let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
-        assert!(parsed.get("otherext").is_some());
-        assert!(parsed.get(EXTENSION_ID).is_some());
-
-        // Removing RustWallpaper leaves otherext intact
-        let after_remove = remove_from_extension_settings(&merged, EXTENSION_ID);
-        let Some(Some(remaining_json)) = after_remove else {
-            panic!("expected remaining ExtensionSettings JSON");
-        };
-        let remaining: serde_json::Value = serde_json::from_str(&remaining_json).unwrap();
-        assert!(remaining.get("otherext").is_some());
-        assert!(remaining.get(EXTENSION_ID).is_none());
-
-        // Removing the last entry returns Some(None) so the value is deleted
+        let settings = format!(r#"{{"otherext":{{}},"{EXTENSION_ID}":{{}}}}"#);
         assert_eq!(
-            remove_from_extension_settings(&remaining_json, "otherext"),
-            Some(None)
+            remove_from_extension_settings(&settings, EXTENSION_ID),
+            Some(Some(r#"{"otherext":{}}"#.to_string()))
         );
     }
 }

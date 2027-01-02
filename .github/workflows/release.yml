@@ -14,10 +14,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        # a pinned action needs the toolchain named explicitly
+        with:
+          toolchain: stable
+
+      - name: Test before building a release
+        run: cargo test --locked -p wallpaper-core -p wallpaper-protocol -p wallpaper-daemon -p wallpaper-installer
 
       - name: Install MPV and FFmpeg
         shell: pwsh
@@ -36,7 +42,10 @@ jobs:
           }
 
       - name: Build release binaries
-        run: cargo build --release -p wallpaper-ui -p wallpaper-daemon -p wallpaper-installer -p wallpaper-cli
+        env:
+          # Public half of the offline minisign key (repository variable, not a secret).
+          RUSTWALLPAPER_UPDATE_PUBKEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: cargo build --locked --release -p wallpaper-ui -p wallpaper-daemon -p wallpaper-installer -p wallpaper-cli
 
       - name: Package ZIP, Extension, and standalone Setup.exe
         id: pkg
@@ -60,8 +69,8 @@ jobs:
           Copy-Item "$root\assets\icon.ico", "$root\assets\icon.png", "$root\assets\app.manifest" "$pkgDir\assets\" -Force
           Copy-Item "$root\assets\wallpapers\*" "$pkgDir\assets\wallpapers\" -Force
           Copy-Item "$root\locales\*" "$pkgDir\locales\" -Force
+          Copy-Item "$root\THIRD_PARTY_NOTICES.md" "$pkgDir\" -Force
           Copy-Item "$root\extensions\chrome\*" "$pkgDir\extension\unpacked\" -Recurse -Force
-          Copy-Item "$root\extensions\chrome.crx" "$pkgDir\extension\chrome.crx" -Force
 
           # Resolve real MPV and FFmpeg binaries (> 5 MB, avoiding Chocolatey shims)
           $mpvExe = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib" -Filter "mpv.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5MB } | Select-Object -First 1
@@ -90,7 +99,6 @@ jobs:
             "uninstall.exe",
             "bin\mpv\mpv.exe",
             "bin\mpv\ffmpeg.exe",
-            "extension\chrome.crx",
             "extension\unpacked\manifest.json",
             "extension\unpacked\icons\icon-16.png"
           )
@@ -136,11 +144,12 @@ jobs:
           Write-Host "Built $setupName ($($setupInfo.Length) bytes)"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.pkg.outputs.version) }}
           name: RustWallpaper ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.pkg.outputs.version) }}
-          make_latest: true
+          # Stays a draft until the installer is signed offline (scripts/sign-release.ps1).
+          draft: true
           files: |
             RustWallpaper-*-Setup.exe
             RustWallpaper-*-Setup.exe.sha256

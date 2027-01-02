@@ -910,7 +910,7 @@ fn probe_gpu_utilization() -> Option<f32> {
 
     // Fast path: NVIDIA SMI if available (cached false on AMD/Intel systems after first miss).
     if NVIDIA_SMI_AVAILABLE.load(Ordering::Relaxed) {
-        match std::process::Command::new("nvidia-smi")
+        match std::process::Command::new(crate::system_tool("nvidia-smi"))
             .args([
                 "--query-gpu=utilization.gpu",
                 "--format=csv,noheader,nounits",
@@ -934,7 +934,7 @@ fn probe_gpu_utilization() -> Option<f32> {
 
     // Fallback: Windows PDH counter via typeperf (throttled to once every 15s).
     if result.is_none() {
-        if let Ok(output) = std::process::Command::new("typeperf")
+        if let Ok(output) = std::process::Command::new(crate::system_tool("typeperf"))
             .args([
                 r"\GPU Engine(*engtype_3D)\Utilization Percentage",
                 "-sc",

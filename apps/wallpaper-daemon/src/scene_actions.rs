@@ -39,8 +39,8 @@ pub(crate) const SCENE_ACTIONS: &[&str] = &[
     "next_wallpaper",
 ];
 
-fn spawn(cmd: &str, args: &[&str]) -> bool {
-    match std::process::Command::new(cmd)
+fn spawn(cmd: std::path::PathBuf, args: &[&str]) -> bool {
+    match std::process::Command::new(&cmd)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -49,16 +49,38 @@ fn spawn(cmd: &str, args: &[&str]) -> bool {
     {
         Ok(_) => true,
         Err(err) => {
-            warn!(%err, cmd, "scene action failed to launch");
+            warn!(%err, ?cmd, "scene action failed to launch");
             false
         }
     }
 }
 
-/// Opens a path, folder or URI through the shell (supports `%ENV%` vars).
-fn open_target(target: &str) -> bool {
-    // `start` treats the first quoted argument as the window title.
-    spawn("cmd.exe", &["/C", "start", "", target])
+/// Actions shipped in the built-in layouts. Anything else that launches something
+/// comes from a custom layout and needs the user's approval.
+fn is_builtin_action(action: &str) -> bool {
+    fn contains(value: &serde_json::Value, action: &str) -> bool {
+        match value {
+            serde_json::Value::Object(map) => map.iter().any(|(key, child)| {
+                (key == "action" && child.as_str() == Some(action)) || contains(child, action)
+            }),
+            serde_json::Value::Array(items) => items.iter().any(|child| contains(child, action)),
+            _ => false,
+        }
+    }
+    wallpaper_core::eww_layout::builtin_eww_pack_ids()
+        .into_iter()
+        .filter_map(wallpaper_core::eww_layout::builtin_eww_pack)
+        .filter_map(|pack| serde_json::to_value(pack).ok())
+        .any(|pack| contains(&pack, action))
+}
+
+/// Opens web links and built-in targets directly; asks before anything else.
+fn open_target(action: &str, target: &str) {
+    if wallpaper_core::is_web_url(target) || is_builtin_action(action) {
+        wallpaper_windows::shell_open(target);
+    } else {
+        wallpaper_windows::confirm_and_shell_open(target.to_string());
+    }
 }
 
 fn step_volume(delta: i32) {
@@ -84,16 +106,22 @@ pub(crate) fn execute_scene_action(action: &str, ctx: SceneActionCtx<'_>) -> boo
         "volume.up" => step_volume(6),
         "volume.down" => step_volume(-6),
         "power.lock" => {
-            spawn("rundll32.exe", &["user32.dll,LockWorkStation"]);
+            spawn(
+                wallpaper_windows::system_tool("rundll32.exe"),
+                &["user32.dll,LockWorkStation"],
+            );
         }
         "power.sleep" => {
             // Suspend (hibernate off): SetSuspendState(0, 0, 0).
-            spawn("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,0,0"]);
+            spawn(
+                wallpaper_windows::system_tool("rundll32.exe"),
+                &["powrprof.dll,SetSuspendState", "0,0,0"],
+            );
         }
         "power.shutdown" => {
             info!("scene action: shutdown requested from desktop widget");
             spawn(
-                "shutdown.exe",
+                wallpaper_windows::system_tool("shutdown.exe"),
                 &[
                     "/s",
                     "/t",
@@ -106,7 +134,7 @@ pub(crate) fn execute_scene_action(action: &str, ctx: SceneActionCtx<'_>) -> boo
         "power.restart" => {
             info!("scene action: restart requested from desktop widget");
             spawn(
-                "shutdown.exe",
+                wallpaper_windows::system_tool("shutdown.exe"),
                 &[
                     "/r",
                     "/t",
@@ -118,10 +146,10 @@ pub(crate) fn execute_scene_action(action: &str, ctx: SceneActionCtx<'_>) -> boo
         }
         "power.logout" => {
             info!("scene action: sign-out requested from desktop widget");
-            spawn("shutdown.exe", &["/l"]);
+            spawn(wallpaper_windows::system_tool("shutdown.exe"), &["/l"]);
         }
         "open:settings" => {
-            spawn("cmd.exe", &["/C", "start", "", "ms-settings:"]);
+            wallpaper_windows::shell_open("ms-settings:");
         }
         "open:library" | "open:widgets" | "open:monitor" => {
             let _ = wallpaper_windows::focus_existing_ui_window();
@@ -129,7 +157,7 @@ pub(crate) fn execute_scene_action(action: &str, ctx: SceneActionCtx<'_>) -> boo
         "search" => {
             // Open the Start menu / Windows Search (launching explorer.exe alone
             // toggles nothing on modern builds, so ask the shell for search).
-            spawn("cmd.exe", &["/C", "start", "", "ms-search:?q="]);
+            wallpaper_windows::shell_open("ms-search:?q=");
         }
         "next_wallpaper" => {
             if let Some(next) = ctx.next_wallpaper {
@@ -138,21 +166,13 @@ pub(crate) fn execute_scene_action(action: &str, ctx: SceneActionCtx<'_>) -> boo
         }
         _ => {
             if let Some(target) = action.get(5..).filter(|_| lower.starts_with("launch:")) {
-                let target = target.trim();
-                if target.is_empty() {
-                    return true;
-                }
-                if target.starts_with("http://") || target.starts_with("https://") {
-                    open_target(target);
-                } else if target == "mailto:" {
-                    spawn("cmd.exe", &["/C", "start", "", "mailto:"]);
-                } else {
-                    // App name ("firefox") or path with env vars ("%USERPROFILE%\\Music").
-                    open_target(&format!("\"{}\"", target.trim_matches('"')));
+                let target = target.trim().trim_matches('"');
+                if !target.is_empty() {
+                    open_target(action, target);
                 }
             } else if let Some(uri) = action.get(5..).filter(|_| lower.starts_with("open:")) {
                 // Any other `open:` target is treated as a shell URI.
-                open_target(&format!("\"{}\"", uri.trim()));
+                open_target(action, uri.trim());
             } else {
                 warn!(action, "unknown scene action");
                 return false;
@@ -177,6 +197,12 @@ mod tests {
                 next_wallpaper: None
             }
         ));
+    }
+
+    #[test]
+    fn only_shipped_actions_are_trusted() {
+        assert!(is_builtin_action("launch:firefox"));
+        assert!(!is_builtin_action("launch:calc.exe"));
     }
 
     #[test]

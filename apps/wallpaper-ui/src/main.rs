@@ -507,15 +507,14 @@ mod desktop {
                     .expect("failed to spawn thumbnail worker thread");
             }
 
-            // Defer extension registration off the critical boot path and skip if already current.
+            // Remove the registry entries and browser policies that earlier versions
+            // wrote without asking. The extension is now installed only by the user.
             #[cfg(windows)]
             std::thread::Builder::new()
-                .name("ext-register".into())
+                .name("ext-cleanup".into())
                 .spawn(|| {
                     std::thread::sleep(Duration::from_secs(4));
-                    if !wallpaper_windows::is_canonical_extension_up_to_date() {
-                        let _ = wallpaper_windows::register_browser_extension(None);
-                    }
+                    wallpaper_windows::unregister_browser_extension();
                 })
                 .ok();
 
@@ -690,6 +689,11 @@ mod desktop {
             if self.update_downloading {
                 return;
             }
+            if !wallpaper_core::updater::in_app_updates_enabled() {
+                wallpaper_windows::open_web_url(wallpaper_core::updater::RELEASES_PAGE_URL);
+                self.notice = "Opened the release page to download the update.".into();
+                return;
+            }
             if !wallpaper_core::updater::is_allowed_update_url(&asset_url) {
                 self.update_status = UpdateUiState::Error;
                 self.update_error = Some("Refusing update download from disallowed URL.".into());
@@ -704,7 +708,10 @@ mod desktop {
                 .name("update-download".into())
                 .spawn(move || {
                     let dest_path = std::env::temp_dir()
-                        .join("RustWallpaper-Update")
+                        .join(format!(
+                            "RustWallpaper-Update-{}",
+                            uuid::Uuid::new_v4().simple()
+                        ))
                         .join("RustWallpaper-Setup.exe");
                     match wallpaper_core::updater::download_update_asset(&asset_url, &dest_path) {
                         Ok(_) => {
@@ -1063,12 +1070,7 @@ mod desktop {
                     icons::Icon::Window,
                     "Ctrl+5",
                 ),
-                (
-                    Page::Windhawk,
-                    "Windhawk",
-                    icons::Icon::Puzzle,
-                    "Ctrl+9",
-                ),
+                (Page::Windhawk, "Windhawk", icons::Icon::Puzzle, "Ctrl+9"),
                 (
                     Page::Extension,
                     self.i18n.t("nav.extension"),
@@ -3139,15 +3141,6 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    if args.iter().any(|a| a == "--register-extension") {
-        match wallpaper_windows::register_browser_extension(None) {
-            Ok(()) => {
-                println!("Browser extension successfully registered for Chrome, Edge, and Brave!")
-            }
-            Err(e) => eprintln!("Failed to register browser extension: {e}"),
-        }
-        return Ok(());
-    }
     if args.iter().any(|a| a == "--unregister-extension") {
         wallpaper_windows::unregister_browser_extension();
         println!("Browser extension successfully unregistered from Chrome, Edge, and Brave.");

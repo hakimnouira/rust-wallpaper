@@ -504,7 +504,6 @@ impl WebPlayer {
             .arg("--renderer-process-limit=1")
             .arg("--js-flags=--max-old-space-size=64")
             .arg("--disable-background-networking")
-            .arg("--disable-site-isolation-trials")
             .arg("--disable-back-forward-cache")
             .arg("--disable-extensions")
             .arg("--disable-pdf-extension")
@@ -518,8 +517,8 @@ impl WebPlayer {
             .arg("--metrics-recording-only")
             .arg("--no-service-autorun")
             .arg("--autoplay-policy=no-user-gesture-required")
-            .arg("--use-fake-ui-for-media-stream")
-            .arg("--allow-file-access-from-files")
+            // Web wallpapers must never reach the camera, microphone and so on.
+            .arg("--deny-permission-prompts")
             .arg("--disable-pinch")
             .arg("--disable-session-crashed-bubble")
             .arg(format!("--window-size={},{}", width, height))
