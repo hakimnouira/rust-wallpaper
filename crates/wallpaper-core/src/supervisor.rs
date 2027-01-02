@@ -82,6 +82,32 @@ impl RuntimeSupervisor {
         result
     }
 
+    /// Removes all monitor/fallback assignments referencing `path` and stops active players using it.
+    pub fn unassign_path<H: WallpaperHost>(
+        &mut self,
+        path: &std::path::Path,
+        host: &mut H,
+        now: Instant,
+    ) -> Result<usize, String> {
+        let affected_devices: Vec<String> = self
+            .lifecycle
+            .registry()
+            .connected()
+            .filter(|m| {
+                self.lifecycle
+                    .registry()
+                    .desired(&m.id)
+                    .is_some_and(|(a, _)| a.video_path == path)
+            })
+            .map(|m| m.device_name.clone())
+            .collect();
+        let result = self.lifecycle.unassign_path(path, host, now);
+        for dev in affected_devices {
+            self.runtime.reset_command_history(&dev);
+        }
+        result
+    }
+
     /// True when a (potentially blocking) IPC probe round should run now.
     pub fn probe_due(&self, now: Instant) -> bool {
         self.probes.is_due(now)

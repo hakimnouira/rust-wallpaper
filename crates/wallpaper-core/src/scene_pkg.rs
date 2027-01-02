@@ -1522,18 +1522,43 @@ pub fn compile_scene_pkg(
                             2,
                             -45.0,
                         );
+                        let clamped_rate = if rate.is_finite() {
+                            rate.clamp(1.0, 120.0)
+                        } else {
+                            18.0
+                        };
+                        let clamped_lifetime = if lifetime.is_finite() {
+                            lifetime.clamp(0.5, 20.0)
+                        } else {
+                            4.5
+                        };
+                        let clamped_size_min = if size_min.is_finite() {
+                            size_min.clamp(2.0, 160.0)
+                        } else {
+                            8.0
+                        };
+                        let clamped_size_max = if size_max.is_finite() {
+                            size_max.clamp(clamped_size_min, 220.0)
+                        } else {
+                            clamped_size_min.max(24.0)
+                        };
+                        let clamped_alpha = if alpha.is_finite() {
+                            alpha.clamp(0.05, 1.0)
+                        } else {
+                            1.0
+                        };
                         compiled_particles.push(CompiledParticle {
                             name: name.clone(),
                             texture: p_tex,
                             texture_size: p_tex_size,
-                            rate: rate.clamp(1.0, 120.0),
-                            lifetime: lifetime.clamp(0.5, 20.0),
+                            rate: clamped_rate,
+                            lifetime: clamped_lifetime,
                             speed_min: 18.0,
                             speed_max: 72.0,
                             gravity: [grav_v[0], grav_v[1]],
-                            size_min: size_min.clamp(2.0, 160.0),
-                            size_max: size_max.clamp(size_min.max(2.0), 220.0),
-                            alpha: alpha.clamp(0.05, 1.0),
+                            size_min: clamped_size_min,
+                            size_max: clamped_size_max,
+                            alpha: clamped_alpha,
                             color: [color_v[0], color_v[1], color_v[2]],
                             blending: p_blend,
                             emitter_origin: [origin_v[0], origin_v[1]],
@@ -2940,6 +2965,62 @@ mod tests {
         // DXT5 4x4 expects 16 bytes
         let bad_dxt5 = build_tex_v5(4, 4, 4, -1, &[0; 32]);
         assert!(decode_tex_to_png("bad_dxt5.tex", &bad_dxt5).is_err());
+    }
+
+    #[test]
+    fn compile_scene_pkg_handles_huge_particle_sizes_and_cyrillic_missing_tex() {
+        let root = std::env::temp_dir().join(format!("rw_pkg_fog_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+
+        let scene_json = serde_json::json!({
+            "general": { "orthogonalprojection": { "width": 1920, "height": 1080 } },
+            "objects": [
+                {
+                    "id": 1,
+                    "name": "Fog",
+                    "visible": true,
+                    "origin": "960 540 0",
+                    "particle": "particles/fog1.json"
+                }
+            ]
+        })
+        .to_string();
+
+        let particle_json = serde_json::json!({
+            "material": "materials/fog1.json",
+            "emitter": [{ "rate": 12.0 }],
+            "initializer": [
+                { "max": 8.0 },
+                { "min": 350.0, "max": 600.0 }
+            ],
+            "operator": [{ "gravity": "0 -10" }]
+        })
+        .to_string();
+
+        let mat_json = serde_json::json!({
+            "passes": [{
+                "blending": "additive",
+                "textures": ["materials/workshop/3676150801/particle/размытая капля дождя 1.tex"]
+            }]
+        })
+        .to_string();
+
+        let pkg = build_test_pkg(&[
+            ("scene.json", scene_json.as_bytes()),
+            ("particles/fog1.json", particle_json.as_bytes()),
+            ("materials/fog1.json", mat_json.as_bytes()),
+        ]);
+        let compiled = compile_scene_pkg(&pkg, &root, Some("Lost Landscape 3"), None)
+            .expect("must not panic on large fog particle sizes or cyrillic missing tex");
+        let bundle: CompiledSceneBundle =
+            serde_json::from_str(&fs::read_to_string(root.join("scene_bundle.json")).unwrap())
+                .unwrap();
+        assert_eq!(bundle.particles.len(), 1);
+        assert!(bundle.particles[0].size_min <= bundle.particles[0].size_max);
+        assert!(bundle.particles[0].texture.is_none());
+        assert!(compiled.index_html.is_file());
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

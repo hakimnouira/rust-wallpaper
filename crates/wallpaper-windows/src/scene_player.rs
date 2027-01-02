@@ -437,17 +437,33 @@ impl NativeScenePlayer {
         let handle = match thread::Builder::new()
             .name("rw-scene-gl".into())
             .spawn(move || {
-                let res = run_gl_render_loop(
-                    child_hwnd_raw,
-                    width.max(1),
-                    height.max(1),
-                    &scene_dir_owned,
-                    bundle,
-                    control_clone,
-                    &init_tx,
-                );
-                if let Err(err) = res {
-                    let _ = init_tx.send(Err(err));
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_gl_render_loop(
+                        child_hwnd_raw,
+                        width.max(1),
+                        height.max(1),
+                        &scene_dir_owned,
+                        bundle,
+                        control_clone,
+                        &init_tx,
+                    )
+                }));
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        let _ = init_tx.send(Err(err));
+                    }
+                    Err(payload) => {
+                        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                            (*s).to_string()
+                        } else if let Some(s) = payload.downcast_ref::<String>() {
+                            s.clone()
+                        } else {
+                            "unknown panic".to_string()
+                        };
+                        let _ =
+                            init_tx.send(Err(format!("OpenGL 3.3 scene renderer panicked: {msg}")));
+                    }
                 }
                 alive_clone.store(false, Ordering::SeqCst);
             }) {
@@ -836,23 +852,72 @@ unsafe fn create_wgl_33_context(
     Ok((real_rc, swap_interval))
 }
 
+/// Filters out OpenGL WGL sentinel error return values (`0`, `1`, `2`, `3`, `-1`).
+fn is_valid_wgl_proc(ptr: usize) -> bool {
+    !matches!(ptr, 0 | 1 | 2 | 3 | usize::MAX)
+}
+
+unsafe fn resolve_gl_proc(
+    opengl32: windows::Win32::Foundation::HMODULE,
+    name: &str,
+) -> *const std::ffi::c_void {
+    let Ok(cstr) = CString::new(name) else {
+        return std::ptr::null();
+    };
+    if let Some(p) = wglGetProcAddress(PCSTR(cstr.as_ptr() as *const u8)) {
+        let addr = p as usize;
+        if is_valid_wgl_proc(addr) {
+            return p as *const std::ffi::c_void;
+        }
+    }
+    if let Some(p) = GetProcAddress(opengl32, PCSTR(cstr.as_ptr() as *const u8)) {
+        let addr = p as usize;
+        if is_valid_wgl_proc(addr) {
+            return p as *const std::ffi::c_void;
+        }
+    }
+    std::ptr::null()
+}
+
 unsafe fn load_glow_context() -> Result<glow::Context, String> {
     let opengl32 = GetModuleHandleA(s!("opengl32.dll"))
         .or_else(|_| windows::Win32::System::LibraryLoader::LoadLibraryA(s!("opengl32.dll")))
         .map_err(|e| format!("opengl32.dll load failed: {e}"))?;
 
-    Ok(glow::Context::from_loader_function(|name| {
-        let Ok(cstr) = CString::new(name) else {
-            return std::ptr::null();
-        };
-        if let Some(p) = wglGetProcAddress(PCSTR(cstr.as_ptr() as *const u8)) {
-            return p as *const std::ffi::c_void;
+    const REQUIRED_GL33: &[&str] = &[
+        "glCreateProgram",
+        "glCreateShader",
+        "glShaderSource",
+        "glCompileShader",
+        "glAttachShader",
+        "glLinkProgram",
+        "glUseProgram",
+        "glGenVertexArrays",
+        "glBindVertexArray",
+        "glGenBuffers",
+        "glBindBuffer",
+        "glBufferData",
+        "glEnableVertexAttribArray",
+        "glVertexAttribPointer",
+        "glGetUniformLocation",
+    ];
+    for &proc_name in REQUIRED_GL33 {
+        if resolve_gl_proc(opengl32, proc_name).is_null() {
+            return Err(format!(
+                "OpenGL 3.3+ is unavailable on this GPU/driver (missing {proc_name}). Update graphics drivers or enable browser fallback for this scene."
+            ));
         }
-        if let Some(p) = GetProcAddress(opengl32, PCSTR(cstr.as_ptr() as *const u8)) {
-            return p as *const std::ffi::c_void;
-        }
-        std::ptr::null()
-    }))
+    }
+
+    let gl = glow::Context::from_loader_function(|name| resolve_gl_proc(opengl32, name));
+    let ver = gl.version();
+    if (ver.major, ver.minor) < (3, 3) {
+        return Err(format!(
+            "OpenGL 3.3+ required for native scene rendering, got OpenGL {}.{}",
+            ver.major, ver.minor
+        ));
+    }
+    Ok(gl)
 }
 
 // --- GLSL 330 Shaders ---
@@ -2858,6 +2923,16 @@ mod tests {
 
         let static_txt = evaluate_text_binding(None, Some("Porsche 911"), false);
         assert_eq!(static_txt, "Porsche 911");
+    }
+
+    #[test]
+    fn wgl_proc_validator_rejects_sentinels() {
+        assert!(!is_valid_wgl_proc(0));
+        assert!(!is_valid_wgl_proc(1));
+        assert!(!is_valid_wgl_proc(2));
+        assert!(!is_valid_wgl_proc(3));
+        assert!(!is_valid_wgl_proc(usize::MAX));
+        assert!(is_valid_wgl_proc(0x7ff8_1234_5678));
     }
 
     #[test]

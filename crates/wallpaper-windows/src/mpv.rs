@@ -113,239 +113,244 @@ pub enum VideoReadMode {
     FromMemory,
 }
 
-    // Track which heavy videos have already been probed/optimized so we never duplicate work.
-    use std::collections::HashSet;
-    use std::path::Path;
-    use std::sync::OnceLock;
+// Track which heavy videos have already been probed/optimized so we never duplicate work.
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::OnceLock;
 
-    static OPT_WAITERS: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
-    static OPT_SKIPPED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static OPT_WAITERS: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
+static OPT_SKIPPED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
-    /// Locates `ffmpeg.exe` next to `mpv.exe` or in standard install paths.
-    pub(crate) fn find_ffmpeg_beside_mpv(mpv_bin: &Path) -> Option<PathBuf> {
-        if let Some(dir) = mpv_bin.parent() {
-            let beside = dir.join("ffmpeg.exe");
-            if beside.is_file() {
-                return Some(beside);
-            }
+/// Locates `ffmpeg.exe` next to `mpv.exe` or in standard install paths.
+pub(crate) fn find_ffmpeg_beside_mpv(mpv_bin: &Path) -> Option<PathBuf> {
+    if let Some(dir) = mpv_bin.parent() {
+        let beside = dir.join("ffmpeg.exe");
+        if beside.is_file() {
+            return Some(beside);
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(exe_dir) = exe.parent() {
-                for cand in [
-                    exe_dir.join("ffmpeg.exe"),
-                    exe_dir.join("bin").join("ffmpeg.exe"),
-                    exe_dir.join("bin").join("mpv").join("ffmpeg.exe"),
-                ] {
-                    if cand.is_file() {
-                        return Some(cand);
-                    }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for cand in [
+                exe_dir.join("ffmpeg.exe"),
+                exe_dir.join("bin").join("ffmpeg.exe"),
+                exe_dir.join("bin").join("mpv").join("ffmpeg.exe"),
+            ] {
+                if cand.is_file() {
+                    return Some(cand);
                 }
             }
         }
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            let p = PathBuf::from(profile).join(".mpv").join("ffmpeg.exe");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        None
     }
-
-    pub(crate) fn opt_cache_dir() -> PathBuf {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-            .join("RustWallpaper")
-            .join("opt_cache")
-    }
-
-    pub(crate) fn optimized_cache_path(src: &Path, max_w: u32, max_h: u32) -> Option<PathBuf> {
-        let meta = std::fs::metadata(src).ok()?;
-        let size = meta.len();
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let key = format!(
-            "{}|{size}|{mtime}|{max_w}x{max_h}",
-            src.to_string_lossy().to_ascii_lowercase()
-        );
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in key.bytes() {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let p = PathBuf::from(profile).join(".mpv").join("ffmpeg.exe");
+        if p.is_file() {
+            return Some(p);
         }
-        Some(opt_cache_dir().join(format!("opt_{hash:016x}_{max_h}p.mp4")))
     }
+    None
+}
 
-    /// Returns `true` when an `ffmpeg -i` stderr probe indicates a heavy stream that can
-    /// saturate a GPU's hardware video decoder (e.g. 4K+ / 10-bit / AV1/VP9/HEVC >1080p).
-    pub(crate) fn is_heavy_video_probe(stderr: &str) -> bool {
-        let Some(video_line) = stderr.lines().find(|l| l.contains("Stream #") && l.contains("Video:"))
-        else {
-            return false;
-        };
-        let lower = video_line.to_ascii_lowercase();
-        let is_10bit = lower.contains("10le")
-            || lower.contains("12le")
-            || lower.contains("p010")
-            || lower.contains("p012");
-        let is_heavy_codec =
-            lower.contains("av1") || lower.contains("av01") || lower.contains("vp9") || lower.contains("hevc");
+pub(crate) fn opt_cache_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("RustWallpaper")
+        .join("opt_cache")
+}
 
-        let mut width = 0u32;
-        let mut height = 0u32;
-        for token in lower.split([',', ' ', '[', ']']) {
-            if let Some((w_s, h_s)) = token.split_once('x') {
-                if let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>()) {
-                    if (160..=16384).contains(&w) && (120..=16384).contains(&h) {
-                        width = w;
-                        height = h;
-                        break;
-                    }
-                }
-            }
-        }
+pub(crate) fn optimized_cache_path(src: &Path, max_w: u32, max_h: u32) -> Option<PathBuf> {
+    let meta = std::fs::metadata(src).ok()?;
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = format!(
+        "{}|{size}|{mtime}|{max_w}x{max_h}",
+        src.to_string_lossy().to_ascii_lowercase()
+    );
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(opt_cache_dir().join(format!("opt_{hash:016x}_{max_h}p.mp4")))
+}
 
-        let mut fps = 0.0f32;
-        for part in lower.split(',') {
-            let trimmed = part.trim();
-            if let Some(num) = trimmed.strip_suffix(" fps") {
-                if let Ok(v) = num.trim().parse::<f32>() {
-                    fps = v;
+/// Returns `true` when an `ffmpeg -i` stderr probe indicates a heavy stream that can
+/// saturate a GPU's hardware video decoder (e.g. 4K+ / 10-bit / AV1/VP9/HEVC >1080p).
+pub(crate) fn is_heavy_video_probe(stderr: &str) -> bool {
+    let Some(video_line) = stderr
+        .lines()
+        .find(|l| l.contains("Stream #") && l.contains("Video:"))
+    else {
+        return false;
+    };
+    let lower = video_line.to_ascii_lowercase();
+    let is_10bit = lower.contains("10le")
+        || lower.contains("12le")
+        || lower.contains("p010")
+        || lower.contains("p012");
+    let is_heavy_codec = lower.contains("av1")
+        || lower.contains("av01")
+        || lower.contains("vp9")
+        || lower.contains("hevc");
+
+    let mut width = 0u32;
+    let mut height = 0u32;
+    for token in lower.split([',', ' ', '[', ']']) {
+        if let Some((w_s, h_s)) = token.split_once('x') {
+            if let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>()) {
+                if (160..=16384).contains(&w) && (120..=16384).contains(&h) {
+                    width = w;
+                    height = h;
                     break;
                 }
             }
         }
-
-        if width > 2560 || height > 1440 {
-            return true;
-        }
-        if is_10bit {
-            return true;
-        }
-        if is_heavy_codec && (width > 1920 || height > 1080 || fps > 35.0) {
-            return true;
-        }
-        false
     }
 
-    #[cfg(windows)]
-    fn hot_swap_mpv_pipe(pipe_path: &str, new_video: &Path) {
-        use std::io::Write;
-        let escaped = new_video
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
-        let msg = format!("{{\"command\":[\"loadfile\",\"{escaped}\",\"replace\"],\"request_id\":991}}\n");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(pipe_path)
-        {
-            let _ = file.write_all(msg.as_bytes());
-            let _ = file.flush();
+    let mut fps = 0.0f32;
+    for part in lower.split(',') {
+        let trimmed = part.trim();
+        if let Some(num) = trimmed.strip_suffix(" fps") {
+            if let Ok(v) = num.trim().parse::<f32>() {
+                fps = v;
+                break;
+            }
         }
     }
 
-    #[cfg(windows)]
-    fn run_ffmpeg_opt_encode(
-        ffmpeg: &Path,
-        src: &Path,
-        tmp_dst: &Path,
-        max_w: u32,
-        max_h: u32,
-        encoder_args: &[&str],
-    ) -> bool {
-        use std::os::windows::process::CommandExt;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let scale_vf = format!(
+    if width > 2560 || height > 1440 {
+        return true;
+    }
+    if is_10bit {
+        return true;
+    }
+    if is_heavy_codec && (width > 1920 || height > 1080 || fps > 35.0) {
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn hot_swap_mpv_pipe(pipe_path: &str, new_video: &Path) {
+    use std::io::Write;
+    let escaped = new_video
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let msg =
+        format!("{{\"command\":[\"loadfile\",\"{escaped}\",\"replace\"],\"request_id\":991}}\n");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(pipe_path)
+    {
+        let _ = file.write_all(msg.as_bytes());
+        let _ = file.flush();
+    }
+}
+
+#[cfg(windows)]
+fn run_ffmpeg_opt_encode(
+    ffmpeg: &Path,
+    src: &Path,
+    tmp_dst: &Path,
+    max_w: u32,
+    max_h: u32,
+    encoder_args: &[&str],
+) -> bool {
+    use std::os::windows::process::CommandExt;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let scale_vf = format!(
             "scale='min({max_w},iw)':'min({max_h},ih)':force_original_aspect_ratio=decrease:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2"
         );
-        let mut cmd = std::process::Command::new(ffmpeg);
-        cmd.args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-threads",
-            "4",
-            "-i",
-        ])
-        .arg(src)
-        .args(["-vf", &scale_vf, "-an"])
-        .args(encoder_args)
-        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
-        .arg(tmp_dst)
-        .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
-        match cmd.status() {
-            Ok(st) if st.success() => std::fs::metadata(tmp_dst)
-                .map(|m| m.len() > 16 * 1024)
-                .unwrap_or(false),
-            _ => {
-                let _ = std::fs::remove_file(tmp_dst);
-                false
-            }
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-threads",
+        "4",
+        "-i",
+    ])
+    .arg(src)
+    .args(["-vf", &scale_vf, "-an"])
+    .args(encoder_args)
+    .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+    .arg(tmp_dst)
+    .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    match cmd.status() {
+        Ok(st) if st.success() => std::fs::metadata(tmp_dst)
+            .map(|m| m.len() > 16 * 1024)
+            .unwrap_or(false),
+        _ => {
+            let _ = std::fs::remove_file(tmp_dst);
+            false
         }
     }
+}
 
-    /// Uses a pre-optimized 1440p 8-bit H.264 cache copy when available; otherwise returns
-    /// `src` immediately (0ms delay) and kicks off a single low-priority background job
-    /// that hot-swaps all waiting MPV instances once ready.
-    pub(crate) fn resolve_or_queue_optimized_video(
-        src: &Path,
-        mpv_bin: &Path,
-        pipe_path: &str,
-    ) -> PathBuf {
-        const OPT_MAX_W: u32 = 2560;
-        const OPT_MAX_H: u32 = 1440;
+/// Uses a pre-optimized 1440p 8-bit H.264 cache copy when available; otherwise returns
+/// `src` immediately (0ms delay) and kicks off a single low-priority background job
+/// that hot-swaps all waiting MPV instances once ready.
+pub(crate) fn resolve_or_queue_optimized_video(
+    src: &Path,
+    mpv_bin: &Path,
+    pipe_path: &str,
+) -> PathBuf {
+    const OPT_MAX_W: u32 = 2560;
+    const OPT_MAX_H: u32 = 1440;
 
-        let Some(opt_path) = optimized_cache_path(src, OPT_MAX_W, OPT_MAX_H) else {
+    let Some(opt_path) = optimized_cache_path(src, OPT_MAX_W, OPT_MAX_H) else {
+        return src.to_path_buf();
+    };
+    if std::fs::metadata(&opt_path)
+        .map(|m| m.len() > 16 * 1024)
+        .unwrap_or(false)
+    {
+        info!(
+            src = %src.display(),
+            opt = %opt_path.display(),
+            "Using cached hardware-friendly H.264 wallpaper"
+        );
+        return opt_path;
+    }
+    if OPT_SKIPPED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .is_ok_and(|s| s.contains(&opt_path))
+    {
+        return src.to_path_buf();
+    }
+    let Some(ffmpeg) = find_ffmpeg_beside_mpv(mpv_bin) else {
+        return src.to_path_buf();
+    };
+
+    let waiters_map = OPT_WAITERS.get_or_init(|| Mutex::new(HashMap::new()));
+    let should_spawn = {
+        let Ok(mut map) = waiters_map.lock() else {
             return src.to_path_buf();
         };
-        if std::fs::metadata(&opt_path)
-            .map(|m| m.len() > 16 * 1024)
-            .unwrap_or(false)
-        {
-            info!(
-                src = %src.display(),
-                opt = %opt_path.display(),
-                "Using cached hardware-friendly H.264 wallpaper"
-            );
-            return opt_path;
+        if let Some(list) = map.get_mut(&opt_path) {
+            list.push(pipe_path.to_string());
+            false
+        } else {
+            map.insert(opt_path.clone(), vec![pipe_path.to_string()]);
+            true
         }
-        if OPT_SKIPPED
-            .get_or_init(|| Mutex::new(HashSet::new()))
-            .lock()
-            .is_ok_and(|s| s.contains(&opt_path))
-        {
-            return src.to_path_buf();
-        }
-        let Some(ffmpeg) = find_ffmpeg_beside_mpv(mpv_bin) else {
-            return src.to_path_buf();
-        };
+    };
 
-        let waiters_map = OPT_WAITERS.get_or_init(|| Mutex::new(HashMap::new()));
-        let should_spawn = {
-            let Ok(mut map) = waiters_map.lock() else {
-                return src.to_path_buf();
-            };
-            if let Some(list) = map.get_mut(&opt_path) {
-                list.push(pipe_path.to_string());
-                false
-            } else {
-                map.insert(opt_path.clone(), vec![pipe_path.to_string()]);
-                true
-            }
-        };
-
-        if should_spawn {
-            let src_bg = src.to_path_buf();
-            let opt_bg = opt_path.clone();
-            std::thread::Builder::new()
+    if should_spawn {
+        let src_bg = src.to_path_buf();
+        let opt_bg = opt_path.clone();
+        std::thread::Builder::new()
                 .name("rw-video-opt".into())
                 .spawn(move || {
                     #[cfg(windows)]
@@ -435,9 +440,9 @@ pub enum VideoReadMode {
                     }
                 })
                 .ok();
-        }
-        src.to_path_buf()
     }
+    src.to_path_buf()
+}
 
 /// Returns MPV CLI flags for the chosen [`VideoReadMode`] (empty for default `FromDisk`).
 pub fn video_read_mode_args(mode: VideoReadMode, cache_mb: Option<u32>) -> Vec<String> {
@@ -2263,10 +2268,12 @@ mod tests {
         let h264_1440 = "  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), 2560x1440, 8000 kb/s, 60 fps, 60 tbr";
         assert!(!is_heavy_video_probe(h264_1440));
 
-        let h264_4k = "  Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 3840x2160, 12000 kb/s, 30 fps";
+        let h264_4k =
+            "  Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 3840x2160, 12000 kb/s, 30 fps";
         assert!(is_heavy_video_probe(h264_4k));
 
-        let vp9_1080_60 = "  Stream #0:0: Video: vp9 (Profile 0), yuv420p, 1920x1080, 4000 kb/s, 60 fps";
+        let vp9_1080_60 =
+            "  Stream #0:0: Video: vp9 (Profile 0), yuv420p, 1920x1080, 4000 kb/s, 60 fps";
         assert!(is_heavy_video_probe(vp9_1080_60));
     }
 }

@@ -1269,15 +1269,15 @@ pub(super) fn dispatch_ipc(
                 }
                 Err(error) => return failure(ErrorCode::Internal, error.to_string()),
             };
-            if runtime
-                .lifecycle
-                .registry()
-                .is_path_assigned(std::path::Path::new(&wallpaper.metadata.source))
-            {
-                return failure(
-                    ErrorCode::InvalidRequest,
-                    "wallpaper is assigned to a monitor or configured as the fallback; unassign it before removing it from the library".into(),
-                );
+            let source_path = std::path::Path::new(&wallpaper.metadata.source);
+            if runtime.lifecycle.registry().is_path_assigned(source_path) {
+                if let Err(err) = runtime.unassign_path(source_path, manager, now) {
+                    warn!(
+                        wallpaper_id = %wallpaper_id,
+                        %err,
+                        "Failed to fully persist unassign while removing wallpaper"
+                    );
+                }
             }
             // Delete associated thumbnail from disk if present
             if let Some(ref thumb_path_str) = wallpaper.metadata.thumbnail_path {

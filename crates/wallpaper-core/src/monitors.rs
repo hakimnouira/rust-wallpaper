@@ -502,6 +502,38 @@ impl MonitorRegistry {
         result
     }
 
+    /// Clears any user assignment (connected or disconnected), derived default,
+    /// or fallback pointing at `path` so the wallpaper can be removed cleanly from the library.
+    pub fn unassign_path(&mut self, path: &std::path::Path) -> Result<usize, StoreError> {
+        let matching_ids: Vec<MonitorId> = self
+            .user
+            .iter()
+            .filter(|(_, a)| a.video_path == path)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut removed = 0usize;
+        let mut first_err: Option<StoreError> = None;
+        for id in matching_ids {
+            self.user.remove(&id);
+            removed += 1;
+            if let Err(err) = self.store.delete(&id) {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+        if self.fallback.as_ref().is_some_and(|a| a.video_path == path) {
+            self.fallback = None;
+            removed += 1;
+        }
+        self.resolve_defaults();
+        if let Some(err) = first_err {
+            Err(err)
+        } else {
+            Ok(removed)
+        }
+    }
+
     /// Connected monitors ordered primary first, then by device name.
     fn ordered(&self) -> Vec<&MonitorDescriptor> {
         let mut order: Vec<&MonitorDescriptor> = self.connected.values().collect();
@@ -767,6 +799,20 @@ impl MonitorLifecycle {
         let mut report = TopologyReport::default();
         self.ensure_all(host, now, &mut report);
         stored.map_err(|e| format!("cleared, but could not be saved: {e}"))
+    }
+
+    /// Removes all assignments (user, disconnected, default, or fallback) referencing `path`
+    /// and reconciles active monitor players immediately.
+    pub fn unassign_path<H: WallpaperHost>(
+        &mut self,
+        path: &std::path::Path,
+        host: &mut H,
+        now: Instant,
+    ) -> Result<usize, String> {
+        let stored = self.registry.unassign_path(path);
+        let mut report = TopologyReport::default();
+        self.ensure_all(host, now, &mut report);
+        stored.map_err(|e| format!("unassigned, but could not be saved: {e}"))
     }
 
     /// Re-issues the wallpaper for monitors whose automatic recovery is exhausted: a bounded,

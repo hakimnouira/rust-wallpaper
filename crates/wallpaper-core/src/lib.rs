@@ -82,6 +82,7 @@ pub use scene_pkg::{
     CompiledFont, CompiledObject, CompiledParticle, CompiledScene, CompiledSceneBundle,
     ScenePkgError, SceneUserSettings, WebRenderMode,
 };
+pub use scenes::default_scenes_dir;
 use serde::{Deserialize, Serialize};
 pub use setup_export::{
     match_portable_wallpaper, portable_filename, to_portable_playlists, PortableMonitorAssignment,
@@ -118,7 +119,6 @@ pub use workshop::{
     parse_workshop_directory, scan_wallpaper_engine_items, SteamEngineStatus,
     SteamWorkshopOnlineItem, WorkshopItem, WALLPAPER_ENGINE_APP_ID,
 };
-pub use scenes::default_scenes_dir;
 pub use zip_wallpaper::{
     clean_wallpaper_zip_title, extract_wallpaper_from_zip, extract_wallpaper_from_zip_to_scenes,
     is_zip_file, ExtractedZipWallpaper, ZipExtractError,
