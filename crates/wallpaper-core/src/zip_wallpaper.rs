@@ -450,10 +450,31 @@ fn is_descriptive_ascii_title(title: &str) -> bool {
 }
 
 /// Extracts a supported wallpaper (video, web bundle, or image) from `zip_path` into
-/// a deterministic folder under `output_root`.
+/// a deterministic folder under `output_root` (with compiled scenes placed under
+/// `output_root/scenes`, or `<parent>/scenes` when `output_root` is named `downloads`).
 pub fn extract_wallpaper_from_zip(
     zip_path: &Path,
     output_root: &Path,
+    title_hint: Option<&str>,
+) -> Result<ExtractedZipWallpaper, ZipExtractError> {
+    extract_wallpaper_from_zip_impl(zip_path, output_root, None, title_hint)
+}
+
+/// Same as [`extract_wallpaper_from_zip`], except compiled 4K `scene.pkg` bundles are
+/// extracted directly into `scenes_root` (e.g. `<project>/scenes`).
+pub fn extract_wallpaper_from_zip_to_scenes(
+    zip_path: &Path,
+    output_root: &Path,
+    scenes_root: &Path,
+    title_hint: Option<&str>,
+) -> Result<ExtractedZipWallpaper, ZipExtractError> {
+    extract_wallpaper_from_zip_impl(zip_path, output_root, Some(scenes_root), title_hint)
+}
+
+fn extract_wallpaper_from_zip_impl(
+    zip_path: &Path,
+    output_root: &Path,
+    explicit_scenes_root: Option<&Path>,
     title_hint: Option<&str>,
 ) -> Result<ExtractedZipWallpaper, ZipExtractError> {
     let mut file = File::open(zip_path)?;
@@ -546,7 +567,9 @@ pub fn extract_wallpaper_from_zip(
                     .find(|e| entry_basename_lower(&e.name) == *name)
                     .and_then(|e| read_entry_bytes_capped(&mut file, e, 16 * 1024 * 1024).ok())
             });
-            let scenes_root = if output_root
+            let scenes_root = if let Some(explicit) = explicit_scenes_root {
+                explicit.to_path_buf()
+            } else if output_root
                 .file_name()
                 .and_then(|s| s.to_str())
                 .is_some_and(|s| s.eq_ignore_ascii_case("downloads"))

@@ -1625,7 +1625,6 @@ mod platform {
                             let slot_w = (*ptr).icon_size.clamp(32, 68) as f32 + 16.0;
                             let idx = ((lx - 16.0) / slot_w).floor() as isize;
                             if idx >= 0 {
-                                #[allow(clippy::unnecessary_as_slice)]
                                 // avoids an implicit raw-pointer autoref
                                 if let Some(target) = (*ptr).targets.as_slice().get(idx as usize) {
                                     (*ptr).clicked_dock_idx = Some(idx as usize);
@@ -1669,7 +1668,6 @@ mod platform {
                                     let row = ((sy - 38.0) / 74.0).floor() as usize;
                                     if col < cols {
                                         let idx = row * cols + col;
-                                        #[allow(clippy::unnecessary_as_slice)]
                                         // avoids an implicit raw-pointer autoref
                                         if let Some(target) = (*ptr).targets.as_slice().get(idx) {
                                             (*ptr).clicked_group_idx = Some(idx);

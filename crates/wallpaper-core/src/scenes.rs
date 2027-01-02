@@ -327,6 +327,33 @@ pub fn builtin_scene(id: &str) -> Option<ScenePreset> {
     builtin_scenes().into_iter().find(|s| s.id == id)
 }
 
+/// Returns the default `scenes` folder beside the project root (when running from a
+/// Cargo workspace like `target\debug`, `target\release`, or `dist`) or beside the
+/// executable itself for installed/portable builds.
+pub fn default_scenes_dir() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            // Walk up a few levels looking for a Cargo workspace root (`Cargo.toml` with `[workspace]`).
+            for ancestor in exe_dir.ancestors().take(5) {
+                let manifest = ancestor.join("Cargo.toml");
+                if manifest.is_file() {
+                    if let Ok(text) = std::fs::read_to_string(&manifest) {
+                        if text.contains("[workspace]") {
+                            return ancestor.join("scenes");
+                        }
+                    }
+                }
+            }
+            return exe_dir.join("scenes");
+        }
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData\RustWallpaper"))
+        .join("RustWallpaper")
+        .join("scenes")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

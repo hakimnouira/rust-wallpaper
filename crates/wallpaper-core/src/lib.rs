@@ -118,9 +118,10 @@ pub use workshop::{
     parse_workshop_directory, scan_wallpaper_engine_items, SteamEngineStatus,
     SteamWorkshopOnlineItem, WorkshopItem, WALLPAPER_ENGINE_APP_ID,
 };
+pub use scenes::default_scenes_dir;
 pub use zip_wallpaper::{
-    clean_wallpaper_zip_title, extract_wallpaper_from_zip, is_zip_file, ExtractedZipWallpaper,
-    ZipExtractError,
+    clean_wallpaper_zip_title, extract_wallpaper_from_zip, extract_wallpaper_from_zip_to_scenes,
+    is_zip_file, ExtractedZipWallpaper, ZipExtractError,
 };
 
 /// Stable identifier for an imported wallpaper.

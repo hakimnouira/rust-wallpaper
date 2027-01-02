@@ -353,7 +353,17 @@ pub fn inspect_and_clean_storage_with_registry(
     let mut report = StorageCleanupReport::default();
 
     let downloads_dir = app_data_dir.join("downloads");
-    let scenes_dir = app_data_dir.join("scenes");
+    let default_data_dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|b| b.join("RustWallpaper"));
+    let scenes_dir = if default_data_dir
+        .as_deref()
+        .is_some_and(|d| normalize_path_key(d) == normalize_path_key(app_data_dir))
+    {
+        crate::default_scenes_dir()
+    } else {
+        app_data_dir.join("scenes")
+    };
     let thumbnails_dir = app_data_dir.join("thumbnails");
     let streams_dir = app_data_dir.join("streams");
     let logs_dir = app_data_dir.join("logs");

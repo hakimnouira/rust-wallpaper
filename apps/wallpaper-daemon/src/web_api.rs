@@ -1234,9 +1234,15 @@ async fn handle_wallpaper(
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
         let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
         let zip_src = final_dest.clone();
+        let scenes_dir = wallpaper_core::default_scenes_dir();
         let title_clone = title.clone();
         match tokio::task::spawn_blocking(move || {
-            wallpaper_core::extract_wallpaper_from_zip(&zip_src, &downloads_dir, Some(&title_clone))
+            wallpaper_core::extract_wallpaper_from_zip_to_scenes(
+                &zip_src,
+                &downloads_dir,
+                &scenes_dir,
+                Some(&title_clone),
+            )
         })
         .await
         {
@@ -1360,11 +1366,13 @@ async fn handle_import_local(
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
         let downloads_dir = local_app_data.join("RustWallpaper").join("downloads");
         let zip_src = src_path.clone();
+        let scenes_dir = wallpaper_core::default_scenes_dir();
         let title_hint = req.title.clone();
         match tokio::task::spawn_blocking(move || {
-            wallpaper_core::extract_wallpaper_from_zip(
+            wallpaper_core::extract_wallpaper_from_zip_to_scenes(
                 &zip_src,
                 &downloads_dir,
+                &scenes_dir,
                 title_hint.as_deref(),
             )
         })

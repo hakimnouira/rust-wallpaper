@@ -1157,9 +1157,11 @@ pub(super) fn dispatch_ipc(
                         Err(error) => return failure(ErrorCode::InvalidRequest, error),
                     }
                 } else {
-                    match wallpaper_core::extract_wallpaper_from_zip(
+                    let scenes_dir = wallpaper_core::default_scenes_dir();
+                    match wallpaper_core::extract_wallpaper_from_zip_to_scenes(
                         std::path::Path::new(&path),
                         &downloads_dir,
+                        &scenes_dir,
                         title.as_deref(),
                     ) {
                         Ok(extracted) => {
@@ -2697,10 +2699,7 @@ pub(super) fn dispatch_ipc(
         }
         Command::CreateCustomScene { spec } => {
             cache.invalidate_library();
-            let local_app_data = std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\RustWallpaper"));
-            let scenes_root = local_app_data.join("RustWallpaper").join("scenes");
+            let scenes_root = wallpaper_core::default_scenes_dir();
             let index_html = match wallpaper_core::create_custom_scene_bundle(&scenes_root, &spec) {
                 Ok(p) => p,
                 Err(err) => return failure(ErrorCode::Internal, err),
