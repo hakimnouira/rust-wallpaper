@@ -410,7 +410,7 @@ impl DesktopApp {
         }
 
         let accent = accent_color(&self.theme);
-        let dark = self.theme.dark_mode;
+        let dark = self.theme.colors().2;
 
         // Header
         ui.horizontal_wrapped(|ui| {

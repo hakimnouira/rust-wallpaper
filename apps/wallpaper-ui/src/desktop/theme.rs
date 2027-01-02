@@ -78,18 +78,27 @@ impl UiTheme {
         let Ok(bytes) = std::fs::read(path) else {
             return Self::default();
         };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        let mut theme: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        theme.sync_from_preset();
+        theme
+    }
+
+    /// Synchronizes stored hex colors and polarity with the selected built-in preset.
+    /// Does nothing for `ThemePreset::Custom`.
+    pub fn sync_from_preset(&mut self) {
+        if let Some((accent, background, dark)) = self.preset.palette() {
+            self.accent = accent.into();
+            self.background = background.into();
+            self.dark_mode = dark;
+        }
     }
 
     pub fn save(&self) {
         let Some(path) = config_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(bytes) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(path, bytes);
+            write_file_atomic(&path, &bytes);
         }
     }
 
@@ -122,9 +131,13 @@ impl UiTheme {
         let raised = if dark {
             shade(background, 0.05)
         } else {
-            egui::Color32::from_rgb(236, 241, 247)
+            egui::Color32::from_rgb(245, 248, 252)
         };
-        let sunken = shade(background, -0.07);
+        let sunken = if dark {
+            shade(background, -0.07)
+        } else {
+            egui::Color32::from_rgb(224, 231, 241)
+        };
         let text = primary_text(self);
         let muted = secondary_text(self);
 
@@ -206,7 +219,7 @@ pub fn card_fill(theme: &UiTheme) -> egui::Color32 {
     if dark {
         egui::Color32::from_rgb(18, 20, 28)
     } else {
-        egui::Color32::from_rgb(236, 241, 247)
+        egui::Color32::from_rgb(245, 248, 252)
     }
 }
 
@@ -437,12 +450,20 @@ impl UiPrefs {
         let Some(path) = Self::prefs_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(bytes) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(path, bytes);
+            write_file_atomic(&path, &bytes);
         }
+    }
+}
+
+fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::write(path, bytes);
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -496,4 +517,59 @@ fn shade(color: egui::Color32, amount: f32) -> egui::Color32 {
             .clamp(0.0, 255.0) as u8
     };
     egui::Color32::from_rgba_premultiplied(channel(r), channel(g), channel(b), a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_from_preset_repairs_mismatched_light_preset() {
+        let mut theme = UiTheme {
+            preset: ThemePreset::Frost,
+            accent: "#7C7CFF".into(),
+            background: "#0A0B0E".into(),
+            dark_mode: true,
+            scale: 1.1,
+        };
+        theme.sync_from_preset();
+        assert!(!theme.dark_mode);
+        assert_eq!(theme.accent, "#2563EB");
+        assert_eq!(theme.background, "#DCE4EE");
+        assert!((theme.scale - 1.1).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn sync_from_preset_preserves_custom_theme() {
+        let mut theme = UiTheme {
+            preset: ThemePreset::Custom,
+            accent: "#FF5500".into(),
+            background: "#F0F2F5".into(),
+            dark_mode: false,
+            scale: 0.95,
+        };
+        theme.sync_from_preset();
+        assert!(!theme.dark_mode);
+        assert_eq!(theme.accent, "#FF5500");
+        assert_eq!(theme.background, "#F0F2F5");
+    }
+
+    #[test]
+    fn write_file_atomic_round_trips_json() {
+        let dir = std::env::temp_dir().join(format!("rw-theme-test-{}", std::process::id()));
+        let path = dir.join("ui-theme.json");
+        let theme = UiTheme {
+            preset: ThemePreset::Frost,
+            accent: "#2563EB".into(),
+            background: "#DCE4EE".into(),
+            dark_mode: false,
+            scale: 1.05,
+        };
+        let bytes = serde_json::to_vec_pretty(&theme).unwrap();
+        write_file_atomic(&path, &bytes);
+        let loaded: UiTheme = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(loaded, theme);
+        assert!(!path.with_extension("json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

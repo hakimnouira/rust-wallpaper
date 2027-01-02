@@ -80,7 +80,7 @@ const BROWSE_SITES: &[BrowseSite] = &[
 
 impl DesktopApp {
     pub(super) fn render_browse(&mut self, ui: &mut egui::Ui, _snapshot: &Snapshot) {
-        let dark = self.theme.dark_mode;
+        let dark = self.theme.colors().2;
         let accent = accent_color(&self.theme);
         let muted = muted_color(&self.theme);
 

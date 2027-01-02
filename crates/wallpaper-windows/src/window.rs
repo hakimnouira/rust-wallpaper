@@ -36,11 +36,12 @@ mod platform {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsWindow,
-        RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE,
-        GWL_STYLE, HWND_BOTTOM, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND,
-        WM_MOUSEACTIVATE, WM_PAINT, WM_SETFOCUS, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-        WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, GWLP_USERDATA,
+        GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY,
+        WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_MOUSEACTIVATE, WM_PAINT, WM_SETFOCUS, WNDCLASSEXW,
+        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        WS_VISIBLE,
     };
 
     const WINDOW_CLASS_NAME: PCWSTR = w!("RustWallpaperWindow");
@@ -69,6 +70,16 @@ mod platform {
             WM_MOUSEACTIVATE => {
                 // Do not activate or steal focus when clicked
                 LRESULT(MA_NOACTIVATE as isize)
+            }
+            WM_LBUTTONDBLCLK => {
+                // If desktop icons are hidden and the user double-clicks the wallpaper,
+                // restore them off the window procedure thread so Explorer isn't blocked.
+                if crate::desktop_icons::are_desktop_icons_hidden() {
+                    std::thread::spawn(|| {
+                        let _ = crate::desktop_icons::set_desktop_icons_hidden(false);
+                    });
+                }
+                LRESULT(0)
             }
             WM_SETFOCUS => {
                 // Do not retain focus
@@ -147,7 +158,7 @@ mod platform {
 
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: windows::Win32::UI::WindowsAndMessaging::WNDCLASS_STYLES(0),
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(wallpaper_wndproc),
                 cbClsExtra: 0,
                 cbWndExtra: 0,

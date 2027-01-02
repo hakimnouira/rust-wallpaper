@@ -2049,7 +2049,7 @@ impl DesktopApp {
     fn settings_automation_rules(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         if let Some(ref active) = snapshot.active_automation_rule {
             egui::Frame::none()
-                .fill(if self.theme.dark_mode {
+                .fill(if self.theme.colors().2 {
                     egui::Color32::from_rgb(28, 42, 34)
                 } else {
                     egui::Color32::from_rgb(214, 240, 224)
@@ -2350,7 +2350,7 @@ impl DesktopApp {
             painter.rect_filled(
                 rect,
                 4.0,
-                if self.theme.dark_mode {
+                if self.theme.colors().2 {
                     egui::Color32::from_rgb(18, 20, 26)
                 } else {
                     egui::Color32::from_rgb(226, 233, 242)

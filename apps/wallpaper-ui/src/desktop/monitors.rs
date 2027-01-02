@@ -124,7 +124,7 @@ impl DesktopApp {
                         ui.painter().rect_filled(
                             thumb_rect,
                             egui::Rounding::same(6.0),
-                            if self.theme.dark_mode {
+                            if self.theme.colors().2 {
                                 egui::Color32::from_rgb(12, 14, 20)
                             } else {
                                 egui::Color32::from_rgb(214, 222, 234)

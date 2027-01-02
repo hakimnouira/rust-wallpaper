@@ -2132,7 +2132,7 @@ mod desktop {
                 self.page = page;
             }
 
-            let dark = self.theme.dark_mode;
+            let dark = self.theme.colors().2;
             let accent = accent_color(&self.theme);
             let playing_count = snapshot
                 .players
@@ -2233,7 +2233,7 @@ mod desktop {
                 Page::Monitors => self.render_monitors(ui, &snapshot),
                 Page::Widgets => self.render_widgets(ui, &snapshot),
                 Page::Windhawk => self.render_windhawk(ui),
-                Page::Appearance => self.render_appearance(ui),
+                Page::Appearance => self.render_appearance(ui, &snapshot),
                 Page::Extension => self.render_extension(ui, &snapshot),
                 Page::Settings => self.render_settings(ui, &snapshot),
             });
@@ -2391,7 +2391,11 @@ mod desktop {
                 painter.rect(
                     box_rect,
                     egui::Rounding::same(12.0),
-                    egui::Color32::from_rgb(22, 30, 46),
+                    if dark {
+                        egui::Color32::from_rgb(22, 30, 46)
+                    } else {
+                        egui::Color32::from_rgb(245, 248, 252)
+                    },
                     egui::Stroke::new(2.0_f32, accent_color(&self.theme)),
                 );
                 painter.text(
@@ -2399,14 +2403,14 @@ mod desktop {
                     egui::Align2::CENTER_CENTER,
                     "📂 Drop files to import into Wallpaper Library",
                     egui::FontId::proportional(18.0),
-                    egui::Color32::WHITE,
+                    primary_text(&self.theme),
                 );
                 painter.text(
                     box_rect.center() + egui::vec2(0.0, 16.0),
                     egui::Align2::CENTER_CENTER,
                     "Supports MP4, WebM, MKV, MOV, GIF, images, and HTML5 widgets",
                     egui::FontId::proportional(12.5),
-                    egui::Color32::from_rgb(160, 175, 200),
+                    secondary_text(&self.theme),
                 );
             }
         }

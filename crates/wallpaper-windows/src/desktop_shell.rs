@@ -1626,6 +1626,7 @@ mod platform {
                             let idx = ((lx - 16.0) / slot_w).floor() as isize;
                             if idx >= 0 {
                                 // avoids an implicit raw-pointer autoref
+                                #[allow(unknown_lints, clippy::unnecessary_as_slice)]
                                 if let Some(target) = (*ptr).targets.as_slice().get(idx as usize) {
                                     (*ptr).clicked_dock_idx = Some(idx as usize);
                                     if let Ok(mut q) = (*ptr).actions.lock() {
@@ -1669,6 +1670,7 @@ mod platform {
                                     if col < cols {
                                         let idx = row * cols + col;
                                         // avoids an implicit raw-pointer autoref
+                                        #[allow(unknown_lints, clippy::unnecessary_as_slice)]
                                         if let Some(target) = (*ptr).targets.as_slice().get(idx) {
                                             (*ptr).clicked_group_idx = Some(idx);
                                             if let Ok(mut q) = (*ptr).actions.lock() {

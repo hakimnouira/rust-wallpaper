@@ -125,7 +125,12 @@ pub fn set_desktop_icons_hidden(hidden: bool) -> Result<(), String> {
                     500,
                     None,
                 );
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                for _ in 0..10 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    if IsWindowVisible(listview).as_bool() {
+                        break;
+                    }
+                }
             }
             // If Explorer's internal toggle was out of sync or didn't show the listview, force-show it.
             if !IsWindowVisible(listview).as_bool() {
@@ -149,7 +154,12 @@ pub fn set_desktop_icons_hidden(hidden: bool) -> Result<(), String> {
             500,
             None,
         );
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if !IsWindowVisible(listview).as_bool() {
+                break;
+            }
+        }
         if IsWindowVisible(listview).as_bool() {
             let _ = ShowWindow(listview, SW_HIDE);
         }

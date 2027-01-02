@@ -28,7 +28,7 @@ impl DesktopApp {
         if snapshot.monitors.is_empty() {
             return;
         }
-        let dark = self.theme.dark_mode;
+        let dark = self.theme.colors().2;
         let accent = accent_color(&self.theme);
 
         ui.label(
@@ -674,7 +674,7 @@ impl DesktopApp {
         if let Some(ref pl_id) = self.active_playlist_id {
             if let Some(pl) = snapshot.playlists.iter().find(|p| &p.id == pl_id) {
                 egui::Frame::group(ui.style())
-                    .fill(if self.theme.dark_mode {
+                    .fill(if self.theme.colors().2 {
                         egui::Color32::from_rgb(20, 32, 46)
                     } else {
                         egui::Color32::from_rgb(219, 234, 254)
@@ -1045,14 +1045,14 @@ impl DesktopApp {
                     .max_width(420.0)
                     .frame(
                         egui::Frame::none()
-                            .fill(if self.theme.dark_mode {
+                            .fill(if self.theme.colors().2 {
                                 egui::Color32::from_rgb(20, 22, 28)
                             } else {
-                                egui::Color32::from_rgb(236, 241, 247)
+                                egui::Color32::from_rgb(245, 248, 252)
                             })
                             .stroke(egui::Stroke::new(
                                 1.0_f32,
-                                if self.theme.dark_mode {
+                                if self.theme.colors().2 {
                                     egui::Color32::from_rgb(34, 36, 48)
                                 } else {
                                     egui::Color32::from_rgb(186, 198, 214)
@@ -1102,7 +1102,7 @@ impl DesktopApp {
                                         ui.painter().rect_filled(
                                             ui.available_rect_before_wrap(),
                                             egui::Rounding::same(6.0),
-                                            if self.theme.dark_mode {
+                                            if self.theme.colors().2 {
                                                 egui::Color32::from_rgb(16, 17, 22)
                                             } else {
                                                 egui::Color32::from_rgb(214, 222, 234)
@@ -2017,7 +2017,7 @@ impl DesktopApp {
                                                 );
                                             } else if wallpaper.metadata.is_vertical() {
                                                 ui.colored_label(
-                                                    if self.theme.dark_mode {
+                                                    if self.theme.colors().2 {
                                                         egui::Color32::from_rgb(200, 130, 240)
                                                     } else {
                                                         egui::Color32::from_rgb(126, 34, 206)
@@ -2374,7 +2374,7 @@ impl DesktopApp {
                                         ui.painter().rect_filled(
                                             thumb_rect,
                                             egui::Rounding::same(8.0),
-                                            if self.theme.dark_mode {
+                                            if self.theme.colors().2 {
                                                 egui::Color32::from_rgb(18, 20, 28)
                                             } else {
                                                 egui::Color32::from_rgb(214, 222, 234)
